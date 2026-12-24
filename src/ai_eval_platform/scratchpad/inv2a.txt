@@ -1,0 +1,26 @@
+## C. Migration Assessment
+
+Observation: all 6 tracked files under `src/ai_eval_platform/planning/` are deleted in the working tree, while an untracked copy exists under `src/ai_eval_platform/routing/planning/`. This is an incomplete package relocation, not a finished migration:
+
+1. Import breakage in the new package:
+   - `routing/planning/integration.py` line 23: `from ..routing import ...` resolves to `ai_eval_platform.routing.routing` (does not exist). Correct would be `from .. import ...`.
+   - `routing/planning/integration.py` line 28: `from ..storage.models` resolves to `ai_eval_platform.routing.storage` (does not exist). Correct would be `...storage` or absolute.
+   - Result: `import ai_eval_platform.routing.planning` fails; the package is non-importable.
+2. No caller references the new path: repository-wide search for `routing.planning` returned zero hits. Tests, conftest, and `__init__.py` docstrings still reference `ai_eval_platform.planning`.
+3. Tests are broken: `tests/planning/conftest.py` imports `ai_eval_platform.planning.*`, which no longer resolves. `pytest tests/planning/...` fails at collection with ModuleNotFoundError.
+4. The new copy contains the candidate-set contract changes (allowed_dataset_version_ids) developed during the prior task; the tracked original (HEAD) does not. So the contract work exists only in the broken copy.
+5. The original tracked package is recoverable from HEAD (`git restore src/ai_eval_platform/planning/`) and was the runnable, tested baseline (1015 passed before this migration state).
+
+Conclusion: this is an unfinished/incomplete refactor (accidental or abandoned migration), not an intentional relocation. The alternative package is NOT complete or runnable. Do NOT assume it is correct.
+
+Recommendation: resolve the migration (fix relative imports, update callers/tests, decide final package location, remove duplicate) before review. Until then, treat `routing/planning/` as an in-progress, non-runnable copy and preserve both copies for comparison.
+
+## D. Test Results
+
+- `pytest tests/routing` -> 52 passed, 0 failed, 0 skipped (exit 0).
+- `pytest tests/planning/test_routing_dataset_contract.py` -> FAILED at collection: ModuleNotFoundError `ai_eval_platform.planning` (exit non-zero).
+- `pytest tests/planning/test_integration.py` -> same import failure.
+- Full suite cannot be validated in current state; prior recorded result (before migration) was 1015 passed / 21 skipped / 1 warning, but that state no longer exists on disk.
+- Missing dependencies/services: none new; pytest + httpx2 available. No DB required for these unit tests.
+- Not run: planning suite (blocked by broken migration), full suite (blocked).
+EOF

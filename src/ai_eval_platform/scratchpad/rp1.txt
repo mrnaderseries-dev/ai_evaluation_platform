@@ -1,0 +1,25 @@
+# Final Engineering Audit & Remediation — Routing, Planning, and Dataset Selection
+
+## 1. Executive Summary
+
+Overall result: The routing and planning packages are well-structured, deterministic, and well-tested. The highest-priority gap identified by this audit was that routing produced a DatasetSelection that the planning layer silently discarded, leaving two independent dataset selectors with no reconciled contract. This has been resolved by adopting an explicit candidate-set contract: routing restricts planning to a permitted set of dataset versions, and planning's DatasetMatcher remains the sole final selector within that set.
+
+Fixes implemented:
+- DatasetMatcher.match() now accepts an optional allowed_dataset_version_ids restriction.
+- PlanRequest now carries allowed_dataset_version_ids (normalized to a tuple).
+- EvaluationPlanner.plan() forwards the restriction to the matcher.
+- EvaluationPlanningOrchestrator.plan() now captures the RoutingResult, derives the allowed set from DatasetSelection (dataset ids + version), detects unsatisfiable constraints, records them as limitations, and passes the restriction into the plan request.
+- Added 7 focused tests in tests/planning/test_routing_dataset_contract.py.
+
+Critical unresolved issues: None blocking. Historical evaluation-result support remains unimplemented (documented). No built-in routing strategies exist (by design).
+
+Readiness: Ready for further development of the routing/planning integration under the candidate-set contract, with the limitations documented in section 10.
+
+## 2. Repository and Git Baseline
+
+- Branch: upload-project
+- HEAD at audit start: 151f7b5bf9f4107a0c0783d043891f416550c95b
+- Initial working tree: modified THE_RRREPORT.md, modified src/ai_eval_platform/planning/__init__.py; untracked src/ai_eval_platform/planning/integration.py, tests/planning/test_integration.py, meaning.md, plus scratch artifacts.
+- Pre-existing modifications were preserved; no commit, push, reset, or clean was performed.
+- Files attributable to this task: src/ai_eval_platform/planning/dataset_matcher.py, src/ai_eval_platform/planning/planner.py, src/ai_eval_platform/planning/integration.py, tests/planning/test_routing_dataset_contract.py, and MMMD.md.
+EOF

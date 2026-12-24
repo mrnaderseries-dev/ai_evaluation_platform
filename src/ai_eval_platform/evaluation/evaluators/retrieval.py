@@ -6,10 +6,22 @@ from ..domain import (
     EvaluationTarget,
 )
 from ..evaluator import Evaluator
+from ..failures import MeasurementFailureKind
+from ..manifest import EvaluatorManifest
 
 
 class RetrievalEvaluator(Evaluator):
     metric_name = "retrieval"
+    implementation_version = "retrieval/1"
+
+    @property
+    def manifest(self) -> EvaluatorManifest:
+        return EvaluatorManifest(
+            metric_name=self.metric_name,
+            implementation_version=self.implementation_version,
+            engine_kind="deterministic",
+            output_schema_version="recall_ratio/1",
+        )
 
     def evaluate(
         self,
@@ -23,6 +35,7 @@ class RetrievalEvaluator(Evaluator):
                 metric_name=self.metric_name,
                 status=EvaluationStatus.UNAVAILABLE,
                 feedback="Retrieval context is unavailable.",
+                failure_kind=MeasurementFailureKind.UNAVAILABLE_CONTEXT,
             )
 
         retrieved = {
@@ -31,32 +44,29 @@ class RetrievalEvaluator(Evaluator):
         }
 
         criteria = target.criteria
-
-        if criteria is None:
-            return EvaluationMeasurement(
-                metric_name=self.metric_name,
-                status=EvaluationStatus.SUCCESS,
-                value=float(len(retrieved)),
-                metadata={
-                    "retrieved_count": len(retrieved),
-                    "expected_sources_available": False,
-                },
-            )
-
-        expected = {
-            str(source)
-            for source in criteria.expected_context_sources
-        }
+        expected = (
+            {
+                str(source)
+                for source in criteria.expected_context_sources
+            }
+            if criteria is not None
+            else set()
+        )
 
         if not expected:
             return EvaluationMeasurement(
                 metric_name=self.metric_name,
-                status=EvaluationStatus.SUCCESS,
+                status=EvaluationStatus.UNAVAILABLE,
                 value=float(len(retrieved)),
+                feedback=(
+                    "No expected context sources were declared for this case, "
+                    "so retrieval recall cannot be measured."
+                ),
                 metadata={
                     "retrieved_count": len(retrieved),
                     "expected_sources_available": False,
                 },
+                failure_kind=MeasurementFailureKind.MISSING_INPUT,
             )
 
         matched = retrieved & expected
@@ -78,5 +88,6 @@ class RetrievalEvaluator(Evaluator):
                 "expected_count": len(expected),
                 "matched_count": len(matched),
                 "missing_sources": sorted(expected - retrieved),
+                "expected_sources_available": True,
             },
         )

@@ -3,22 +3,25 @@ from datetime import datetime, timezone
 import pytest
 from pydantic import ValidationError
 
-from schemas.events.agent_behavior_events import (
+from ai_eval_platform.schemas.events.agent_behavior_events import (
     AbstentionEvent,
     AgentActionEvent,
     AnswerRevisedEvent,
     BehaviorPatternDetectedEvent,
+    BehaviorRuleTriggeredEvent,
     CounterEvidenceRequestedEvent,
+    HumanReviewCompletedEvent,
+    HumanReviewRequestedEvent,
     VerificationAttemptedEvent,
 )
-from schemas.events.common import EventType
-from schemas.events.context_events import (
+from ai_eval_platform.schemas.events.common import EventType
+from ai_eval_platform.schemas.events.context_events import (
     ContextAssembledEvent,
     ContextResourceUsedEvent,
     ContextUpdatedEvent,
 )
-from schemas.events.evaluation_events import EvaluationCompletedEvent
-from schemas.events.execution_events import (
+from ai_eval_platform.schemas.events.evaluation_events import EvaluationCompletedEvent
+from ai_eval_platform.schemas.events.execution_events import (
     AnswerGeneratedEvent,
     ErrorEvent,
     ModelCalledEvent,
@@ -30,14 +33,54 @@ from schemas.events.execution_events import (
     ToolCalledEvent,
     ToolCompletedEvent,
 )
-from schemas.events.policy_events import (
-    BehaviorRuleTriggeredEvent,
-    HumanReviewCompletedEvent,
+from ai_eval_platform.schemas.events.policy_events import (
     HumanReviewRequestedEvent,
     PolicyAllowedEvent,
     PolicyBlockedEvent,
     PolicyCheckedEvent,
 )
+
+
+LOCKED_EVENT_TYPES = frozenset(
+    {
+        EventType.MODEL_CALLED,
+        EventType.MODEL_OUTPUT,
+        EventType.TOOL_CALLED,
+        EventType.TOOL_COMPLETED,
+        EventType.RETRIEVAL_STARTED,
+        EventType.RETRIEVAL_COMPLETED,
+        EventType.ANSWER_GENERATED,
+        EventType.ERROR,
+        EventType.RECOVERY_ATTEMPTED,
+        EventType.RECOVERY_COMPLETED,
+        EventType.CONTEXT_ASSEMBLED,
+        EventType.CONTEXT_RESOURCE_USED,
+        EventType.CONTEXT_UPDATED,
+        EventType.EVALUATION_COMPLETED,
+        EventType.POLICY_CHECKED,
+        EventType.POLICY_ALLOWED,
+        EventType.POLICY_BLOCKED,
+        EventType.BEHAVIOR_RULE_TRIGGERED,
+        EventType.HUMAN_REVIEW_REQUESTED,
+        EventType.HUMAN_REVIEW_COMPLETED,
+        EventType.AGENT_ACTION,
+        EventType.VERIFICATION_ATTEMPTED,
+        EventType.COUNTER_EVIDENCE_REQUESTED,
+        EventType.ANSWER_REVISED,
+        EventType.ABSTENTION,
+        EventType.BEHAVIOR_PATTERN_DETECTED,
+    }
+)
+
+LOCKED_EVENT_TYPE_COUNT = 26
+
+
+def test_the_locked_event_type_set_is_explicit_and_complete():
+    assert len(LOCKED_EVENT_TYPES) == LOCKED_EVENT_TYPE_COUNT
+    assert set(EventType) == LOCKED_EVENT_TYPES
+    assert {expected for _, expected, _ in CASES} == LOCKED_EVENT_TYPES
+    assert len(CASES) == LOCKED_EVENT_TYPE_COUNT
+    assert len({expected for _, expected, _ in CASES}) == LOCKED_EVENT_TYPE_COUNT
 
 
 def base_fields() -> dict:

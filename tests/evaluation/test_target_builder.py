@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from src.ai_eval_platform.evaluation.domain import (
+    Citation,
     ContextSource,
     ErrorInfo,
     EvaluationCriteria,
@@ -17,7 +18,7 @@ from src.ai_eval_platform.evaluation.target_builder import (
 from src.ai_eval_platform.evaluation.target_validator import (
     EvaluationTargetValidator,
 )
-from schemas.events.common import EventType
+from ai_eval_platform.schemas.events.common import EventType
 
 from ai_eval_platform.storage.models import Event, EvaluationCase, Run
 
@@ -482,6 +483,134 @@ class TestContextSource:
             method=None,
             items=("doc-1", "doc-2"),
         )
+
+    def test_context_assembled_produces_citations(self, builder):
+        """Only the producer knows what an answer cited; the builder maps it.
+
+        Without this mapping ``citations`` was always empty, so the ``citation``
+        metric could never be measured — while planning declared it as a
+        required metric.
+        """
+        events = [
+            make_event(
+                EventType.CONTEXT_ASSEMBLED,
+                1,
+                {
+                    "context_id": "ctx-1",
+                    "resources": [{"resource_id": "doc-1"}],
+                    "citations": [
+                        {"source": "doc-1", "location": "p.4"},
+                        "doc-2",
+                        {"location": "no source"},
+                    ],
+                },
+            ),
+        ]
+
+        target = builder.build(make_run(), events)
+
+        assert target.context.citations == (
+            Citation(source="doc-1", location="p.4"),
+            Citation(source="doc-2", location=None),
+        )
+
+    def test_no_citations_are_not_invented(self, builder):
+        events = [
+            make_event(
+                EventType.CONTEXT_ASSEMBLED,
+                1,
+                {"context_id": "ctx-1", "resources": []},
+            ),
+        ]
+
+        target = builder.build(make_run(), events)
+
+        assert target.context.citations == ()
+
+    def test_resource_content_becomes_the_gradeable_context(self, builder):
+        """The identifier and the text are separate facts, and both are kept.
+
+        ``items`` answers "which chunks were retrieved" (retrieval recall);
+        ``contents`` answers "what did they say" (groundedness). Collapsing them
+        is what made a judge grade ``doc-1``.
+        """
+        events = [
+            make_event(
+                EventType.CONTEXT_ASSEMBLED,
+                1,
+                {
+                    "context_id": "ctx-1",
+                    "resources": [
+                        {
+                            "resource_id": "doc-1",
+                            "resource_type": "document",
+                            "content": "Paris is the capital of France.",
+                        },
+                        {
+                            "resource_id": "doc-2",
+                            "resource_type": "document",
+                            "content": "Berlin is the capital of Germany.",
+                        },
+                    ],
+                },
+            ),
+        ]
+
+        target = builder.build(make_run(), events)
+
+        assert target.context.context_source == ContextSource(
+            source="ctx-1",
+            method=None,
+            items=("doc-1", "doc-2"),
+            contents=(
+                "Paris is the capital of France.",
+                "Berlin is the capital of Germany.",
+            ),
+        )
+
+    def test_resources_without_content_leave_contents_empty(self, builder):
+        """No text means no gradeable context — never the identifier instead."""
+        events = [
+            make_event(
+                EventType.CONTEXT_ASSEMBLED,
+                1,
+                {
+                    "context_id": "ctx-1",
+                    "resources": [{"resource_id": "doc-1"}],
+                },
+            ),
+        ]
+
+        target = builder.build(make_run(), events)
+
+        source = target.context.context_source
+
+        assert source.items == ("doc-1",)
+        assert source.contents == ()
+
+    def test_only_resources_with_text_contribute_content(self, builder):
+        events = [
+            make_event(
+                EventType.CONTEXT_ASSEMBLED,
+                1,
+                {
+                    "context_id": "ctx-1",
+                    "resources": [
+                        {"resource_id": "doc-1", "content": "Real text."},
+                        {"resource_id": "doc-2"},
+                        {"resource_id": "doc-3", "content": "   "},
+                        {"resource_id": "doc-4", "content": 42},
+                    ],
+                },
+            ),
+        ]
+
+        target = builder.build(make_run(), events)
+
+        source = target.context.context_source
+
+        assert source.items == ("doc-1", "doc-2", "doc-3", "doc-4")
+        assert source.contents == ("Real text.",)
 
     def test_last_context_assembled_by_sequence_wins(self, builder):
         events = [

@@ -1,11 +1,18 @@
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Protocol
 
-from schemas.events.common import AIEvent
+from ai_eval_platform.observability.logging import (
+    correlation_scope,
+    log_event,
+)
+from ai_eval_platform.observability.metrics import record_event_processed
+from ai_eval_platform.observability.tracing import span
+from ai_eval_platform.schemas.events.common import AIEvent
 
 from .delivery_classifier import DeliveryAction, DeliveryClassifier
 from .dlq import DeadLetterQueue, DlqPublishError, FailureInfo, FailureStage
@@ -19,17 +26,30 @@ from .kafka_record import KafkaRecord
 from .producer import PublishError, RecordSource, TopicPosition
 from .retry_policy import RetryPolicy
 from .retry_publisher import RetryPublisher, RetryPublishError
+import signal
 
 logger = logging.getLogger(__name__)
 INITIAL_ATTEMPT = 0
+
+_OUTCOME_LABELS = {
+    DeliveryAction.ACCEPT: "ack",
+    DeliveryAction.RETRY: "retry",
+    DeliveryAction.DLQ: "dlq",
+}
+
+
+def _record_correlation_id(record: KafkaRecord) -> str:
+    return f"kafka-{record.topic}-{record.partition}-{record.offset}"
 
 
 class KafkaConsumerPort(RecordSource, Protocol):
     """Consumer transport contract used by the orchestrator."""
 
-    def pause(self, record: KafkaRecord) -> None: ...
+    def seek(self, topic: str, partition: int, offset: int) -> None: ...
 
-    def resume(self, record: KafkaRecord) -> None: ...
+    def pause(self, topic: str, partition: int) -> None: ...
+
+    def resume(self, topic: str, partition: int) -> None: ...
 
 
 class SessionFactory(Protocol):
@@ -40,6 +60,8 @@ class SessionFactory(Protocol):
 class ConsumerConfig:
     poll_timeout_seconds: float = 1.0
     publish_timeout_seconds: float = 30.0
+    failure_backoff_initial_seconds: float = 0.1
+    failure_backoff_max_seconds: float = 5.0
 
     def __post_init__(self) -> None:
         if self.poll_timeout_seconds <= 0:
@@ -47,6 +69,25 @@ class ConsumerConfig:
 
         if self.publish_timeout_seconds <= 0:
             raise ValueError("publish_timeout_seconds must be positive")
+
+        if self.failure_backoff_initial_seconds <= 0:
+            raise ValueError(
+                "failure_backoff_initial_seconds must be positive"
+            )
+
+        if self.failure_backoff_max_seconds <= 0:
+            raise ValueError(
+                "failure_backoff_max_seconds must be positive"
+            )
+
+        if (
+            self.failure_backoff_initial_seconds
+            > self.failure_backoff_max_seconds
+        ):
+            raise ValueError(
+                "failure_backoff_initial_seconds must not exceed "
+                "failure_backoff_max_seconds"
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,7 +107,7 @@ class KafkaEventConsumer:
         *,
         consumer: KafkaConsumerPort,
         validator: EventValidator,
-        router: EventRouter,
+        router: EventRouter | None = None,
         session_factory: Callable[[], object],
         handler_factory: Callable[[object], EventRouter],
         classifier: DeliveryClassifier,
@@ -75,6 +116,7 @@ class KafkaEventConsumer:
         dlq: DeadLetterQueue,
         config: ConsumerConfig | None = None,
         clock: Callable[[], datetime] | None = None,
+        sleeper: Callable[[float], None] | None = None,
     ) -> None:
         self._consumer = consumer
         self._validator = validator
@@ -87,6 +129,7 @@ class KafkaEventConsumer:
         self._dlq = dlq
         self._config = config or ConsumerConfig()
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._sleeper = sleeper or time.sleep
         self._stopped = False
 
     def run(
@@ -98,6 +141,7 @@ class KafkaEventConsumer:
      
         outcomes: list[ProcessingOutcome] = []
         idle_polls = 0
+        failure_backoff = self._config.failure_backoff_initial_seconds
 
         try:
             while max_records is None or len(outcomes) < max_records:
@@ -121,7 +165,19 @@ class KafkaEventConsumer:
                 idle_polls = 0
 
                 for record in records:
-                    outcomes.append(self.process(record))
+                    outcome = self.process(record)
+                    outcomes.append(outcome)
+
+                    if not outcome.committed:
+                        self._sleeper(failure_backoff)
+                        failure_backoff = min(
+                            failure_backoff * 2,
+                            self._config.failure_backoff_max_seconds,
+                        )
+                    else:
+                        failure_backoff = (
+                            self._config.failure_backoff_initial_seconds
+                        )
 
                     if (
                         max_records is not None
@@ -139,6 +195,53 @@ class KafkaEventConsumer:
 
     def process(self, record: KafkaRecord) -> ProcessingOutcome:
         """Process one record end to end and return its outcome."""
+        started = time.perf_counter()
+
+        with correlation_scope(_record_correlation_id(record)), span(
+            "kafka.record",
+            attributes={
+                "topic": record.topic,
+                "partition": record.partition,
+                "component": "kafka-consumer",
+            },
+            headers=record.headers,
+        ):
+            outcome = self._process_record(record)
+
+            if not outcome.committed:
+                self._rewind(record)
+
+        record_event_processed(
+            _OUTCOME_LABELS.get(outcome.action, "unknown"),
+            time.perf_counter() - started,
+        )
+
+        if outcome.action is DeliveryAction.RETRY:
+            log_event(
+                logger,
+                logging.WARNING,
+                "event routed to retry",
+                topic=record.topic,
+                partition=record.partition,
+                attempt=outcome.attempt,
+                outcome="retry",
+                component="kafka-consumer",
+            )
+        elif outcome.action is DeliveryAction.DLQ:
+            log_event(
+                logger,
+                logging.WARNING,
+                "event routed to dlq",
+                topic=record.topic,
+                partition=record.partition,
+                attempt=outcome.attempt,
+                outcome="dlq",
+                component="kafka-consumer",
+            )
+
+        return outcome
+
+    def _process_record(self, record: KafkaRecord) -> ProcessingOutcome:
         attempt = self._extract_attempt(record)
 
         validation = self._validator.validate(record.value)
@@ -155,7 +258,7 @@ class KafkaEventConsumer:
 
         try:
             self._process_event(event)
-        except BaseException as exc: 
+        except Exception as exc: 
             return self._handle_processing_failure(
                 record=record,
                 event=event,
@@ -171,6 +274,12 @@ class KafkaEventConsumer:
             attempt=attempt,
             reason="Event persisted and offset committed.",
         )
+
+    def _rewind(self, record: KafkaRecord) -> None:
+        seek = getattr(self._consumer, "seek", None)
+
+        if callable(seek):
+            seek(record.topic, record.partition, record.offset)
 
     def _commit(self, record: KafkaRecord) -> None:
         self._consumer.commit(

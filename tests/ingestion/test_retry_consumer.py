@@ -40,6 +40,7 @@ class FakeRetrySource:
         self.committed: list[list] = []
         self.paused: list[tuple[str, int]] = []
         self.resumed: list[tuple[str, int]] = []
+        self.seeks: list[tuple[str, int, int]] = []
         self.closed = False
 
     def poll(self, timeout_s: float) -> list[KafkaRecord]:
@@ -58,6 +59,9 @@ class FakeRetrySource:
             for batch in self.committed
             for p in batch
         ]
+
+    def seek(self, topic: str, partition: int, offset: int) -> None:
+        self.seeks.append((topic, partition, offset))
 
     def pause(self, topic: str, partition: int) -> None:
         self.paused.append((topic, partition))

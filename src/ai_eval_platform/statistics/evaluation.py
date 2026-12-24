@@ -3,6 +3,10 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
+from ai_eval_platform.evaluation.domain import (
+    EvaluationStatus,
+    measurement_status,
+)
 from ai_eval_platform.storage.models import EvaluationResult
 from ai_eval_platform.storage.repositories import EvaluationResultRepository
 
@@ -77,14 +81,28 @@ class EvaluationStatisticsService:
         rows: list[EvaluationResult],
         confidence_level: float,
     ) -> EvaluationMetricStatistics:
-        score_values = [row.score for row in rows if row.score is not None]
-        pass_values = [row.passed for row in rows if row.passed is not None]
+        eligible_rows = [
+            row
+            for row in rows
+            if measurement_status(row.metrics) is EvaluationStatus.SUCCESS
+        ]
+        score_values = [
+            row.score for row in eligible_rows if row.score is not None
+        ]
+        pass_values = [
+            row.passed for row in eligible_rows if row.passed is not None
+        ]
         passed_count = sum(pass_values)
         pass_count = len(pass_values)
         limitations = [
             "Summary is descriptive and scoped to one evaluation run and exact metric name.",
             "No cross-metric pooling, causal inference, or multiple-testing decision is performed.",
         ]
+        if len(eligible_rows) != len(rows):
+            limitations.append(
+                "Evaluation results whose persisted status was not 'success' "
+                "were excluded from the descriptive counts."
+            )
         if pass_count:
             limitations.append(
                 "The Wilson interval assumes independent representative Bernoulli observations; case/run dependence and dataset sampling are not modeled."
@@ -96,7 +114,10 @@ class EvaluationStatisticsService:
             observation_unit=observation_unit,
             source_result_ids=tuple(
                 row.evaluation_result_id
-                for row in sorted(rows, key=lambda item: item.evaluation_result_id)
+                for row in sorted(
+                    eligible_rows,
+                    key=lambda item: item.evaluation_result_id,
+                )
             ),
             score_observation_count=len(score_values),
             score_statistics=(

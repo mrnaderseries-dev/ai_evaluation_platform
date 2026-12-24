@@ -1,0 +1,58 @@
+## E. Proposed Git Scope
+
+REQUIRED SOURCE (include):
+- `src/ai_eval_platform/routing/__init__.py`, `models.py`, `protocols.py`, `registry.py`, `dispatcher.py`
+- `src/ai_eval_platform/planning/*` (restore from HEAD first; see plan) — OR `src/ai_eval_platform/routing/planning/*` if reviewer wants the in-progress migration
+- `src/ai_eval_platform/storage/*` only if planning tests require it (they do not import storage directly except integration)
+
+REQUIRED TESTS (include):
+- `tests/planning/conftest.py`
+- `tests/planning/test_integration.py`
+- `tests/planning/test_routing_dataset_contract.py`
+- `tests/routing/conftest.py` and `tests/routing/test_*.py`
+
+USEFUL REPORT/DOCS (optional, include if reviewer wants context):
+- `investgation.md` or `investigation.md` (this audit) — useful but not code.
+
+EXCLUDE:
+- `src/ai_eval_platform/scratchpad/`, `scratchpad/` — scratch code and temp outputs.
+- `MMMD.md`, `RCA*.md`, `RREPORT.md`, `final_report.md`, `finishing.md`, `meaning.md`, `md.md`, `new_report.md`, `testing.md`, `tests_names.txt`, `gitdiffstat.txt`, `_buffer.txt`, `True`.
+- Suspicious top-level dirs/files: `ai_agent_evaluation/`, `ai_evaluation_platform/`, `bject -First 180`, `statistical_analysis_layer.md`, `tatistical analysis layers\uf022`.
+- `__pycache__/`, `*.pyc` (generated).
+- `.env` (none present; keep `.env.example` only if already tracked).
+
+DO NOT STAGE (until migration resolved):
+- The deletions of `src/ai_eval_platform/planning/*` (do not stage `D` entries).
+- Do not stage the broken `routing/planning/` copy as the primary implementation unless explicitly approved for inspection.
+
+## F. Risks
+
+- Data loss risk: low if original planning/ restored from HEAD before any commit; high if deletions are staged/discarded.
+- Broken imports: `routing/planning/` is non-importable; tests cannot run.
+- Duplicated implementations: original (tracked, runnable) vs nested copy (untracked, broken, contains contract changes).
+- Secrets: none detected by filename; content-level review still recommended before push.
+- Accidental unrelated changes: many untracked scratch/report files would pollute the commit if `git add .` is used (explicitly prohibited).
+- Remote mismatch: task expected `ai_agent_evaluation`, actual is `ai_evaluation_platform`; confirm intended target before push.
+- Privacy unverified from CLI.
+
+## G. Approval Gate
+
+Proposed commands (DO NOT RUN until approved). These preserve the current branch and create a review branch without committing:
+
+```
+git switch -c audit/routing-planning
+# Restore the runnable baseline planning package (do NOT discard; this re-creates tracked files):
+git restore --source=HEAD -- src/ai_eval_platform/planning/
+# Stage only approved source + tests:
+git add src/ai_eval_platform/routing/__init__.py src/ai_eval_platform/routing/models.py src/ai_eval_platform/routing/protocols.py src/ai_eval_platform/routing/registry.py src/ai_eval_platform/routing/dispatcher.py
+git add src/ai_eval_platform/planning
+git add tests/planning/conftest.py tests/planning/test_integration.py tests/planning/test_routing_dataset_contract.py
+git add tests/routing
+# (Optional) git add investigation.md
+# Review staged set:
+git status
+git diff --cached --stat
+```
+
+Do NOT run `git commit` or `git push` until the exact file list and commands are approved. `routing/planning/` is intentionally left unstaged pending migration resolution.
+EOF

@@ -18,6 +18,8 @@ claims exactly-once.
 
 from __future__ import annotations
 
+from ai_eval_platform.observability.tracing import inject_headers
+
 import base64
 import binascii
 import json
@@ -28,7 +30,7 @@ from typing import Any, Callable
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from schemas.events.common import AIEvent
+from ai_eval_platform.schemas.events.common import AIEvent
 
 from .event_validator import DLQ_ENVELOPE_BUDGET, ValidationFailure
 from .kafka_record import KafkaRecord
@@ -309,19 +311,21 @@ class DeadLetterQueue:
         # replay preserves per-run ordering, matching the main topic. Raw
         # records have no run_id, so they fall back to the record key.
         key_value = self._routing_key(envelope)
+        headers = {
+            "dlq_schema_version": envelope.dlq_schema_version,
+            "dlq_id": envelope.dlq_id,
+            "failure_stage": envelope.failure.stage.value,
+            "failure_code": envelope.failure.code,
+            "source_topic": envelope.source.topic,
+        }
+        inject_headers(headers)
 
         try:
             self._producer.publish(
                 topic=self._topic,
                 value=payload,
                 key=key_value.encode("utf-8") if key_value else None,
-                headers={
-                    "dlq_schema_version": envelope.dlq_schema_version,
-                    "dlq_id": envelope.dlq_id,
-                    "failure_stage": envelope.failure.stage.value,
-                    "failure_code": envelope.failure.code,
-                    "source_topic": envelope.source.topic,
-                },
+                headers=headers,
             )
         except MessageTooLargeError as exc:
             raise DlqPublishError(

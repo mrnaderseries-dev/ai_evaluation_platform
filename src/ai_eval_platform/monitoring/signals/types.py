@@ -57,6 +57,7 @@ class LatencyAnomalyPayload(SignalPayload):
     deviation: float
     threshold: float = Field(ge=0)
     baseline_window: str = Field(min_length=1)
+    method: str = "absolute_deviation"
 
 
 class RouteChangePayload(SignalPayload):

@@ -15,7 +15,7 @@ class TestDatasetSelection:
     def test_a_valid_selection_is_accepted(self):
         selection = DatasetSelection(
             dataset_ids=("ds-1", "ds-2"),
-            dataset_version="1.0.0",
+            dataset_version_id="ds-1-v1",
             strategy_name="agentic_rag",
             rationale=("Because.",),
             limitations=("None.",),
@@ -27,7 +27,7 @@ class TestDatasetSelection:
         with pytest.raises(ValueError) as excinfo:
             DatasetSelection(
                 dataset_ids=("ds-1", "ds-1"),
-                dataset_version="1.0.0",
+                dataset_version_id="ds-1-v1",
                 strategy_name="agentic_rag",
             )
 
@@ -37,7 +37,7 @@ class TestDatasetSelection:
         with pytest.raises(ValueError):
             DatasetSelection(
                 dataset_ids=("ds-1",),
-                dataset_version="",
+                dataset_version_id="",
                 strategy_name="agentic_rag",
             )
 
@@ -45,7 +45,7 @@ class TestDatasetSelection:
         with pytest.raises(ValueError):
             DatasetSelection(
                 dataset_ids=("ds-1",),
-                dataset_version="1.0.0",
+                dataset_version_id="ds-1-v1",
                 strategy_name="",
             )
 
@@ -53,7 +53,7 @@ class TestDatasetSelection:
         with pytest.raises(ValueError):
             DatasetSelection(
                 dataset_ids=["ds-1"],
-                dataset_version="1.0.0",
+                dataset_version_id="ds-1-v1",
                 strategy_name="agentic_rag",
             )
 
@@ -61,7 +61,7 @@ class TestDatasetSelection:
         with pytest.raises(ValueError):
             DatasetSelection(
                 dataset_ids=("  ",),
-                dataset_version="1.0.0",
+                dataset_version_id="ds-1-v1",
                 strategy_name="agentic_rag",
             )
 
@@ -69,7 +69,7 @@ class TestDatasetSelection:
         with pytest.raises(ValueError):
             DatasetSelection(
                 dataset_ids=("ds-1",),
-                dataset_version="1.0.0",
+                dataset_version_id="ds-1-v1",
                 strategy_name="agentic_rag",
                 rationale=["Because."],
             )
@@ -77,7 +77,7 @@ class TestDatasetSelection:
     def test_an_empty_selection_is_allowed(self):
         selection = DatasetSelection(
             dataset_ids=(),
-            dataset_version="1.0.0",
+            dataset_version_id="ds-1-v1",
             strategy_name="agentic_rag",
         )
 
@@ -86,9 +86,11 @@ class TestDatasetSelection:
     def test_the_selection_is_frozen(self):
         selection = DatasetSelection(
             dataset_ids=("ds-1",),
-            dataset_version="1.0.0",
+            dataset_version_id="ds-1-v1",
             strategy_name="agentic_rag",
         )
 
         with pytest.raises(Exception):
             selection.strategy_name = "other"
+
+

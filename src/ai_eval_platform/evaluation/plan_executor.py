@@ -1,0 +1,939 @@
+"""A production ``PlanExecutor``: invoke the agent, persist, then measure.
+
+Why this exists
+---------------
+The release path needs a ``PlanExecutor``. ``release/fixture.FixtureAgentExecutor``
+scripts an answer per case, which is fine for tests and wrong for production: it
+never asks the agent anything, so every evaluation would measure fabricated
+output. This module supplies the missing production implementation.
+
+What is real here
+-----------------
+* the agent is invoked through a ``AgentInvoker`` the deployment supplies (this
+  platform is deliberately agent-agnostic: it has no provider SDK and no HTTP
+  client, and adding either would invent a contract the repository does not
+  have);
+* every case becomes a persisted ``Run`` with persisted ``Event`` rows, so the
+  evidence trail is the same one ingestion produces: run → events →
+  observations/signals → evaluation results;
+* the evaluators are the platform's real evaluators, and the metric list comes
+  from the plan's own ``required_metrics`` — never from a hard-coded list;
+* an evaluation run is marked ``completed`` only if every case was invoked and
+  measured. Any invocation failure fails the evaluation run and raises, so the
+  release service records the attempt as failed instead of a decision built on
+  partial evidence.
+
+What is *not* done here
+-----------------------
+No retries, no rate limiting and no provider credentials: the invoker owns the
+transport. A metric the plan requires but no configured evaluator produces is an
+error, not a silent omission — an unmeasured requirement must fail, not pass.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any, Protocol
+
+from ai_eval_platform.datasets.lifecycle import verify_finalized
+from ai_eval_platform.datasets.status import DatasetLifecycleError
+from ai_eval_platform.schemas.events.common import EventType
+
+from ai_eval_platform.storage.models import (
+    EvaluationRun,
+    Event,
+    Run,
+    new_id,
+)
+from ai_eval_platform.storage.repositories import (
+    EntityNotFoundError,
+    EvaluationCaseRepository,
+    EvaluationRunRepository,
+    EventRepository,
+    RunRepository,
+)
+
+from .domain import EvaluationStatus
+from .errors import EvaluationConfigurationError, EvaluationExecutionError
+from .engines.embedding_similarity import EmbeddingSimilarityEngine
+from .engines.groundedness_judge import GroundednessJudge
+from .engines.openai_compatible import (
+    chat_model_from_environment,
+    embedder_from_environment,
+)
+from .engines.protocols import ChatModel, Embedder
+from .evaluators.groundedness import GroundednessEvaluator
+from .evaluators.semantic_similarity import SemanticSimilarityEvaluator
+from .manifest import (
+    EVALUATOR_SET_METRICS_KEY,
+    EvaluatorManifest,
+    evaluator_set,
+    evaluator_set_hash,
+    manifest_for,
+)
+from .metric_semantics import semantics_for
+from .metrics import RESOLVABLE_METRIC_NAMES
+from .evaluator import Evaluator
+from .evaluators.citation import CitationEvaluator
+from .evaluators.claim_support import ClaimSupportEvaluator
+from .evaluators.exact_match import ExactMatchEvaluator
+from .evaluators.latency import LatencyEvaluator
+from .evaluators.retrieval import RetrievalEvaluator
+from .evaluators.tool_usage import ToolUsageEvaluator
+from .service import EvaluationService, ensure_manifests
+
+
+@dataclass(frozen=True)
+class AgentToolCall:
+    """One tool call the agent reported, as the evaluators expect to read it."""
+
+    name: str
+    arguments: Mapping[str, Any] = field(default_factory=dict)
+    result: Any = None
+    latency_ms: int | None = None
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class AgentAnswer:
+    """One agent invocation's output, in the vocabulary the platform records."""
+
+    content: str | None = None
+    latency_ms: int | None = None
+    model_name: str | None = None
+    model_version: str | None = None
+    model_provider: str | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    tool_calls: tuple[AgentToolCall, ...] = ()
+    #: Identifiers of the context resources the agent actually used, if any.
+    #: Research/retrieval recall works from these.
+    context_resources: tuple[str, ...] = ()
+    #: The retrieved text for those resources, when the agent (or the code
+    #: invoking it) can supply it. Parallel by index to ``context_resources``;
+    #: a missing or empty entry means "no text for that resource".
+    #:
+    #: Groundedness is measured from this, never from the identifiers: a judge
+    #: asked whether an answer is supported by ``doc-1`` can only guess. An
+    #: agent that reports only ids therefore leaves groundedness unmeasurable,
+    #: which blocks the release instead of passing it on a fabricated score.
+    context_contents: tuple[str, ...] = ()
+    #: Sources the agent cited in its answer. Only the agent knows these; the
+    #: platform records them so the ``citation`` metric is measurable instead
+    #: of permanently unavailable.
+    citations: tuple[str, ...] = ()
+
+
+class AgentInvoker(Protocol):
+    """The deployment-supplied transport to the agent under evaluation.
+
+    ``invoke`` must return the agent's answer for one question, or raise. It is
+    the only piece of this module that knows how to reach an agent.
+    """
+
+    def invoke(
+        self,
+        *,
+        agent_id: str,
+        agent_version_id: str,
+        agent_version: str,
+        question: str,
+    ) -> AgentAnswer: ...
+
+
+#: Why a registered metric cannot be produced by a *given* deployment.
+#: Stated once, here, instead of being rediscovered as an executor exception.
+#: Both adapters ship with the platform (see ``engines/openai_compatible``), so
+#: the missing piece is configuration, not code: say so.
+_ENGINE_REQUIRED_REASONS: Mapping[str, str] = {
+    "groundedness": (
+        "requires a judge engine: set AI_EVAL_LLM_BASE_URL and "
+        "AI_EVAL_JUDGE_MODEL to any OpenAI-compatible /chat/completions "
+        "endpoint (local or hosted), or pass a ChatModel to "
+        "production_evaluators(). Substituting word overlap would fabricate "
+        "the measurement."
+    ),
+    "claim_support": (
+        "requires a judge engine: set AI_EVAL_LLM_BASE_URL and "
+        "AI_EVAL_JUDGE_MODEL to any OpenAI-compatible /chat/completions "
+        "endpoint (local or hosted), or pass a ChatModel to "
+        "production_evaluators(). Claims are never judged without a model."
+    ),
+    "semantic_similarity": (
+        "requires an embedding engine: set AI_EVAL_LLM_BASE_URL and "
+        "AI_EVAL_EMBEDDING_MODEL to any OpenAI-compatible /embeddings "
+        "endpoint, or pass an Embedder to production_evaluators(). "
+        "Substituting a lexical score would fabricate the measurement."
+    ),
+}
+
+
+@dataclass(frozen=True)
+class MetricCapability:
+    """One registered metric, and whether this deployment can produce it.
+
+    ``available`` means an evaluator is *configured* for the metric — not that
+    any evaluation has successfully measured it. A configured evaluator can
+    still return ``unavailable``/``error`` at runtime, which is why the
+    completion barrier checks the persisted status rather than this report.
+    """
+
+    metric_name: str
+    available: bool
+    #: ``None`` only when ``available`` is true.
+    reason: str | None = None
+
+
+@dataclass(frozen=True)
+class CapabilityReport:
+    """Which metrics this deployment can measure, and why the rest are not."""
+
+    capabilities: tuple[MetricCapability, ...] = ()
+
+    @property
+    def available(self) -> frozenset[str]:
+        return frozenset(
+            item.metric_name for item in self.capabilities if item.available
+        )
+
+    @property
+    def unavailable(self) -> frozenset[str]:
+        return frozenset(
+            item.metric_name for item in self.capabilities if not item.available
+        )
+
+    @property
+    def available_but_unproven(self) -> str:
+        """The honest reading of ``available``, for anything that reports it."""
+        return (
+            "configured, not proven: a metric is only measured when an "
+            "evaluation returns a success status for it."
+        )
+
+    def missing(self, metrics: Iterable[str]) -> tuple[str, ...]:
+        """Declared metrics this deployment cannot produce, sorted."""
+        return tuple(sorted(set(metrics) - self.available))
+
+    def explain(self, metric_name: str) -> str | None:
+        for item in self.capabilities:
+            if item.metric_name == metric_name:
+                return item.reason
+        return None
+
+
+def capability_report(
+    evaluators: Sequence[Evaluator],
+) -> CapabilityReport:
+    """Describe the configured evaluators against the registered vocabulary.
+
+    The vocabulary comes from ``RESOLVABLE_METRIC_NAMES`` (derived from the
+    evaluator classes), so a metric is never reported available merely because
+    someone named it: only a configured evaluator makes it available.
+    """
+    configured = {evaluator.metric_name for evaluator in evaluators}
+
+    return CapabilityReport(
+        capabilities=tuple(
+            MetricCapability(
+                metric_name=metric_name,
+                available=metric_name in configured,
+                reason=(
+                    None
+                    if metric_name in configured
+                    else _ENGINE_REQUIRED_REASONS.get(
+                        metric_name,
+                        "No evaluator for this metric is configured in this "
+                        "deployment.",
+                    )
+                ),
+            )
+            for metric_name in sorted(RESOLVABLE_METRIC_NAMES)
+        )
+    )
+
+
+def default_evaluators() -> tuple[Evaluator, ...]:
+    """Every evaluator that needs no external engine or model.
+
+    ``GroundednessEvaluator`` and ``SemanticSimilarityEvaluator`` take an engine
+    (an LLM judge / embedding provider), so a deployment that needs those
+    metrics must construct them and pass them in. Substituting a dummy here
+    would fabricate measurements.
+    """
+    return (
+        ExactMatchEvaluator(),
+        LatencyEvaluator(),
+        ToolUsageEvaluator(),
+        RetrievalEvaluator(),
+        CitationEvaluator(),
+    )
+
+
+def production_evaluators(
+    *,
+    chat_model: ChatModel | None = None,
+    embedder: Embedder | None = None,
+) -> tuple[Evaluator, ...]:
+    """Every evaluator this deployment can run, given the engines it has.
+
+    The engine-backed evaluators are added only when their engine is supplied:
+    a missing engine must leave the metric *absent* (so the completion barrier
+    can refuse it) rather than present and always failing, or present and
+    always succeeding. Both alternatives would misreport an unmeasured metric.
+
+    ``chat_model`` is the judge; ``embedder`` is the embedding model. Either may
+    be ``None``, which is the default for an unconfigured deployment.
+    """
+    evaluators: list[Evaluator] = list(default_evaluators())
+
+    if chat_model is not None:
+        evaluators.append(GroundednessEvaluator(GroundednessJudge(chat_model)))
+        evaluators.append(ClaimSupportEvaluator(chat_model))
+
+    if embedder is not None:
+        evaluators.append(
+            SemanticSimilarityEvaluator(EmbeddingSimilarityEngine(embedder))
+        )
+
+    return tuple(evaluators)
+
+
+def evaluators_from_environment(
+    environ: Mapping[str, str] | None = None,
+) -> tuple[Evaluator, ...]:
+    """Build evaluators from the deployment's ``AI_EVAL_*`` settings.
+
+    Same contract as :func:`production_evaluators`: an engine that is not
+    configured contributes no evaluator, so its metric stays visibly missing.
+    Configuration is read here and nowhere else, which keeps the evaluators
+    themselves independent of process globals.
+    """
+    return production_evaluators(
+        chat_model=chat_model_from_environment(environ),
+        embedder=embedder_from_environment(environ),
+    )
+
+
+class EvaluationPlanExecutor:
+    """Invoke the agent for every case, persist it, then run the evaluators."""
+
+    def __init__(
+        self,
+        *,
+        invoker: AgentInvoker,
+        evaluators: Sequence[Evaluator] = (),
+        system_id: str = "ai-eval-platform",
+        evaluator_version: str = "plan-executor-1.1",
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
+        self._invoker = invoker
+        self._evaluators = tuple(evaluators) if evaluators else default_evaluators()
+        self._system_id = system_id
+        self._evaluator_version = evaluator_version
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
+
+        by_metric: dict[str, Evaluator] = {}
+        for evaluator in self._evaluators:
+            if evaluator.metric_name in by_metric:
+                raise EvaluationConfigurationError(
+                    f"Multiple evaluators are configured for metric "
+                    f"'{evaluator.metric_name}'."
+                )
+            by_metric[evaluator.metric_name] = evaluator
+
+        # Registry coverage is enforced where evaluators are configured, not
+        # only where thresholds are declared: an evaluator whose metric has no
+        # declared unit/direction could produce a number that no threshold can
+        # honestly gate. Failing here means the misconfiguration surfaces at
+        # construction, before any case is invoked.
+        # Checked against the registry directly, not against
+        # ``RESOLVABLE_METRIC_NAMES``: a *configured* evaluator is by definition
+        # able to produce its metric, whatever the built-in vocabulary says.
+        undefined = sorted(
+            name for name in by_metric if semantics_for(name) is None
+        )
+
+        if undefined:
+            raise EvaluationConfigurationError(
+                "Evaluator(s) configured for metric(s) with no registered "
+                "semantics: "
+                + ", ".join(undefined)
+                + ". Declare them in evaluation.metric_semantics."
+                "METRIC_SEMANTICS before configuring an evaluator."
+            )
+
+        self._by_metric = by_metric
+
+    @property
+    def metrics(self) -> frozenset[str]:
+        return frozenset(self._by_metric)
+
+    @property
+    def capabilities(self) -> CapabilityReport:
+        """What this executor can measure, and why the rest cannot be."""
+        return capability_report(self._evaluators)
+
+    @classmethod
+    def from_environment(
+        cls,
+        invoker: "AgentInvoker",
+        **kwargs: Any,
+    ) -> "EvaluationPlanExecutor":
+        """Build an executor whose engines come from ``AI_EVAL_*`` settings.
+
+        This is the production constructor: an unconfigured deployment gets the
+        engine-free evaluators and fails closed on a plan that requires
+        groundedness, exactly as before; a configured one gets the real judge
+        and embedder. ``evaluators`` may still be passed to override either.
+        """
+        explicit = kwargs.pop("evaluators", None)
+
+        return cls(
+            invoker=invoker,
+            evaluators=(
+                tuple(explicit)
+                if explicit is not None
+                else evaluators_from_environment()
+            ),
+            **kwargs,
+        )
+
+    # -- PlanExecutor ---------------------------------------------------
+
+    def execute(self, *, plan, execution_id: str, session_factory) -> list[str]:
+        return self._run(
+            plan=plan,
+            execution_id=execution_id,
+            session_factory=session_factory,
+            reuse_completed=False,
+        )
+
+    # -- ResumablePlanExecutor ------------------------------------------
+
+    def resume(
+        self,
+        *,
+        plan,
+        execution_id: str,
+        session_factory,
+        evaluation_run_ids: Sequence[str] = (),
+    ) -> list[str]:
+        """Keep the evaluation runs that already completed; produce the rest.
+
+        The release service only hands back run ids whose runs are persisted and
+        completed, but the check is repeated here per (version, dataset) pair: a
+        run is reused only when it is *this* pair's completed run, so a resume
+        cannot attach an unrelated run to the plan.
+        """
+        return self._run(
+            plan=plan,
+            execution_id=execution_id,
+            session_factory=session_factory,
+            reuse_completed=True,
+            reusable=tuple(str(item) for item in evaluation_run_ids),
+        )
+
+    # -- internals ------------------------------------------------------
+
+    def _run(
+        self,
+        *,
+        plan,
+        execution_id: str,
+        session_factory,
+        reuse_completed: bool,
+        reusable: tuple[str, ...] = (),
+    ) -> list[str]:
+        metrics = self._metrics_for(plan)
+        dataset_version_ids = sorted(plan.selected_dataset_version_ids)
+
+        if not dataset_version_ids:
+            raise EvaluationExecutionError(
+                f"Plan '{plan.plan_id}' selected no dataset version; there is "
+                "nothing to evaluate."
+            )
+
+        manifests = {
+            metric: manifest_for(self._by_metric[metric]) for metric in metrics
+        }
+        identity = _EvaluatorSetIdentity(
+            manifests=manifests,
+            composition=evaluator_set(manifests),
+        )
+
+        run_ids: list[str] = []
+
+        for version_id in _versions_for(plan):
+            for dataset_version_id in dataset_version_ids:
+                existing = (
+                    self._completed_run(
+                        session_factory,
+                        agent_version_id=version_id,
+                        dataset_version_id=dataset_version_id,
+                        reusable=reusable,
+                        identity=identity,
+                    )
+                    if reuse_completed
+                    else None
+                )
+
+                run_ids.append(
+                    existing
+                    if existing is not None
+                    else self._evaluate_pair(
+                        plan=plan,
+                        execution_id=execution_id,
+                        version_id=version_id,
+                        dataset_version_id=dataset_version_id,
+                        metrics=metrics,
+                        session_factory=session_factory,
+                        identity=identity,
+                    )
+                )
+
+        return run_ids
+
+    def _metrics_for(self, plan) -> tuple[str, ...]:
+        """The plan's declared metrics that this executor can actually measure.
+
+        A declared metric with no configured evaluator is refused: planning
+        already promises the metric is producible, so the honest response to a
+        missing one is an error, not a shorter metric list.
+        """
+        declared = sorted(
+            {
+                metric
+                for requirement in plan.requirements
+                for metric in requirement.required_metrics
+            }
+        )
+        missing = [metric for metric in declared if metric not in self._by_metric]
+
+        if missing:
+            capabilities = self.capabilities
+            # Say *why* each metric is unavailable, not only that it is: the
+            # difference between "an evaluator was forgotten" and "this build
+            # has no judge engine" is the difference between a bug and a
+            # dependency decision.
+            detail = "; ".join(
+                f"{metric} — {capabilities.explain(metric)}"
+                for metric in missing
+            )
+            raise EvaluationConfigurationError(
+                "Plan "
+                f"'{plan.plan_id}' requires metric(s) this executor cannot "
+                "produce: "
+                + detail
+                + ". Configured metrics: "
+                + ", ".join(sorted(self._by_metric))
+                + "."
+            )
+
+        if not declared:
+            raise EvaluationConfigurationError(
+                f"Plan '{plan.plan_id}' declares no measurable metric; there is "
+                "nothing an evaluator could produce."
+            )
+
+        return tuple(declared)
+
+    def _evaluate_pair(
+        self,
+        *,
+        plan,
+        execution_id: str,
+        version_id: str,
+        dataset_version_id: str,
+        metrics: tuple[str, ...],
+        session_factory,
+        identity: "_EvaluatorSetIdentity",
+    ) -> str:
+        service = EvaluationService(
+            session_factory=session_factory,
+            evaluators=self._evaluators,
+            clock=self._clock,
+        )
+
+        with session_factory() as session:
+            from ai_eval_platform.storage.models import (
+                AgentVersion,
+                DatasetVersion,
+                PersistedPlanExecution,
+            )
+
+            execution = session.get(PersistedPlanExecution, execution_id)
+            tenant_id = execution.tenant_id if execution is not None else None
+            agent_version = session.get(AgentVersion, version_id)
+            dataset_version = session.get(DatasetVersion, dataset_version_id)
+
+            for label, row in (
+                ("agent version", agent_version),
+                ("dataset version", dataset_version),
+            ):
+                if (
+                    tenant_id is not None
+                    and row is not None
+                    and row.tenant_id not in (None, tenant_id)
+                ):
+                    raise EvaluationExecutionError(
+                        f"The {label} does not belong to the execution's "
+                        "tenant; cross-tenant evaluation is refused."
+                    )
+
+            try:
+                verify_finalized(session, dataset_version_id)
+            except (DatasetLifecycleError, EntityNotFoundError) as exc:
+                raise EvaluationExecutionError(str(exc)) from exc
+
+            ensure_manifests(session, tuple(identity.manifests.values()))
+            evaluation_run = EvaluationRunRepository(session).create(
+                EvaluationRun(
+                    evaluation_run_id=new_id(),
+                    dataset_version_id=dataset_version_id,
+                    agent_version_id=version_id,
+                    status="pending",
+                    evaluator_version=self._evaluator_version,
+                    evaluator_set_hash=identity.set_hash,
+                    total_cases=0,
+                    passed_cases=0,
+                    failed_cases=0,
+                    metrics={
+                        EVALUATOR_SET_METRICS_KEY: dict(identity.composition)
+                    },
+                    tenant_id=tenant_id,
+                )
+            )
+            evaluation_run_id = str(evaluation_run.evaluation_run_id)
+
+            case_repository = EvaluationCaseRepository(session)
+            case_specs = [
+                (
+                    str(case.case_id),
+                    str(case.question),
+                )
+                for case in case_repository.list_for_dataset(dataset_version_id)
+            ]
+            stored_case_count = case_repository.count_for_dataset(
+                dataset_version_id
+            )
+            declared_case_count = (
+                int(dataset_version.case_count or 0)
+                if dataset_version is not None
+                else 0
+            )
+
+        if stored_case_count != len(case_specs):
+            service.fail_evaluation_run(evaluation_run_id)
+            raise EvaluationExecutionError(
+                f"Dataset version '{dataset_version_id}' returned "
+                f"{len(case_specs)} case(s) but stores "
+                f"{stored_case_count}; the case population could not be "
+                "read completely, so the run cannot be treated as complete."
+            )
+
+        if declared_case_count and declared_case_count != stored_case_count:
+            service.fail_evaluation_run(evaluation_run_id)
+            raise EvaluationExecutionError(
+                f"Dataset version '{dataset_version_id}' declares "
+                f"{declared_case_count} case(s) but stores "
+                f"{stored_case_count}; the declared and stored populations "
+                "disagree, so the run cannot be treated as complete."
+            )
+
+        if not case_specs:
+            service.fail_evaluation_run(evaluation_run_id)
+            raise EvaluationExecutionError(
+                f"Dataset version '{dataset_version_id}' has no evaluation "
+                "cases; the plan cannot be executed against it."
+            )
+
+        service.start_evaluation_run(evaluation_run_id)
+
+        try:
+            for case_id, question in case_specs:
+                answer = self._invoker.invoke(
+                    agent_id=plan.agent_id,
+                    agent_version_id=version_id,
+                    agent_version=_version_label(plan, version_id),
+                    question=question,
+                )
+                run_id = self._record_run(
+                    plan=plan,
+                    execution_id=execution_id,
+                    version_id=version_id,
+                    question=question,
+                    answer=answer,
+                    session_factory=session_factory,
+                )
+                service.evaluate_run(
+                    run_id,
+                    metrics=metrics,
+                    evaluation_run_id=evaluation_run_id,
+                    case_id=case_id,
+                )
+        except Exception:
+            # Never leave a partially measured run looking complete.
+            service.fail_evaluation_run(evaluation_run_id)
+            raise
+
+        service.complete_evaluation_run(evaluation_run_id)
+
+        return evaluation_run_id
+
+    def _record_run(
+        self,
+        *,
+        plan,
+        execution_id: str,
+        version_id: str,
+        question: str,
+        answer: AgentAnswer,
+        session_factory,
+    ) -> str:
+        """Persist the run and its events, exactly as ingestion would."""
+        now = self._clock()
+        run_id = new_id()
+
+        with session_factory() as session:
+            from ai_eval_platform.storage.models import PersistedPlanExecution
+
+            execution = session.get(PersistedPlanExecution, execution_id)
+            tenant_id = execution.tenant_id if execution is not None else None
+
+            RunRepository(session).create(
+                Run(
+                    run_id=run_id,
+                    agent_id=plan.agent_id,
+                    agent_version_id=version_id,
+                    status="running",
+                    tenant_id=tenant_id,
+                    input_text=question,
+                    started_at=now,
+                    duration_ms=answer.latency_ms,
+                    metadata_json={
+                        "source": "change_trigger_evaluation",
+                        "evaluation_execution_id": execution_id,
+                        "plan_id": plan.plan_id,
+                    },
+                )
+            )
+
+            EventRepository(session).create_many(
+                self._events(
+                    run_id=run_id,
+                    version_id=version_id,
+                    question=question,
+                    answer=answer,
+                    occurred_at=now,
+                )
+            )
+
+            run = RunRepository(session).get_required(run_id)
+            run.final_answer = answer.content
+            run.status = "completed"
+            run.completed_at = self._clock()
+
+        return run_id
+
+    def _events(
+        self,
+        *,
+        run_id: str,
+        version_id: str,
+        question: str,
+        answer: AgentAnswer,
+        occurred_at: datetime,
+    ) -> list[Event]:
+        payloads: list[tuple[str, dict[str, Any]]] = []
+
+        if answer.model_name is not None:
+            payloads.append(
+                (
+                    EventType.MODEL_OUTPUT.value,
+                    {
+                        "model_id": answer.model_name,
+                        "model_version": answer.model_version,
+                        "provider": answer.model_provider,
+                        "input_tokens": answer.input_tokens,
+                        "output_tokens": answer.output_tokens,
+                        "latency_ms": answer.latency_ms,
+                    },
+                )
+            )
+
+        if answer.context_resources:
+            payloads.append(
+                (
+                    EventType.CONTEXT_ASSEMBLED.value,
+                    {
+                        "context_id": f"context:{run_id}",
+                        "query_text": question,
+                        "resources": _context_resource_payloads(answer),
+                        "citations": [
+                            {"source": source}
+                            for source in answer.citations
+                        ],
+                    },
+                )
+            )
+
+        for index, call in enumerate(answer.tool_calls, start=1):
+            call_id = f"{run_id}:tool:{index}"
+            payloads.append(
+                (
+                    EventType.TOOL_CALLED.value,
+                    {
+                        "call_id": call_id,
+                        "tool_name": call.name,
+                        "arguments": dict(call.arguments),
+                    },
+                )
+            )
+            payloads.append(
+                (
+                    EventType.TOOL_COMPLETED.value,
+                    {
+                        "call_id": call_id,
+                        "tool_name": call.name,
+                        "result": call.result,
+                        "latency_ms": call.latency_ms,
+                        "error_message": call.error,
+                    },
+                )
+            )
+
+        payloads.append(
+            (
+                EventType.ANSWER_GENERATED.value,
+                {
+                    "content": answer.content,
+                    "latency_ms": answer.latency_ms,
+                },
+            )
+        )
+
+        return [
+            Event(
+                event_id=new_id(),
+                system_id=self._system_id,
+                system_version=version_id,
+                run_id=run_id,
+                sequence_number=index,
+                event_type=event_type,
+                occurred_at=occurred_at,
+                payload=payload,
+            )
+            for index, (event_type, payload) in enumerate(payloads, start=1)
+        ]
+
+    def _completed_run(
+        self,
+        session_factory,
+        *,
+        agent_version_id: str,
+        dataset_version_id: str,
+        reusable: tuple[str, ...],
+        identity: "_EvaluatorSetIdentity",
+    ) -> str | None:
+        if not reusable or not identity.reusable:
+            return None
+
+        with session_factory() as session:
+            repository = EvaluationRunRepository(session)
+
+            for run_id in dict.fromkeys(reusable):
+                row = repository.get(run_id)
+
+                if (
+                    row is None
+                    or str(row.agent_version_id) != agent_version_id
+                    or str(row.dataset_version_id or "") != dataset_version_id
+                    or row.status != "completed"
+                    or row.evaluator_set_hash is None
+                    or row.evaluator_set_hash != identity.set_hash
+                ):
+                    continue
+                return str(row.evaluation_run_id)
+
+        return None
+
+
+@dataclass(frozen=True)
+class _EvaluatorSetIdentity:
+    manifests: Mapping[str, EvaluatorManifest]
+    composition: Mapping[str, str]
+
+    @property
+    def set_hash(self) -> str:
+        return evaluator_set_hash(self.composition)
+
+    @property
+    def reusable(self) -> bool:
+        return all(manifest.is_declared for manifest in self.manifests.values())
+
+
+def _resource_payload(resource_id: str, content: str | None) -> dict[str, Any]:
+    """One context resource, carrying its text when the agent supplied it."""
+    payload: dict[str, Any] = {"resource_id": resource_id}
+
+    if isinstance(content, str) and content.strip():
+        payload["content"] = content
+
+    return payload
+
+
+def _context_resource_payloads(answer: "AgentAnswer") -> list[dict[str, Any]]:
+    """Pair each reported resource id with its text, when there is one.
+
+    ``context_contents`` is parallel by index and may be shorter (or absent);
+    a resource without text is emitted with its id only, so the evaluator can
+    report groundedness as unmeasurable rather than grade the identifier.
+    """
+    contents = answer.context_contents
+
+    return [
+        _resource_payload(
+            resource_id,
+            contents[index] if index < len(contents) else None,
+        )
+        for index, resource_id in enumerate(answer.context_resources)
+    ]
+
+
+def _versions_for(plan) -> list[str]:
+    """Baseline first, then candidate; deterministic and de-duplicated."""
+    ordered = [plan.from_agent_version_id, plan.to_agent_version_id]
+    seen: set[str] = set()
+    result: list[str] = []
+
+    for version_id in ordered:
+        if version_id in seen:
+            continue
+        seen.add(version_id)
+        result.append(version_id)
+
+    return result
+
+
+def _version_label(plan, agent_version_id: str) -> str:
+    if agent_version_id == plan.from_agent_version_id:
+        return str(plan.metadata.get("from_version") or agent_version_id)
+    if agent_version_id == plan.to_agent_version_id:
+        return str(plan.metadata.get("to_version") or agent_version_id)
+    return agent_version_id
+
+
+__all__ = [
+    "AgentAnswer",
+    "AgentInvoker",
+    "AgentToolCall",
+    "CapabilityReport",
+    "MetricCapability",
+    "capability_report",
+    "default_evaluators",
+    "evaluators_from_environment",
+    "EvaluationPlanExecutor",
+    "production_evaluators",
+]

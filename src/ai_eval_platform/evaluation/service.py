@@ -8,11 +8,18 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from ai_eval_platform.storage.models import EvaluationResult, EvaluationRun
+from ai_eval_platform.datasets.lifecycle import verify_finalized
+from ai_eval_platform.datasets.status import DatasetLifecycleError, is_finalized
+from ai_eval_platform.storage.models import (
+    DatasetVersion,
+    EvaluationResult,
+    EvaluationRun,
+)
 from ai_eval_platform.storage.repositories import (
     EvaluationCaseRepository,
     EvaluationResultRepository,
     EvaluationRunRepository,
+    EvaluatorManifestRepository,
     EventRepository,
     RunRepository,
 )
@@ -20,13 +27,16 @@ from ai_eval_platform.storage.repositories import (
 from .domain import (
     EvaluationCriteria,
     EvaluationMeasurement,
+    EvaluationStatus,
     EvaluationTarget,
+    measurement_status,
 )
 from .errors import (
     EvaluationConfigurationError,
     InvalidEvaluationTargetError,
 )
 from .evaluator import Evaluator
+from .manifest import EVALUATOR_SET_METRICS_KEY, EvaluatorManifest, manifest_for
 from .result_mapper import measurement_to_result
 from .runner import EvaluationRunner
 from .target_builder import EvaluationTargetBuilder
@@ -37,6 +47,8 @@ class _RunSummary:
     total_cases: int
     passed_cases: int
     failed_cases: int
+    unmeasured_cases: int
+    no_verdict_cases: int
     metrics: dict[str, Any]
 
 
@@ -53,41 +65,63 @@ def _summarize(
 
     passed_cases = 0
     failed_cases = 0
+    unmeasured_cases = 0
+    no_verdict_cases = 0
 
     for group in entities.values():
-        verdicts = {
-            result.passed
+        eligible = [
+            result
             for result in group
-            if result.passed is not None
-        }
+            if measurement_status(result.metrics) is EvaluationStatus.SUCCESS
+        ]
 
-        if False in verdicts:
+        if any(result.passed is False for result in eligible):
             failed_cases += 1
-        elif True in verdicts:
+        elif len(eligible) != len(group):
+            unmeasured_cases += 1
+        elif any(result.passed is True for result in eligible):
             passed_cases += 1
+        else:
+            no_verdict_cases += 1
 
     status_counts = {"success": 0, "unavailable": 0, "error": 0}
     metric_summaries: dict[str, dict[str, Any]] = {}
 
     for result in results:
-        payload = result.metrics or {}
-        status = payload.get("status")
+        # Unreadable evidence is uncounted, not assumed good: a payload with no
+        # status, an unknown status, or a shape that is not a mapping simply
+        # contributes to no bucket.
+        status = measurement_status(result.metrics)
 
-        if status in status_counts:
-            status_counts[status] += 1
+        if status is not None:
+            status_counts[status.value] += 1
 
         metric_summary = metric_summaries.setdefault(
             result.metric_name,
-            {"count": 0, "passed": 0, "failed": 0, "scores": []},
+            {
+                "count": 0,
+                "passed": 0,
+                "failed": 0,
+                "unmeasured": 0,
+                "no_verdict": 0,
+                "scores": [],
+            },
         )
         metric_summary["count"] += 1
 
-        if result.passed is True:
+        if status is not EvaluationStatus.SUCCESS:
+            metric_summary["unmeasured"] += 1
+        elif result.passed is None:
+            metric_summary["no_verdict"] += 1
+        elif result.passed is True:
             metric_summary["passed"] += 1
-        elif result.passed is False:
+        else:
             metric_summary["failed"] += 1
 
-        if result.score is not None:
+        if (
+            status is EvaluationStatus.SUCCESS
+            and result.score is not None
+        ):
             metric_summary["scores"].append(result.score)
 
     for metric_summary in metric_summaries.values():
@@ -100,12 +134,30 @@ def _summarize(
         total_cases=len(entities),
         passed_cases=passed_cases,
         failed_cases=failed_cases,
+        unmeasured_cases=unmeasured_cases,
+        no_verdict_cases=no_verdict_cases,
         metrics={
             "result_count": len(results),
             "status_counts": status_counts,
+            "case_counts": {
+                "passed": passed_cases,
+                "failed": failed_cases,
+                "unmeasured": unmeasured_cases,
+                "no_verdict": no_verdict_cases,
+            },
             "metric_summaries": metric_summaries,
         },
     )
+
+
+def ensure_manifests(
+    session: Session,
+    manifests: Sequence[EvaluatorManifest],
+) -> None:
+    repository = EvaluatorManifestRepository(session)
+
+    for manifest in manifests:
+        repository.ensure(manifest.manifest_hash, manifest.canonical_payload())
 
 
 class EvaluationService:
@@ -165,6 +217,8 @@ class EvaluationService:
                 criteria=criteria,
             )
 
+        manifests = [manifest_for(evaluator) for evaluator in evaluators]
+
         measurements = [
             self._runner.run(evaluator, target)
             for evaluator in evaluators
@@ -176,11 +230,30 @@ class EvaluationService:
                 target,
                 evaluation_run_id=evaluation_run_id,
                 case_id=case_id,
+                evaluator_manifest_hash=manifest.manifest_hash,
             )
-            for measurement in measurements
+            for measurement, manifest in zip(measurements, manifests)
         ]
 
         with self._session_factory() as session:
+            run = RunRepository(session).get_required(run_id)
+            tenant_id = run.tenant_id
+
+            if evaluation_run_id is not None:
+                evaluation_run = EvaluationRunRepository(session).get_required(
+                    evaluation_run_id
+                )
+
+                if evaluation_run.tenant_id != tenant_id:
+                    raise InvalidEvaluationTargetError(
+                        "The evaluation run and the observed run do not share "
+                        "one tenant."
+                    )
+
+            for result in results:
+                result.tenant_id = tenant_id
+
+            ensure_manifests(session, manifests)
             EvaluationResultRepository(session).upsert_many(results)
 
         return measurements
@@ -190,6 +263,16 @@ class EvaluationService:
         evaluation_run_id: str,
     ) -> EvaluationRun:
         with self._session_factory() as session:
+            run = EvaluationRunRepository(session).get_required(
+                evaluation_run_id
+            )
+
+            if run.dataset_version_id is not None:
+                try:
+                    verify_finalized(session, run.dataset_version_id)
+                except DatasetLifecycleError as exc:
+                    raise InvalidEvaluationTargetError(str(exc)) from exc
+
             return EvaluationRunRepository(session).start(
                 evaluation_run_id,
                 status="running",
@@ -221,14 +304,21 @@ class EvaluationService:
         status: str,
     ) -> EvaluationRun:
         with self._session_factory() as session:
-            EvaluationRunRepository(session).get_required(
+            existing_run = EvaluationRunRepository(session).get_required(
                 evaluation_run_id
             )
+            existing_metrics = existing_run.metrics or {}
 
             results = EvaluationResultRepository(session).list_for_run(
                 evaluation_run_id
             )
             summary = _summarize(results)
+            metrics = dict(summary.metrics)
+
+            if EVALUATOR_SET_METRICS_KEY in existing_metrics:
+                metrics[EVALUATOR_SET_METRICS_KEY] = existing_metrics[
+                    EVALUATOR_SET_METRICS_KEY
+                ]
 
             return EvaluationRunRepository(session).finalize(
                 evaluation_run_id,
@@ -237,7 +327,7 @@ class EvaluationService:
                 total_cases=summary.total_cases,
                 passed_cases=summary.passed_cases,
                 failed_cases=summary.failed_cases,
-                metrics=summary.metrics,
+                metrics=metrics,
             )
 
     def _build_target(
@@ -258,6 +348,21 @@ class EvaluationService:
             evaluation_run = EvaluationRunRepository(session).get_required(
                 evaluation_run_id
             )
+
+            if evaluation_run.dataset_version_id is not None:
+                dataset_version = session.get(
+                    DatasetVersion, evaluation_run.dataset_version_id
+                )
+
+                if (
+                    dataset_version is None
+                    or not is_finalized(dataset_version)
+                ):
+                    raise InvalidEvaluationTargetError(
+                        f"Dataset version "
+                        f"'{evaluation_run.dataset_version_id}' is not "
+                        "finalized; it cannot be evaluated."
+                    )
 
         resolved_criteria = criteria
 

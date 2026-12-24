@@ -4,7 +4,6 @@ import os
 import threading
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import pytest
 
@@ -27,7 +26,8 @@ from ai_eval_platform.storage.models import (
     Run,
 )
 from ai_eval_platform.storage.repositories import PersistedSignalRepository, RunRepository
-from schemas.events.common import EventType
+from ai_eval_platform.migrations import DEFAULT_MIGRATIONS_DIR
+from ai_eval_platform.schemas.events.common import EventType
 
 DATABASE_URL = os.getenv("DATABASE_URL")
 
@@ -36,11 +36,7 @@ pytestmark = pytest.mark.skipif(
     reason="DATABASE_URL not configured; PostgreSQL lifecycle hardening tests skipped",
 )
 
-MIGRATION_PATH = (
-    Path(__file__).resolve().parents[2]
-    / "migrations"
-    / "0001_run_lifecycle_hardening.sql"
-)
+MIGRATION_PATH = DEFAULT_MIGRATIONS_DIR / "0001_run_lifecycle_hardening.sql"
 
 
 def _utcnow() -> datetime:

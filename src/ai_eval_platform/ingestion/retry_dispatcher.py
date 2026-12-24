@@ -62,6 +62,8 @@ from pydantic import ValidationError
 
 from .kafka_record import KafkaRecord
 from .producer import ConfirmedProducer, PublishError, TopicPosition
+from ai_eval_platform.observability.tracing import inject_headers
+
 from .retry_publisher import RETRY_SCHEMA_VERSION, RetryRecord
 
 logger = logging.getLogger(__name__)
@@ -202,6 +204,17 @@ class RetryDispatcher:
         main-topic partition N. Reusing it would be meaningless. The key is
         the correct mechanism for landing on the right partition.
         """
+        headers = {
+            # Carries the attempt forward so the main consumer's
+            # retry bound survives the retry round-trip.
+            "attempt": str(retry_record.attempt),
+            "retry_id": retry_record.retry_id,
+            "retry_source_topic": retry_record.source_topic,
+            "retry_source_partition": str(retry_record.source_partition),
+            "retry_source_offset": str(retry_record.source_offset),
+        }
+        inject_headers(headers)
+
         try:
             self._producer.publish(
                 topic=self._main_topic,
@@ -211,17 +224,7 @@ class RetryDispatcher:
                     if retry_record.original_key
                     else None
                 ),
-                headers={
-                    # Carries the attempt forward so the main consumer's
-                    # retry bound survives the retry round-trip.
-                    "attempt": str(retry_record.attempt),
-                    "retry_id": retry_record.retry_id,
-                    "retry_source_topic": retry_record.source_topic,
-                    "retry_source_partition": str(
-                        retry_record.source_partition
-                    ),
-                    "retry_source_offset": str(retry_record.source_offset),
-                },
+                headers=headers,
             )
         except PublishError as exc:
             # The retry must NOT vanish. The caller leaves the retry offset

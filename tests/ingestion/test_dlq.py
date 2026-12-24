@@ -210,7 +210,7 @@ def test_kafka_record_exposes_transport_position():
 
 
 def test_transport_metadata_is_not_merged_into_domain_envelope():
-    from schemas.events.common import AIEvent
+    from ai_eval_platform.schemas.events.common import AIEvent
 
     # AIEvent forbids extra fields, which is exactly why topic/partition/
     # offset stay on KafkaRecord instead of being merged into the event.

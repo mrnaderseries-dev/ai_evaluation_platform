@@ -31,7 +31,7 @@ class TestSelectionValidation:
             def select_dataset(self, profile):
                 selection = DatasetSelection(
                     dataset_ids=("ds-1", "ds-2"),
-                    dataset_version="1.0.0",
+                    dataset_version_id="ds-1-v1",
                     strategy_name="stub",
                 )
                 object.__setattr__(selection, "dataset_ids", ("ds-1", "ds-1"))
@@ -66,10 +66,10 @@ class TestSelectionValidation:
             def select_dataset(self, profile):
                 selection = DatasetSelection(
                     dataset_ids=("ds-1",),
-                    dataset_version="1.0.0",
+                    dataset_version_id="ds-1-v1",
                     strategy_name="stub",
                 )
-                object.__setattr__(selection, "dataset_version", "  ")
+                object.__setattr__(selection, "dataset_version_id", "  ")
 
                 return selection
 
@@ -85,7 +85,7 @@ class TestSelectionValidation:
             def select_dataset(self, profile):
                 selection = DatasetSelection(
                     dataset_ids=("ds-1",),
-                    dataset_version="1.0.0",
+                    dataset_version_id="ds-1-v1",
                     strategy_name="stub",
                 )
                 object.__setattr__(selection, "dataset_ids", ("ds-1", "  "))
@@ -104,7 +104,7 @@ class TestSelectionValidation:
             def select_dataset(self, profile):
                 selection = DatasetSelection(
                     dataset_ids=("ds-1",),
-                    dataset_version="1.0.0",
+                    dataset_version_id="ds-1-v1",
                     strategy_name="stub",
                 )
                 object.__setattr__(selection, "dataset_ids", ["ds-1"])
@@ -127,7 +127,7 @@ class TestSelectionValidation:
             def select_dataset(self, profile):
                 selection = DatasetSelection(
                     dataset_ids=("ds-1",),
-                    dataset_version="1.0.0",
+                    dataset_version_id="ds-1-v1",
                     strategy_name="stub",
                 )
                 object.__setattr__(selection, "rationale", ("  ",))
@@ -140,3 +140,4 @@ class TestSelectionValidation:
 
         with pytest.raises(RoutingValidationError):
             dispatcher.dispatch(descriptor)
+

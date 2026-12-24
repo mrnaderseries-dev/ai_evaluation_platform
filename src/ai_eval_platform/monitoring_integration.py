@@ -7,7 +7,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
-from schemas.events.common import EventType
+from ai_eval_platform.schemas.events.common import EventType
 
 from ai_eval_platform.monitoring.adapters import (
     AdapterUnavailable,

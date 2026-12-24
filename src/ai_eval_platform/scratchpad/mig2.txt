@@ -1,0 +1,53 @@
+## 4. Migration Decision and Rationale
+
+Recommended strategy: **restore the original top-level Planning package, then selectively port the proven changes; remove the misplaced duplicate.**
+
+Rationale (evidence):
+- Intended package path is top-level `ai_eval_platform.planning`:
+  - pyproject sets `package-dir = {"" = "src"}` and discovers `ai_eval_platform*`; both paths are discoverable, but discoverability alone does not imply intent.
+  - Every test and conftest references `ai_eval_platform.planning.*` (12 files). None references `routing.planning`.
+  - `integration.py`'s relative imports (`..routing`, `..storage`) only resolve at the top-level location. This is decisive evidence that the file was authored for `planning/integration.py`, not for `routing/planning/integration.py`.
+  - The routing package's `__init__.py` does not export planning types, so there is no second public API surface.
+- The duplicate contains real, valuable work (candidate-set contract + integration layer) that must be preserved, but it is not runnable in its current location.
+- Restoring from HEAD re-establishes the tested baseline; porting the small contract changes and adding `integration.py` is the minimal, reviewable delta.
+- A full migration to `routing/planning/` would require rewriting all relative imports to `..`/`...` and updating 12+ test/conftest/docstring references for no benefit; it would be a larger, riskier change and is not justified by the repository.
+
+Rejected alternatives:
+- "Complete deliberate migration to routing/planning": would require changing `..routing`/`..storage` to `..`/`...storage` and updating all callers/tests; not minimal; no evidence of intent.
+- "Keep both copies": leaves a broken, non-importable duplicate and duplicate public APIs; confusing for review.
+
+## 5. Exact Files That Would Need Modification (future, after approval)
+
+Restore (from HEAD, re-creates tracked baseline):
+- `src/ai_eval_platform/planning/__init__.py`
+- `src/ai_eval_platform/planning/change_analysis.py`
+- `src/ai_eval_platform/planning/dataset_matcher.py`
+- `src/ai_eval_platform/planning/domain.py`
+- `src/ai_eval_platform/planning/planner.py`
+- `src/ai_eval_platform/planning/strategies.py`
+
+Port into top-level package (from routing/planning copy, with import paths unchanged because they are already correct there):
+- `src/ai_eval_platform/planning/__init__.py`: add integration exports + docstring line (as in diff).
+- `src/ai_eval_platform/planning/dataset_matcher.py`: add `allowed_dataset_version_ids` param + filtering.
+- `src/ai_eval_platform/planning/planner.py`: add `PlanRequest.allowed_dataset_version_ids` field + metadata + pass-through.
+- `src/ai_eval_platform/planning/integration.py`: add new file (imports already correct for this location).
+- `src/ai_eval_platform/planning/domain.py`: optional encoding fix only.
+
+Remove after port (avoid duplicate):
+- `src/ai_eval_platform/routing/planning/` (entire directory).
+
+No changes needed to:
+- `pyproject.toml` (package discovery already covers `ai_eval_platform*`).
+- `tests/planning/*` (imports already target top-level path).
+- `src/ai_eval_platform/routing/*` (unchanged).
+
+## 6. Risks and Compatibility Concerns
+
+- Porting must preserve the exact candidate-set semantics; any divergence breaks the 7 contract tests.
+- `ChangeDescription` must support `limitations` and `model_copy` (used by orchestrator); verify during repair.
+- `EvalutionPlanningOrchestrator.plan` mutates `changes` via `model_copy`; if `ChangeDescription` is not a pydantic model this will fail.
+- Duplicate removal must happen only after port verification to avoid losing work.
+- Em-dash encoding fixes are cosmetic; low risk but should be reviewed in diff.
+- Remote name mismatch: configured origin is `ai_evaluation_platform`, task expected `ai_agent_evaluation`. Confirm intended target before any push.
+- Repository privacy cannot be verified from CLI; confirm in GitHub settings.
+EOF

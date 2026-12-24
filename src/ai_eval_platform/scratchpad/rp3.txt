@@ -1,0 +1,73 @@
+## 6. Routing <-> Planning Dataset Contract
+
+- DatasetSelection means: a routing-level dataset/version choice with rationale and limitations, produced by an agent-type routing strategy.
+- It is a candidate restriction (not a hard single-dataset mandate, not a pure preference, not independent): planning may choose any permitted dataset that covers the requirement; routing does not make the final per-requirement decision.
+- Planning consumes it via allowed_dataset_version_ids on PlanRequest.
+- DatasetMatcher selects the final dataset by declared coverage + quality/cost/recency scoring, tie-broken by dataset_version_id.
+- On disagreement or insufficient coverage: coverage gap + blocked status + explicit limitation. No silent ignore.
+- Rationale is inspectable via DatasetMatch.rationale and plan limitations/metadata.
+
+Test scenarios (all passing):
+1. Routing and planning agree on a valid dataset - test_routing_and_planning_agree_on_valid_dataset.
+2. Routing recommends a dataset that fails final coverage - test_routing_recommended_dataset_fails_coverage.
+3. Multiple candidate datasets with different coverage - test_multiple_candidates_different_coverage.
+4. No eligible dataset exists - test_no_eligible_dataset_exists.
+5. Routing output absent/optional - test_routing_output_absent_optional_direct_planner.
+6. Deterministic selection under tied scores - test_deterministic_selection_tied_scores.
+7. Routing constraint conflicts with strategy requirements - test_routing_constraint_conflicts_with_strategy_requirements.
+
+## 7. Before-and-After Comparison
+
+Area | Before | After
+- Routing to Planning: Selection discarded -> Selection restricts candidates
+- DatasetMatcher: No candidate restriction -> allowed_dataset_version_ids param
+- PlanRequest: No allowed field -> allowed_dataset_version_ids
+- Determinism: Already deterministic -> Unchanged
+- Evidence: Signals/RCA only -> Unchanged
+- Extensibility: Registry-based -> Unchanged
+
+## 8. Exact File Change Inventory
+
+Source:
+- src/ai_eval_platform/planning/dataset_matcher.py (modified): added allowed_dataset_version_ids to match() and _eligible().
+- src/ai_eval_platform/planning/planner.py (modified): added allowed_dataset_version_ids to PlanRequest, normalized to tuple, forwarded to matcher, recorded in metadata.
+- src/ai_eval_platform/planning/integration.py (modified): capture RoutingResult, derive allowed ids, detect unsatisfiable constraint, extend limitations, pass restriction.
+
+Tests:
+- tests/planning/test_routing_dataset_contract.py (created): 7 tests for the candidate-set contract.
+
+Documentation:
+- MMMD.md (created): this report.
+
+Pre-existing (not attributed to this task):
+- src/ai_eval_platform/planning/__init__.py, THE_RRREPORT.md, meaning.md, planning/integration.py (original), tests/planning/test_integration.py were pre-existing/untracked before this audit.
+
+## 9. Verification Results
+
+- python -m pytest tests/planning tests/routing -q -> 180 passed.
+- python -m pytest tests/planning/test_routing_dataset_contract.py -q -> 7 passed.
+- python -m pytest tests -q -> 1015 passed, 21 skipped, 1 warning.
+- Runtime behavior verified via tests (candidate restriction, gaps, blocked status, determinism).
+
+## 10. Remaining Limitations and Risks
+
+- No built-in routing strategies (by design; callers register).
+- Only one planning strategy (AgenticRAGStrategy) shipped.
+- Historical evaluation results (EvaluationResult) are not consumed by planning; only signals and RCA findings are. Implementing support requires a clean contract extension (out of scope here).
+- Evidence freshness/scope: PriorEvidenceProvider filters by agent and domain but does not apply staleness windows by default (repository supports observed_after/observed_before but provider does not expose them).
+- Dataset restriction is by version id string matching; mismatches between routing's id space and planning's dataset_version_id space yield an empty permitted set (surfaced explicitly).
+
+## 11. Next Steps
+
+1. Expose staleness windows in PriorEvidenceProvider.
+2. Define a contract for consuming historical EvaluationResult records.
+3. Add a second agent-type strategy to validate extensibility end-to-end (test-only already possible).
+
+## 12. Final Engineering Verdict
+
+- Correct: adapter boundary, deterministic planning, coverage-gap reporting, evidence scoping.
+- Improved: routing selection now meaningfully constrains planning; no silent contradictions.
+- Uncertain: id-space alignment between routing and planning datasets (handled explicitly but not normalized).
+- Must fix before relying: none critical.
+- Can defer: historical evaluation-result support, staleness windows, additional strategies.
+EOF

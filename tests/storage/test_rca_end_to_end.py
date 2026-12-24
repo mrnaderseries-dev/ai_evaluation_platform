@@ -200,6 +200,7 @@ def _persist_differential(session: Session):
                 run_id=run_id,
                 metric_name="recall",
                 score=score,
+                metrics={"status": "success"},
             )
             for index, score in enumerate(scores, start=1)
         )

@@ -27,10 +27,13 @@ from src.ai_eval_platform.evaluation.evaluators.latency import (
 )
 from src.ai_eval_platform.evaluation.service import EvaluationService
 
+from src.ai_eval_platform.evaluation.manifest import manifest_for
 from ai_eval_platform.storage.models import (
     EvaluationCase,
     EvaluationResult,
     EvaluationRun,
+    Run,
+    Tenant,
 )
 from ai_eval_platform.storage.repositories import EntityNotFoundError
 
@@ -546,6 +549,90 @@ class TestErrorSemantics:
         assert row.passed is None
         assert row.score is None
 
+    def test_error_score_does_not_contribute_to_run_mean(
+        self,
+        seeded,
+        session_factory,
+        read_evaluation_run,
+    ):
+        clock = MutableClock(T0)
+        service = make_service(
+            session_factory,
+            [
+                SequenceEvaluator(
+                    "quality",
+                    [
+                        EvaluationMeasurement(
+                            metric_name="quality",
+                            status=EvaluationStatus.ERROR,
+                            score=0.99,
+                            error_type="JudgeFailure",
+                        )
+                    ],
+                )
+            ],
+            clock=clock,
+        )
+
+        service.start_evaluation_run("erun-offline")
+        service.evaluate_run("run-1", evaluation_run_id="erun-offline")
+        service.complete_evaluation_run("erun-offline")
+
+        stored = read_evaluation_run("erun-offline")
+        summary = stored.metrics["metric_summaries"]["quality"]
+
+        assert summary["count"] == 1
+        assert summary["unmeasured"] == 1
+        assert summary["mean_score"] is None
+
+    def test_invalid_latency_is_not_persisted_as_a_latency_reading(
+        self,
+        seeded,
+        session_factory,
+        read_results,
+    ):
+        with session_factory() as session:
+            run = session.get(Run, "run-1")
+            run.duration_ms = -5
+            session.commit()
+
+        service = make_service(session_factory, [LatencyEvaluator()])
+
+        measurements = service.evaluate_run("run-1")
+
+        assert measurements[0].status == EvaluationStatus.ERROR
+        assert measurements[0].error_type == "InvalidLatencyValue"
+
+        row = read_results()[0]
+        assert row.metrics["status"] == "error"
+        assert row.metrics["value"] is None
+        assert row.latency_ms is None
+        assert row.failure_category == "InvalidLatencyValue"
+
+    def test_invalid_run_duration_is_not_persisted_on_other_metrics(
+        self,
+        seeded,
+        session_factory,
+        read_results,
+    ):
+        with session_factory() as session:
+            run = session.get(Run, "run-1")
+            run.duration_ms = -5
+            session.commit()
+
+        service = make_service(session_factory, [ExactMatchEvaluator()])
+
+        service.evaluate_run(
+            "run-1",
+            criteria=EvaluationCriteria(expected_output=FRANCE_ANSWER),
+        )
+
+        row = read_results()[0]
+        assert row.metric_name == "exact_match"
+        assert row.metrics["status"] == "success"
+        assert row.score == 1.0
+        assert row.latency_ms is None
+
     def test_invalid_target_aborts_before_persistence(
         self,
         seeded,
@@ -658,6 +745,8 @@ class TestEvaluationRunLifecycle:
             "count": 2,
             "passed": 1,
             "failed": 1,
+            "unmeasured": 0,
+            "no_verdict": 0,
             "mean_score": 0.5,
         }
 
@@ -791,6 +880,66 @@ class TestEvaluationRunLifecycle:
 
         with pytest.raises(EntityNotFoundError):
             service.complete_evaluation_run("erun-missing")
+
+
+class TestResultTenantOwnership:
+
+    def test_evaluation_results_inherit_the_runs_tenant(
+        self,
+        seeded,
+        session_factory,
+        engine,
+        read_results,
+    ):
+        with open_session(engine) as session:
+            session.add(
+                Tenant(tenant_id="tenant-a", slug="tenant-a", name="Tenant A")
+            )
+            run = session.get(Run, "run-1")
+            run.tenant_id = "tenant-a"
+            evaluation_run = session.get(EvaluationRun, "erun-offline")
+            evaluation_run.tenant_id = "tenant-a"
+            session.commit()
+
+        service = make_service(session_factory, [LatencyEvaluator()])
+
+        service.evaluate_run("run-1", evaluation_run_id="erun-offline")
+
+        rows = read_results()
+        assert len(rows) == 1
+        assert rows[0].tenant_id == "tenant-a"
+
+    def test_evaluation_results_remain_unowned_when_run_has_no_tenant(
+        self,
+        seeded,
+        session_factory,
+        read_results,
+    ):
+        service = make_service(session_factory, [LatencyEvaluator()])
+
+        service.evaluate_run("run-1")
+
+        rows = read_results()
+        assert len(rows) == 1
+        assert rows[0].tenant_id is None
+
+    def test_evaluation_results_persist_evaluator_manifest_hash(
+        self,
+        seeded,
+        session_factory,
+        read_results,
+    ):
+        evaluator = LatencyEvaluator()
+        service = make_service(session_factory, [evaluator])
+
+        service.evaluate_run("run-1")
+
+        rows = read_results()
+        assert len(rows) == 1
+        assert (
+            rows[0].evaluator_manifest_hash
+            == manifest_for(evaluator).manifest_hash
+        )
 
 
 class TestTransactionBoundary:

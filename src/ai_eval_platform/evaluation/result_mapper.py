@@ -4,7 +4,13 @@ from typing import Any
 
 from ai_eval_platform.storage.models import EvaluationResult, new_id
 
-from .domain import EvaluationMeasurement, EvaluationTarget, TokenUsage
+from .domain import (
+    EvaluationMeasurement,
+    EvaluationStatus,
+    EvaluationTarget,
+    TokenUsage,
+)
+from .latency_contract import normalize_total_latency_ms
 
 
 def _token_usage_payload(
@@ -24,14 +30,24 @@ def _token_usage_payload(
     }
 
 
+def _persisted_latency(value: object) -> int | None:
+    latency_ms, error = normalize_total_latency_ms(value)
+    return None if error is not None else latency_ms
+
+
 def _metrics_payload(
     measurement: EvaluationMeasurement,
 ) -> dict[str, Any]:
-    return {
+    payload = {
         **measurement.metadata,
         "status": measurement.status.value,
         "value": measurement.value,
     }
+
+    if measurement.failure_kind is not None:
+        payload["failure_kind"] = measurement.failure_kind.value
+
+    return payload
 
 
 def measurement_to_result(
@@ -40,7 +56,16 @@ def measurement_to_result(
     *,
     evaluation_run_id: str | None = None,
     case_id: str | None = None,
+    evaluator_manifest_hash: str | None = None,
 ) -> EvaluationResult:
+    latency_ms = _persisted_latency(target.context.latency_ms)
+
+    if (
+        measurement.metric_name == "latency"
+        and measurement.status is EvaluationStatus.ERROR
+    ):
+        latency_ms = None
+
     return EvaluationResult(
         evaluation_result_id=new_id(),
         evaluation_run_id=evaluation_run_id,
@@ -50,9 +75,10 @@ def measurement_to_result(
         predicted_answer=target.context.output,
         passed=measurement.passed,
         score=measurement.score,
-        latency_ms=target.context.latency_ms,
+        latency_ms=latency_ms,
         token_usage=_token_usage_payload(target.context.token_usage),
         evaluator_feedback=measurement.feedback,
         failure_category=measurement.error_type,
         metrics=_metrics_payload(measurement),
+        evaluator_manifest_hash=evaluator_manifest_hash,
     )

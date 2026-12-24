@@ -9,6 +9,7 @@ from ..status.models import (
 )
 from .models import (
     Alert,
+    AlertSeverity,
     AlertStatus,
 )
 from .rules import MetricThresholdRule

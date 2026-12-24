@@ -7,6 +7,12 @@ that it cannot be executed as specified.
 """
 from __future__ import annotations
 
+import pytest
+
+from ai_eval_platform.planning.dataset_matcher import (
+    ELIGIBLE_QUALITY_STATUSES,
+    is_quality_eligible,
+)
 from ai_eval_platform.planning.planner import PlanRequest
 
 #: Every requirement type the canonical strategy derives for the canonical
@@ -187,4 +193,111 @@ class TestCoverageGaps:
             "Coverage gap" in limitation
             for limitation in plan.limitations
         )
+
+
+class TestQualityStatusEligibility:
+    """Eligibility is an allowlist, so silence never becomes evidence.
+
+    FR-005 / SC-005: only a dataset whose quality has been established may
+    satisfy a requirement. An unassessed status must be rejected *before*
+    ranking, so a high coverage score can never compensate for it.
+    """
+
+    @pytest.mark.parametrize(
+        "status",
+        ["unknown", "draft", "pending", "unverified", "incomplete", "failed", "expired"],
+    )
+    def test_an_unestablished_status_is_ineligible(
+        self, planner, agent, changes, full_dataset_factory, status
+    ):
+        # Full coverage on purpose: the only reason it may not match is status.
+        dataset = full_dataset_factory("dv-1", quality_status=status)
+
+        plan = planner.plan(
+            PlanRequest(agent=agent, changes=changes, datasets=(dataset,))
+        )
+
+        assert plan.dataset_matches == ()
+        assert len(plan.coverage_gaps) == len(plan.requirements)
+        assert plan.metadata["ineligible_dataset_count"] == 1
+
+    @pytest.mark.parametrize("status", sorted(ELIGIBLE_QUALITY_STATUSES))
+    def test_an_established_status_is_eligible(
+        self, planner, agent, changes, full_dataset_factory, status
+    ):
+        dataset = full_dataset_factory("dv-1", quality_status=status)
+
+        plan = planner.plan(
+            PlanRequest(agent=agent, changes=changes, datasets=(dataset,))
+        )
+
+        assert len(plan.dataset_matches) == len(plan.requirements)
+        assert plan.metadata["ineligible_dataset_count"] == 0
+
+    def test_the_same_dataset_only_becomes_eligible_by_its_status(
+        self, planner, agent, changes, full_dataset_factory
+    ):
+        """The validated twin matches, proving coverage is not the difference."""
+        validated = full_dataset_factory("dv-ok", quality_status="validated")
+        unassessed = full_dataset_factory("dv-unknown", quality_status="unknown")
+
+        accepted = planner.plan(
+            PlanRequest(agent=agent, changes=changes, datasets=(validated,))
+        )
+        rejected = planner.plan(
+            PlanRequest(agent=agent, changes=changes, datasets=(unassessed,))
+        )
+
+        assert len(accepted.dataset_matches) == len(accepted.requirements)
+        assert rejected.dataset_matches == ()
+
+    def test_an_ineligible_dataset_is_never_named_as_a_considered_candidate(
+        self, planner, agent, changes, full_dataset_factory
+    ):
+        dataset = full_dataset_factory("dv-1", quality_status="unknown")
+
+        plan = planner.plan(
+            PlanRequest(agent=agent, changes=changes, datasets=(dataset,))
+        )
+
+        for gap in plan.coverage_gaps:
+            assert gap.considered_dataset_version_ids == ()
+
+    def test_the_ineligible_count_matches_the_matcher_predicate(
+        self, planner, agent, changes, full_dataset_factory
+    ):
+        datasets = (
+            full_dataset_factory("dv-ok", quality_status="validated"),
+            full_dataset_factory("dv-unknown", quality_status="unknown"),
+            full_dataset_factory("dv-pending", quality_status="pending"),
+            full_dataset_factory("dv-off", is_active=False),
+        )
+
+        plan = planner.plan(
+            PlanRequest(agent=agent, changes=changes, datasets=datasets)
+        )
+
+        assert plan.metadata["ineligible_dataset_count"] == 3
+        assert plan.selected_dataset_version_ids == ("dv-ok",)
+
+    def test_a_dataset_with_no_declared_status_is_unknown_and_ineligible(
+        self, planner, agent, changes, dataset_factory
+    ):
+        """Omitting the field must not read as "fine"."""
+        dataset = dataset_factory("dv-1")
+        without_status = dataset.model_copy(update={"quality_status": "unknown"})
+
+        plan = planner.plan(
+            PlanRequest(agent=agent, changes=changes, datasets=(without_status,))
+        )
+
+        assert plan.dataset_matches == ()
+        assert plan.metadata["ineligible_dataset_count"] == 1
+
+    def test_an_unknown_status_is_rejected_by_the_predicate_itself(self):
+        assert is_quality_eligible("validated") is True
+        assert is_quality_eligible(" Validated ") is True
+        assert is_quality_eligible("unknown") is False
+        assert is_quality_eligible("never-heard-of") is False
+        assert is_quality_eligible("") is False
 

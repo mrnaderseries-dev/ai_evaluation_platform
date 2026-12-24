@@ -5,6 +5,8 @@ from datetime import datetime, timezone
 
 import pytest
 from sqlalchemy import create_engine
+
+from ai_eval_platform.datasets.lifecycle import finalize_dataset_version
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -19,7 +21,7 @@ from ai_eval_platform.storage.models import (
     Event,
     Run,
 )
-from schemas.events.common import EventType
+from ai_eval_platform.schemas.events.common import EventType
 
 
 def utcnow() -> datetime:
@@ -119,6 +121,10 @@ def seeded(engine):
                 expected_answer="The capital of Spain is Madrid.",
             )
         )
+        session.flush()
+        finalize_dataset_version(session, "dsv-1")
+        finalize_dataset_version(session, "dsv-2")
+
         session.add(
             EvaluationRun(
                 evaluation_run_id="erun-bench",

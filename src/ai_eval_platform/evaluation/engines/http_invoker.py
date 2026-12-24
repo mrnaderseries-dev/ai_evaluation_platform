@@ -1,0 +1,525 @@
+"""The production transport to the agent under evaluation: one JSON POST.
+
+Why this exists
+---------------
+``EvaluationPlanExecutor`` invokes the agent through the ``AgentInvoker``
+protocol. Until now every deployment had to supply its own invoker, so the
+production plan path could not run at all: ``release/fixture`` scripts answers
+and is for tests only. This module is the missing adapter — the agent is a
+service with a URL, and this class is the only code that knows how to POST to
+it.
+
+What it does not do
+-------------------
+It never invents an answer. There is no default content, no zero-score fallback
+and no "best effort" parse: a timeout, an HTTP failure that survives the retry
+budget, or a body that is not JSON raises
+:class:`EvaluationExecutionError`, and the executor fails the evaluation run.
+An unmeasured case must look unmeasured, not like a passing one.
+
+Transport uses the standard library ``urllib``, for the same reason
+``openai_compatible`` does: a JSON POST is not worth a new runtime dependency,
+and ``pyproject.toml`` asks the dependency list to reflect what the code
+imports.
+
+Configuration (environment only)
+--------------------------------
+``AI_EVAL_AGENT_URL``
+    The agent endpoint. Required; there is no default host.
+``AI_EVAL_AGENT_TOKEN``
+    Optional bearer token. Sent as ``Authorization: Bearer <token>`` and never
+    logged or echoed in an error.
+``AI_EVAL_AGENT_TIMEOUT_SECONDS``
+    Per-attempt timeout, default ``30``.
+``AI_EVAL_AGENT_MAX_ATTEMPTS``
+    Total attempts per invocation, default ``3``. ``1`` disables retrying.
+
+Nothing is configured by default: ``http_invoker_from_environment()`` returns
+``None`` when the URL is absent, so "no agent endpoint" stays a reportable fact
+instead of a guessed address.
+
+Retries
+-------
+``429``, ``5xx`` and connection failures are retried with exponential backoff,
+bounded by ``AI_EVAL_AGENT_MAX_ATTEMPTS``. A ``429`` carrying a numeric
+``Retry-After`` is honoured up to a ceiling, so a rate limiter's own pacing wins
+over the backoff while still staying bounded. Read timeouts are *not* retried:
+the agent accepts the request, so repeating it can duplicate work — the
+invocation fails instead.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Callable, Mapping
+from typing import Any
+
+from ..errors import EvaluationConfigurationError, EvaluationExecutionError
+from ..plan_executor import AgentAnswer, AgentToolCall
+
+DEFAULT_TIMEOUT_SECONDS = 30.0
+DEFAULT_MAX_ATTEMPTS = 3
+RETRY_BASE_DELAY_SECONDS = 0.5
+MAX_RETRY_DELAY_SECONDS = 8.0
+
+ENV_URL = "AI_EVAL_AGENT_URL"
+ENV_TOKEN = "AI_EVAL_AGENT_TOKEN"
+ENV_TIMEOUT = "AI_EVAL_AGENT_TIMEOUT_SECONDS"
+ENV_MAX_ATTEMPTS = "AI_EVAL_AGENT_MAX_ATTEMPTS"
+
+#: Statuses worth repeating: the request was not processed, or was rejected for
+#: a reason that can clear. Every other 4xx is permanent.
+RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
+
+_MAX_DETAIL_CHARS = 300
+
+
+def _detail(body: bytes | str) -> str:
+    """One line, bounded: an agent's error page is not this platform's log."""
+    text = body.decode("utf-8", "replace") if isinstance(body, bytes) else body
+    text = " ".join(text.split())
+
+    if len(text) > _MAX_DETAIL_CHARS:
+        text = text[:_MAX_DETAIL_CHARS] + "…"
+
+    return text or "<empty response body>"
+
+
+def _content(document: Mapping[str, Any]) -> str | None:
+    """The answer text, from any of the shapes agent servers actually emit."""
+    for key in ("content", "answer", "text"):
+        value = document.get(key)
+
+        if isinstance(value, str):
+            return value
+
+    choices = document.get("choices")
+
+    if isinstance(choices, list) and choices:
+        first = choices[0]
+
+        if isinstance(first, dict):
+            message = first.get("message")
+
+            if isinstance(message, dict):
+                value = message.get("content")
+
+                if isinstance(value, str):
+                    return value
+
+    return None
+
+
+def _arguments(value: Any) -> Mapping[str, Any]:
+    """Tool arguments, when the agent sent an object or a JSON object string."""
+    if isinstance(value, Mapping):
+        return dict(value)
+
+    if isinstance(value, str) and value.strip():
+        try:
+            decoded = json.loads(value)
+        except json.JSONDecodeError:
+            return {}
+
+        if isinstance(decoded, Mapping):
+            return dict(decoded)
+
+    return {}
+
+
+def _string_tuple(
+    document: Mapping[str, Any],
+    key: str,
+    *,
+    allow_empty: bool = False,
+) -> tuple[str, ...]:
+    """A string list the agent reported, refused when it is malformed.
+
+    Dropping a field the agent sent would silently make groundedness and
+    citation unmeasurable, so a present-but-wrong shape is an error, not an
+    absence. ``allow_empty`` keeps ``context_contents`` usable: an agent may
+    legitimately have no text for one retrieved resource.
+    """
+    raw = document.get(key)
+
+    if raw is None:
+        return ()
+
+    if not isinstance(raw, list):
+        raise EvaluationExecutionError(
+            f"Agent endpoint returned '{key}' that is not a list."
+        )
+
+    values: list[str] = []
+
+    for index, entry in enumerate(raw):
+        if not isinstance(entry, str):
+            raise EvaluationExecutionError(
+                f"Agent endpoint returned {key} entry #{index} that is not a "
+                "string."
+            )
+
+        if not allow_empty and not entry.strip():
+            raise EvaluationExecutionError(
+                f"Agent endpoint returned {key} entry #{index} that is empty."
+            )
+
+        values.append(entry)
+
+    return tuple(values)
+
+
+def _latency_ms(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+
+    return value if value >= 0 else None
+
+
+def _tool_calls(document: Mapping[str, Any]) -> tuple[AgentToolCall, ...]:
+    """Read tool calls in either the flat or the OpenAI-nested shape."""
+    raw = document.get("tool_calls")
+
+    if raw is None:
+        return ()
+
+    if not isinstance(raw, list):
+        raise EvaluationExecutionError(
+            "Agent endpoint returned 'tool_calls' that is not a list."
+        )
+
+    calls: list[AgentToolCall] = []
+
+    for index, entry in enumerate(raw):
+        if not isinstance(entry, Mapping):
+            raise EvaluationExecutionError(
+                f"Agent endpoint returned tool call #{index} that is not an "
+                "object."
+            )
+
+        function = entry.get("function")
+        nested = function if isinstance(function, Mapping) else {}
+
+        name = entry.get("name")
+
+        if not isinstance(name, str) or not name.strip():
+            name = nested.get("name")
+
+        if not isinstance(name, str) or not name.strip():
+            raise EvaluationExecutionError(
+                f"Agent endpoint returned tool call #{index} with no name in "
+                "'name' or 'function.name'."
+            )
+
+        calls.append(
+            AgentToolCall(
+                name=name.strip(),
+                arguments=_arguments(
+                    entry.get("arguments", nested.get("arguments"))
+                ),
+                result=entry.get("result"),
+                latency_ms=_latency_ms(entry.get("latency_ms")),
+                error=(
+                    entry.get("error")
+                    if isinstance(entry.get("error"), str)
+                    else None
+                ),
+            )
+        )
+
+    return tuple(calls)
+
+
+class HttpAgentInvoker:
+    """``AgentInvoker`` over one JSON POST per question.
+
+    ``sleep`` is injectable so a retry test does not wait; production keeps the
+    real clock.
+    """
+
+    def __init__(
+        self,
+        *,
+        url: str,
+        token: str | None = None,
+        timeout: float = DEFAULT_TIMEOUT_SECONDS,
+        max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+        sleep: Callable[[float], None] | None = None,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        if not isinstance(url, str) or not url.strip():
+            raise EvaluationConfigurationError(
+                "An agent endpoint URL is required (it is empty)."
+            )
+
+        if not url.strip().lower().startswith(("http://", "https://")):
+            raise EvaluationConfigurationError(
+                "The agent endpoint URL must start with http:// or https://."
+            )
+
+        if timeout <= 0:
+            raise EvaluationConfigurationError(
+                "The agent timeout must be a positive number of seconds."
+            )
+
+        if max_attempts < 1:
+            raise EvaluationConfigurationError(
+                "The agent max attempts must be at least 1."
+            )
+
+        self._url = url.strip()
+        self._timeout = float(timeout)
+        self._max_attempts = int(max_attempts)
+        # Kept private and never rendered: an error message must not carry it.
+        self._token = token.strip() if token and token.strip() else None
+        self._sleep = sleep or time.sleep
+        self._clock = clock or time.monotonic
+
+    @property
+    def endpoint(self) -> str:
+        """The configured URL, safe to report (it carries no credential)."""
+        return self._url
+
+    @property
+    def max_attempts(self) -> int:
+        return self._max_attempts
+
+    # -- AgentInvoker ---------------------------------------------------
+
+    def invoke(
+        self,
+        *,
+        agent_id: str,
+        agent_version_id: str,
+        agent_version: str,
+        question: str,
+    ) -> AgentAnswer:
+        payload = {
+            "question": question,
+            "context": {
+                "agent_id": agent_id,
+                "agent_version_id": agent_version_id,
+                "agent_version": agent_version,
+            },
+        }
+
+        started = self._clock()
+        document = self._post(payload)
+        latency_ms = max(0, int(round((self._clock() - started) * 1000)))
+
+        return AgentAnswer(
+            content=_content(document),
+            latency_ms=latency_ms,
+            tool_calls=_tool_calls(document),
+            citations=_string_tuple(document, "citations"),
+            context_resources=_string_tuple(document, "context_resources"),
+            context_contents=_string_tuple(
+                document, "context_contents", allow_empty=True
+            ),
+        )
+
+    # -- internals ------------------------------------------------------
+
+    def _headers(self) -> dict[str, str]:
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+
+        if self._token is not None:
+            headers["Authorization"] = f"Bearer {self._token}"
+
+        return headers
+
+    def _post(self, payload: Mapping[str, Any]) -> Mapping[str, Any]:
+        request = urllib.request.Request(
+            self._url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers=self._headers(),
+            method="POST",
+        )
+
+        attempt = 0
+
+        while True:
+            attempt += 1
+
+            try:
+                with urllib.request.urlopen(
+                    request,
+                    timeout=self._timeout,
+                ) as response:
+                    body = response.read()
+            except urllib.error.HTTPError as exc:
+                body = exc.read() if exc.fp is not None else b""
+
+                if (
+                    exc.code in RETRYABLE_STATUSES
+                    and attempt < self._max_attempts
+                ):
+                    self._sleep(self._delay(attempt, exc.headers))
+                    continue
+
+                raise EvaluationExecutionError(
+                    f"Agent endpoint answered HTTP {exc.code} on attempt "
+                    f"{attempt} of {self._max_attempts}: {_detail(body)}"
+                ) from None
+            except urllib.error.URLError as exc:
+                reason = exc.reason
+
+                if isinstance(reason, (TimeoutError, socket.timeout)):
+                    raise EvaluationExecutionError(
+                        "Agent endpoint timed out after "
+                        f"{self._timeout:g}s; the request was not retried "
+                        "because the agent may already be working on it."
+                    ) from None
+
+                if attempt < self._max_attempts:
+                    self._sleep(self._delay(attempt))
+                    continue
+
+                raise EvaluationExecutionError(
+                    "Agent endpoint is unreachable after "
+                    f"{attempt} attempt(s): {type(reason).__name__}."
+                ) from None
+            except (TimeoutError, socket.timeout):
+                raise EvaluationExecutionError(
+                    "Agent endpoint timed out after "
+                    f"{self._timeout:g}s; the request was not retried because "
+                    "the agent may already be working on it."
+                ) from None
+
+            return self._decode(body)
+
+    def _decode(self, body: bytes) -> Mapping[str, Any]:
+        try:
+            document = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise EvaluationExecutionError(
+                "Agent endpoint returned a non-JSON body: " + _detail(body)
+            ) from None
+
+        if not isinstance(document, Mapping):
+            raise EvaluationExecutionError(
+                "Agent endpoint returned JSON that is not an object: "
+                + _detail(body)
+            )
+
+        return document
+
+    def _delay(
+        self,
+        attempt: int,
+        headers: Mapping[str, str] | None = None,
+    ) -> float:
+        retry_after = _retry_after(headers)
+
+        if retry_after is not None:
+            return min(retry_after, MAX_RETRY_DELAY_SECONDS)
+
+        return min(
+            RETRY_BASE_DELAY_SECONDS * (2 ** (attempt - 1)),
+            MAX_RETRY_DELAY_SECONDS,
+        )
+
+
+def _retry_after(headers: Mapping[str, str] | None) -> float | None:
+    if not headers:
+        return None
+
+    value = headers.get("Retry-After")
+
+    if not isinstance(value, str):
+        return None
+
+    try:
+        seconds = float(value.strip())
+    except ValueError:
+        return None
+
+    return seconds if seconds >= 0 else None
+
+
+def _positive_float(environ: Mapping[str, str], name: str, default: float) -> float:
+    raw = environ.get(name)
+
+    if raw is None or not raw.strip():
+        return default
+
+    try:
+        value = float(raw)
+    except ValueError:
+        raise EvaluationConfigurationError(
+            f"{name} must be a number of seconds."
+        ) from None
+
+    if value <= 0:
+        raise EvaluationConfigurationError(
+            f"{name} must be a positive number of seconds."
+        )
+
+    return value
+
+
+def _positive_int(environ: Mapping[str, str], name: str, default: int) -> int:
+    raw = environ.get(name)
+
+    if raw is None or not raw.strip():
+        return default
+
+    try:
+        value = int(raw)
+    except ValueError:
+        raise EvaluationConfigurationError(
+            f"{name} must be a whole number."
+        ) from None
+
+    if value < 1:
+        raise EvaluationConfigurationError(f"{name} must be at least 1.")
+
+    return value
+
+
+def http_invoker_from_environment(
+    environ: Mapping[str, str] | None = None,
+) -> HttpAgentInvoker | None:
+    """Build the invoker from ``AI_EVAL_AGENT_*``, or ``None`` when unset.
+
+    ``None`` is the honest answer for a deployment with no configured agent:
+    the caller decides whether that is fatal, and no host is guessed. Values are
+    never echoed — an error names the variable, not what it contained.
+    """
+    resolved = os.environ if environ is None else environ
+    url = resolved.get(ENV_URL)
+
+    if url is None or not url.strip():
+        return None
+
+    return HttpAgentInvoker(
+        url=url,
+        token=resolved.get(ENV_TOKEN),
+        timeout=_positive_float(
+            resolved,
+            ENV_TIMEOUT,
+            DEFAULT_TIMEOUT_SECONDS,
+        ),
+        max_attempts=_positive_int(
+            resolved,
+            ENV_MAX_ATTEMPTS,
+            DEFAULT_MAX_ATTEMPTS,
+        ),
+    )
+
+
+__all__ = [
+    "DEFAULT_MAX_ATTEMPTS",
+    "DEFAULT_TIMEOUT_SECONDS",
+    "HttpAgentInvoker",
+    "RETRYABLE_STATUSES",
+    "http_invoker_from_environment",
+]

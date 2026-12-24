@@ -19,9 +19,9 @@ from pydantic import ValidationError
 #: this constant's owner, not the reverse.
 DLQ_ENVELOPE_BUDGET = 900_000
 
-from schemas.events.common import AIEvent, EventType
+from ai_eval_platform.schemas.events.common import AIEvent, EventType
 
-from schemas.events.execution_events import (
+from ai_eval_platform.schemas.events.execution_events import (
     AnswerGeneratedEvent,
     ErrorEvent,
     ModelCalledEvent,
@@ -34,17 +34,17 @@ from schemas.events.execution_events import (
     ToolCompletedEvent,
 )
 
-from schemas.events.context_events import (
+from ai_eval_platform.schemas.events.context_events import (
     ContextAssembledEvent,
     ContextResourceUsedEvent,
     ContextUpdatedEvent,
 )
 
-from schemas.events.evaluation_events import (
+from ai_eval_platform.schemas.events.evaluation_events import (
     EvaluationCompletedEvent,
 )
 
-from schemas.events.policy_events import (
+from ai_eval_platform.schemas.events.policy_events import (
     BehaviorRuleTriggeredEvent,
     HumanReviewCompletedEvent,
     HumanReviewRequestedEvent,
@@ -53,7 +53,7 @@ from schemas.events.policy_events import (
     PolicyCheckedEvent,
 )
 
-from schemas.events.agent_behavior_events import (
+from ai_eval_platform.schemas.events.agent_behavior_events import (
     AbstentionEvent,
     AgentActionEvent,
     AnswerRevisedEvent,

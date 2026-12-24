@@ -25,8 +25,10 @@ from .change_analysis import (
     CrossAgentComparisonError,
 )
 from .dataset_matcher import (
+    ELIGIBLE_QUALITY_STATUSES,
     INELIGIBLE_QUALITY_STATUSES,
     DatasetMatcher,
+    is_quality_eligible,
 )
 from .domain import (
     AgentDescriptor,
@@ -93,8 +95,10 @@ __all__ = [
     "EvaluationPlan",
     "EvaluationPlanner",
     "EvaluationPlanningOrchestrator",
+    "ELIGIBLE_QUALITY_STATUSES",
     "EvaluationRequirement",
     "INELIGIBLE_QUALITY_STATUSES",
+    "is_quality_eligible",
     "InvalidStrategyError",
     "PlanRequest",
     "PlanStatus",

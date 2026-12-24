@@ -4,9 +4,11 @@ import os
 from collections.abc import Generator
 from contextlib import contextmanager
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
+
+from ai_eval_platform.infrastructure.postgres import create_engine_for_postgres
 
 from .models import Base
 
@@ -38,14 +40,7 @@ def get_engine() -> Engine:
     global _engine
 
     if _engine is None:
-        _engine = create_engine(
-            get_database_url(),
-            pool_pre_ping=True,
-            pool_recycle=1800,
-            pool_size=int(os.getenv("DB_POOL_SIZE", "10")),
-            max_overflow=int(os.getenv("DB_MAX_OVERFLOW", "20")),
-            future=True,
-        )
+        _engine = create_engine_for_postgres(get_database_url())
 
     return _engine
 
@@ -121,12 +116,25 @@ def drop_tables() -> None:
     Base.metadata.drop_all(bind=get_engine())
 
 
-def check_connection() -> bool:
+def check_connection(timeout_seconds: float | None = None) -> bool:
     """
     Verify that PostgreSQL is reachable.
+
+    ``timeout_seconds`` bounds the server-side statement when the dialect
+    supports it, so a readiness probe cannot hang behind a saturated database.
     """
     try:
         with get_engine().connect() as connection:
+            if (
+                timeout_seconds is not None
+                and timeout_seconds > 0
+                and connection.dialect.name == "postgresql"
+            ):
+                milliseconds = max(int(timeout_seconds * 1000), 1)
+                connection.exec_driver_sql(
+                    f"SET statement_timeout = {milliseconds}"
+                )
+
             connection.execute(text("SELECT 1"))
 
         return True

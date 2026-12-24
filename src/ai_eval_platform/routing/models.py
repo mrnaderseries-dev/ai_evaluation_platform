@@ -32,11 +32,7 @@ def _validate_string_tuple(value: object, field_name: str) -> None:
 
 @dataclass(frozen=True)
 class AgentDescriptor:
-    """The caller-supplied description of an agent to route.
-
-    This is the *input* to routing: it states what the agent is and what it
-    can do, without stating how it should be evaluated.
-    """
+   
 
     agent_id: str
     agent_type: str
@@ -89,22 +85,30 @@ class AgentProfile:
 
 @dataclass(frozen=True)
 class DatasetSelection:
-    """The dataset version chosen to evaluate an agent.
+    """The dataset selection chosen to evaluate an agent.
 
-    The selection records the exact dataset *version* ids plus the reasons
-    and limitations behind the choice, so a routing decision can be
-    reviewed and reproduced.
+    The selection records dataset *identities* (``dataset_ids``) resolved
+    against supplied dataset descriptors, plus an optional explicit
+    dataset *version ID* (``dataset_version_id``), together with the
+    reasons and limitations behind the choice, so a routing decision can
+    be reviewed and reproduced.
+
+    ``dataset_version_id`` is a dataset version ID
+    (``DatasetDescriptor.dataset_version_id``); it is never an agent
+    version. Agent identity, agent version, dataset identity, and dataset
+    version identity are distinct namespaces and must not be conflated.
     """
 
     dataset_ids: tuple[str, ...]
-    dataset_version: str
     strategy_name: str
+    dataset_version_id: str | None = None
     rationale: tuple[str, ...] = ()
     limitations: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         _validate_string_tuple(self.dataset_ids, "dataset_ids")
-        _require_non_empty_string(self.dataset_version, "dataset_version")
+        if self.dataset_version_id is not None:
+            _require_non_empty_string(self.dataset_version_id, "dataset_version_id")
         _require_non_empty_string(self.strategy_name, "strategy_name")
         _validate_string_tuple(self.rationale, "rationale")
         _validate_string_tuple(self.limitations, "limitations")

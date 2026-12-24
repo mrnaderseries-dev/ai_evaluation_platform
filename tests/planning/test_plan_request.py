@@ -11,7 +11,10 @@ from ai_eval_platform.planning.domain import (
     ChangeDescription,
     ComponentChange,
 )
-from ai_eval_platform.planning.planner import PlanningError
+from ai_eval_platform.planning.planner import (
+    DEFAULT_POLICY_VERSION,
+    PlanningError,
+)
 
 
 class TestPlanRequestValidation:
@@ -73,7 +76,9 @@ class TestPlanRequestValidation:
     ):
         request = request_factory(agent=agent, changes=changes)
 
-        assert request.policy_version == "1.0.0"
+        # The default is the release ruleset's own version, so a plan can never
+        # be pinned to a policy the release service would refuse to run.
+        assert request.policy_version == DEFAULT_POLICY_VERSION
 
 
 class TestChangeDescriptionOrdering:

@@ -1,4 +1,4 @@
-﻿"""Tests for the routing -> planning dataset-selection contract."""
+"""Tests for the routing -> planning dataset-selection contract."""
 
 from __future__ import annotations
 
@@ -68,6 +68,7 @@ def _routing_descriptor():
 def _dataset(version_id, **kwargs):
     defaults = dict(
         dataset_version_id=version_id,
+        dataset_id=version_id,
         capabilities_covered=frozenset({"retrieval", "grounding"}),
         requirement_types_covered=frozenset(
             {
@@ -91,13 +92,16 @@ def test_routing_and_planning_agree_on_valid_dataset():
         registry=_routing_registry(),
         planner=EvaluationPlanner(_planning_registry()),
     )
+    # StubStrategy pins dataset version 'ds-1-v1' for dataset identity 'ds-1'.
     plan = orchestrator.plan(
         routing_descriptor=_routing_descriptor(),
         changes=_changes(),
-        datasets=[_dataset("ds-1")],
+        datasets=[_dataset("ds-1-v1", dataset_id="ds-1")],
     )
     assert isinstance(plan, EvaluationPlan)
-    assert plan.metadata["allowed_dataset_version_ids"] == ["1.0.0", "ds-1"]
+    # An explicit version pin admits exactly the pinned version, not the
+    # dataset identity itself.
+    assert plan.metadata["allowed_dataset_version_ids"] == ["ds-1-v1"]
 
 
 def test_routing_recommended_dataset_fails_coverage():
@@ -112,7 +116,7 @@ def test_routing_recommended_dataset_fails_coverage():
     )
     assert plan.status == "blocked"
     assert len(plan.coverage_gaps) > 0
-    assert any("Routing selection" in lim for lim in plan.limitations)
+    assert any("Routing selected dataset IDs" in lim for lim in plan.limitations)
 
 
 def test_multiple_candidates_different_coverage():
@@ -199,3 +203,5 @@ def test_routing_constraint_conflicts_with_strategy_requirements():
     )
     assert plan.status == "blocked"
     assert len(plan.coverage_gaps) > 0
+
+

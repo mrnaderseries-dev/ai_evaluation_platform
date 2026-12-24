@@ -6,10 +6,26 @@ from ..domain import (
     EvaluationTarget,
 )
 from ..evaluator import Evaluator
+from ..failures import MeasurementFailureKind
+from ..manifest import EvaluatorManifest
+from ..latency_contract import (
+    latency_phase_error,
+    normalize_total_latency_ms,
+)
 
 
 class LatencyEvaluator(Evaluator):
     metric_name = "latency"
+    implementation_version = "latency/1"
+
+    @property
+    def manifest(self) -> EvaluatorManifest:
+        return EvaluatorManifest(
+            metric_name=self.metric_name,
+            implementation_version=self.implementation_version,
+            engine_kind="deterministic",
+            output_schema_version="latency_ms/1",
+        )
 
     def evaluate(
         self,
@@ -24,7 +40,37 @@ class LatencyEvaluator(Evaluator):
                 metric_name=self.metric_name,
                 status=EvaluationStatus.UNAVAILABLE,
                 feedback="Total latency is unavailable.",
+                failure_kind=MeasurementFailureKind.MISSING_INPUT,
             )
+
+        latency_ms, total_error = normalize_total_latency_ms(latency_ms)
+
+        if total_error is not None or latency_ms is None:
+            return EvaluationMeasurement(
+                metric_name=self.metric_name,
+                status=EvaluationStatus.ERROR,
+                error_type=total_error,
+                feedback=(
+                    "Total latency must be a finite, non-negative whole "
+                    "number of milliseconds."
+                ),
+                failure_kind=MeasurementFailureKind.INVALID_OUTPUT,
+            )
+
+        for phase in phases:
+            phase_error = latency_phase_error(phase.duration_ms)
+
+            if phase_error is not None:
+                return EvaluationMeasurement(
+                    metric_name=self.metric_name,
+                    status=EvaluationStatus.ERROR,
+                    error_type=phase_error,
+                    feedback=(
+                        f"Latency phase '{phase.name}' must be a finite, "
+                        "non-negative number of milliseconds."
+                    ),
+                    failure_kind=MeasurementFailureKind.INVALID_OUTPUT,
+                )
 
         phase_data: dict[str, dict[str, object]] = {}
 

@@ -1,10 +1,17 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any, TypeVar
 
 from sqlalchemy import and_, func, inspect, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+
+from ai_eval_platform.evaluation.manifest import (
+    EvaluatorManifestIntegrityError,
+    canonical_json,
+    content_hash,
+)
 
 from .models import (
     Agent,
@@ -22,6 +29,9 @@ from .models import (
     EvaluationCase,
     EvaluationResult,
     EvaluationRun,
+    EvaluatorManifestRecord,
+    PersistedCaseOutcome,
+    StatisticalGateEvidenceRecord,
     Event,
     EventObservation,
     ExecutionEvent,
@@ -43,6 +53,26 @@ from .models import (
     PersistedEvidenceRecord,
     PersistedRelationship,
     RelationshipEvidence,
+    Tenant,
+    User,
+    OIDCIdentity,
+    Membership,
+    UserSession,
+    Invitation,
+    SecurityAuditEvent,
+    OwnershipAttestation,
+    OIDCLoginAttempt,
+)
+
+
+from ai_eval_platform.datasets.status import (
+    DRAFT,
+    FINALIZED,
+    LIFECYCLE_METADATA_KEY,
+    DatasetImmutableError,
+    DatasetLifecycleError,
+    DatasetValidationError,
+    is_finalized,
 )
 
 
@@ -55,6 +85,25 @@ class RepositoryError(Exception):
 
 class EntityNotFoundError(RepositoryError):
     """Raised when an entity does not exist."""
+
+
+#: Outbox lifecycle values. ``pending`` is retried until it succeeds or uses up
+#: its attempts; ``published`` is terminal and never re-read by a relay.
+OUTBOX_STATUS_PENDING = "pending"
+OUTBOX_STATUS_CLAIMED = "claimed"
+OUTBOX_STATUS_PUBLISHED = "published"
+
+#: How long a relay owns a claimed row before another relay may reclaim it.
+DEFAULT_OUTBOX_CLAIM_SECONDS = 60.0
+
+#: Execution lifecycle values. ``pending`` is the durable queue state; a
+#: claimed pending row keeps its status and records its owner in the lease
+#: columns, so ``resume_execution`` can still start it.
+JOB_STATUS_PENDING = "pending"
+JOB_STATUS_RETRY_PENDING = "retry_pending"
+JOB_STATUS_RUNNING = "running"
+JOB_STATUS_COMPLETED = "completed"
+JOB_STATUS_FAILED = "failed"
 
 
 def _dialect_insert(session: Session):
@@ -82,6 +131,27 @@ def _dialect_insert(session: Session):
     raise RepositoryError(
         f"Idempotent insert/upsert is not supported for dialect '{dialect}'."
     )
+
+
+def _tenant_scope(
+    statement: Any,
+    model: Any,
+    tenant_id: str | None,
+    unowned: bool,
+) -> Any:
+    """Narrow a statement to one tenant, or to explicitly unowned legacy rows.
+
+    Passing neither is an internal, unscoped read used by services that already
+    resolved the owner. API-facing calls always pass one of the two, so a route
+    can never accidentally widen a lookup by omitting a filter.
+    """
+    if unowned:
+        return statement.where(model.tenant_id.is_(None))
+
+    if tenant_id is not None:
+        return statement.where(model.tenant_id == tenant_id)
+
+    return statement
 
 
 def _snapshot_row(obj: Any) -> dict[str, Any]:
@@ -130,8 +200,17 @@ class AgentRepository:
         self.session.flush()
         return agent
 
-    def get(self, agent_id: str) -> Agent | None:
-        return self.session.get(Agent, agent_id)
+    def get(
+        self,
+        agent_id: str,
+        *,
+        tenant_id: str | None = None,
+        unowned: bool = False,
+    ) -> Agent | None:
+        statement = select(Agent).where(Agent.agent_id == agent_id)
+        return self.session.scalar(
+            _tenant_scope(statement, Agent, tenant_id, unowned)
+        )
 
     def get_required(self, agent_id: str) -> Agent:
         agent = self.get(agent_id)
@@ -143,9 +222,17 @@ class AgentRepository:
 
         return agent
 
-    def get_by_name(self, name: str) -> Agent | None:
+    def get_by_name(
+        self,
+        name: str,
+        *,
+        tenant_id: str | None = None,
+        unowned: bool = False,
+    ) -> Agent | None:
         statement = select(Agent).where(Agent.name == name)
-        return self.session.scalar(statement)
+        return self.session.scalar(
+            _tenant_scope(statement, Agent, tenant_id, unowned)
+        )
 
     def list(self, limit: int = 100, offset: int = 0) -> list[Agent]:
         statement = (
@@ -178,20 +265,36 @@ class AgentVersionRepository:
         self.session.flush()
         return version
 
-    def get(self, agent_version_id: str) -> AgentVersion | None:
-        return self.session.get(AgentVersion, agent_version_id)
+    def get(
+        self,
+        agent_version_id: str,
+        *,
+        tenant_id: str | None = None,
+        unowned: bool = False,
+    ) -> AgentVersion | None:
+        statement = select(AgentVersion).where(
+            AgentVersion.agent_version_id == agent_version_id
+        )
+        return self.session.scalar(
+            _tenant_scope(statement, AgentVersion, tenant_id, unowned)
+        )
 
     def get_by_version(
         self,
         agent_id: str,
         version: str,
+        *,
+        tenant_id: str | None = None,
+        unowned: bool = False,
     ) -> AgentVersion | None:
         statement = select(AgentVersion).where(
             AgentVersion.agent_id == agent_id,
             AgentVersion.version == version,
         )
 
-        return self.session.scalar(statement)
+        return self.session.scalar(
+            _tenant_scope(statement, AgentVersion, tenant_id, unowned)
+        )
 
     def list_for_agent(
         self,
@@ -206,6 +309,123 @@ class AgentVersionRepository:
         )
 
         return list(self.session.scalars(statement))
+
+
+class AgentVersionArtifactRepository:
+    """Content digests recorded for an agent version's artifacts.
+
+    These rows are the input of artifact-level change detection: the analyzer
+    compares digests, so a prompt rewrite is visible even when no version
+    string changed. Recording is replace-by-name, not append-only.
+    """
+
+    def __init__(self, session: Session):
+        self.session = session
+
+    def upsert_many(
+        self,
+        agent_version_id: str,
+        fingerprints: dict[str, str],
+        *,
+        sizes: dict[str, int] | None = None,
+    ) -> int:
+        """Record (or replace) one digest per artifact name.
+
+        Returns the number of rows written. Uniqueness is enforced by
+        ``uq_agent_version_artifact``; this method reads the current rows and
+        updates them in place so a re-recording is idempotent rather than an
+        error.
+        """
+        from .models import AgentVersionArtifact
+
+        existing = {
+            str(row.artifact_name): row
+            for row in self.list_for_version(agent_version_id)
+        }
+        written = 0
+
+        for name, value in sorted(fingerprints.items()):
+            artifact_name = str(name).strip()
+
+            if not artifact_name:
+                raise ValueError("artifact name must not be empty")
+
+            digest = str(value).strip()
+
+            if not digest:
+                raise ValueError(
+                    f"fingerprint for artifact '{artifact_name}' must not be empty"
+                )
+
+            size = None if sizes is None else sizes.get(artifact_name)
+            row = existing.get(artifact_name)
+
+            if row is None:
+                row = AgentVersionArtifact(
+                    agent_version_id=agent_version_id,
+                    artifact_name=artifact_name,
+                    fingerprint=digest,
+                    size_bytes=size,
+                )
+                self.session.add(row)
+                existing[artifact_name] = row
+                written += 1
+                continue
+
+            if str(row.fingerprint) == digest and (
+                size is None or row.size_bytes == size
+            ):
+                continue
+
+            row.fingerprint = digest
+
+            if size is not None:
+                row.size_bytes = size
+
+            written += 1
+
+        self.session.flush()
+
+        return written
+
+    def list_for_version(self, agent_version_id: str) -> list:
+        from .models import AgentVersionArtifact
+
+        statement = (
+            select(AgentVersionArtifact)
+            .where(AgentVersionArtifact.agent_version_id == agent_version_id)
+            .order_by(AgentVersionArtifact.artifact_name)
+        )
+
+        return list(self.session.scalars(statement))
+
+    def fingerprints_for(self, agent_version_id: str) -> dict[str, str]:
+        return {
+            str(row.artifact_name): str(row.fingerprint)
+            for row in self.list_for_version(agent_version_id)
+        }
+
+    def all_fingerprints(self) -> dict[str, dict[str, str]]:
+        """Every version's fingerprints, in one query.
+
+        The change trigger sweeps all versions on each poll; a per-version
+        lookup would turn one sweep into N+1 statements.
+        """
+        from .models import AgentVersionArtifact
+
+        grouped: dict[str, dict[str, str]] = {}
+
+        for row in self.session.scalars(
+            select(AgentVersionArtifact).order_by(
+                AgentVersionArtifact.agent_version_id,
+                AgentVersionArtifact.artifact_name,
+            )
+        ):
+            grouped.setdefault(str(row.agent_version_id), {})[
+                str(row.artifact_name)
+            ] = str(row.fingerprint)
+
+        return grouped
 
 
 # ============================================================================
@@ -223,8 +443,17 @@ class RunRepository:
         self.session.flush()
         return run
 
-    def get(self, run_id: str) -> Run | None:
-        return self.session.get(Run, run_id)
+    def get(
+        self,
+        run_id: str,
+        *,
+        tenant_id: str | None = None,
+        unowned: bool = False,
+    ) -> Run | None:
+        statement = select(Run).where(Run.run_id == run_id)
+        return self.session.scalar(
+            _tenant_scope(statement, Run, tenant_id, unowned)
+        )
 
     def get_required(self, run_id: str) -> Run:
         run = self.get(run_id)
@@ -489,15 +718,28 @@ class EventRepository:
         if not events:
             return 0
 
+        # A child never invents an owner. The run is the owner of its events,
+        # and an event without a run owner stays unowned rather than being
+        # attached to whichever caller happened to deliver it.
+        for event in events:
+            if event.tenant_id is None:
+                run = self.session.get(Run, event.run_id)
+                if run is not None:
+                    event.tenant_id = run.tenant_id
+
         rows = [self._to_row(event) for event in events]
 
         statement = (
             _dialect_insert(self.session)(Event)
             .values(rows)
             .on_conflict_do_nothing(index_elements=["event_id"])
+            # RETURNING, not ``rowcount``: psycopg3 reports -1 for
+            # INSERT ... ON CONFLICT without a result set, which made a
+            # successful insert look like a no-op (verified on PostgreSQL 17).
+            .returning(Event.event_id)
         )
 
-        result = self.session.execute(statement)
+        inserted = len(self.session.execute(statement).scalars().all())
         self.session.flush()
 
         # Projection is coupled to the repository's event write path, not to
@@ -506,9 +748,7 @@ class EventRepository:
             self._project_event_by_id(event.event_id)
         self._persist_event_evidence([event.event_id for event in events])
 
-        rowcount = result.rowcount
-
-        return int(rowcount) if rowcount is not None and rowcount >= 0 else 0
+        return inserted
 
     @staticmethod
     def _to_row(event: Event) -> dict[str, Any]:
@@ -563,16 +803,20 @@ class EventRepository:
                 f"Run '{canonical_event.run_id}' for event '{canonical_event.event_id}' does not exist."
             )
 
+        if canonical_event.tenant_id is None:
+            canonical_event.tenant_id = run.tenant_id
+            self.session.flush()
+
         from ..monitoring.observations.projector import project_event
         from ..monitoring.persistence import signal_to_record
 
         observation, base_signal = project_event(canonical_event, agent_id=run.agent_id)
-        self._persist_observation(observation)
+        self._persist_observation(observation, tenant_id=run.tenant_id)
         record = signal_to_record(base_signal)
         record = record.model_copy(
             update={"dedupe_key": self._base_signal_dedupe_key(record)}
         )
-        self._persist_base_signal(record)
+        self._persist_base_signal(record, tenant_id=run.tenant_id)
 
     @staticmethod
     def _base_signal_dedupe_key(record: Any) -> str:
@@ -580,8 +824,11 @@ class EventRepository:
 
         return signal_dedupe_key(record)
 
-    def _persist_observation(self, observation: Any) -> None:
+    def _persist_observation(
+        self, observation: Any, *, tenant_id: str | None = None
+    ) -> None:
         values = {
+            "tenant_id": tenant_id,
             "observation_id": observation.observation_id,
             "source_event_id": observation.source_event_id,
             "projection_version": observation.projection_version,
@@ -607,10 +854,13 @@ class EventRepository:
         self.session.execute(statement)
         self.session.flush()
 
-    def _persist_base_signal(self, record: Any) -> None:
+    def _persist_base_signal(
+        self, record: Any, *, tenant_id: str | None = None
+    ) -> None:
         from ..monitoring_integration import persisted_signal_from_record
 
         row = persisted_signal_from_record(record)
+        row.tenant_id = tenant_id
         values = _signal_row(row)
         statement = (
             _dialect_insert(self.session)(PersistedSignal)
@@ -801,14 +1051,14 @@ class EventRepository:
             _dialect_insert(self.session)(type(detail))
             .values(detail_row)
             .on_conflict_do_nothing(index_elements=["event_id"])
+            # RETURNING: psycopg3 reports -1 as the rowcount of a
+            # conflict-tolerant insert, which silently dropped the context
+            # resources of a fresh event.
+            .returning(type(detail).event_id)
         )
 
-        detail_result = self.session.execute(detail_statement)
-        detail_rowcount = detail_result.rowcount
-        detail_inserted = (
-            int(detail_rowcount)
-            if detail_rowcount is not None and detail_rowcount >= 0
-            else 0
+        detail_inserted = len(
+            self.session.execute(detail_statement).scalars().all()
         )
 
         if detail_inserted and resources:
@@ -862,14 +1112,15 @@ class PersistedSignalRepository:
             _dialect_insert(self.session)(PersistedSignal)
             .values(values)
             .on_conflict_do_nothing()
+            # See EventRepository.insert_ignore_duplicates: ``rowcount`` is -1
+            # under psycopg3 for a conflict-tolerant insert.
+            .returning(PersistedSignal.signal_id)
         )
 
-        result = self.session.execute(statement)
+        inserted = len(self.session.execute(statement).scalars().all())
         self.session.flush()
 
-        rowcount = result.rowcount
-
-        return int(rowcount) if rowcount is not None and rowcount >= 0 else 0
+        return inserted
 
     def get(self, signal_id: str) -> PersistedSignal | None:
         return self.session.get(PersistedSignal, signal_id)
@@ -1045,10 +1296,10 @@ class EvidenceRepository:
                 _dialect_insert(self.session)(PersistedEvidenceRecord)
                 .values(_snapshot_row(record))
                 .on_conflict_do_nothing()
+                .returning(PersistedEvidenceRecord.evidence_id)
             )
             result = self.session.execute(statement)
-            if result.rowcount is not None and result.rowcount > 0:
-                inserted += int(result.rowcount)
+            inserted += len(result.scalars().all())
 
         self.session.flush()
         return inserted
@@ -1165,12 +1416,14 @@ class RelationshipRepository:
             _dialect_insert(self.session)(PersistedRelationship)
             .values(values)
             .on_conflict_do_nothing()
+            .returning(PersistedRelationship.relationship_id)
         )
 
         result = self.session.execute(statement)
+        inserted_rows = result.scalars().all()
         self.session.flush()
 
-        rowcount = result.rowcount
+        rowcount = len(inserted_rows)
         inserted = rowcount == 1
 
         # A conflict may mean the same analysis/key was already persisted
@@ -1325,12 +1578,29 @@ class DatasetRepository:
         self.session.flush()
         return dataset
 
-    def get(self, dataset_id: str) -> Dataset | None:
-        return self.session.get(Dataset, dataset_id)
+    def get(
+        self,
+        dataset_id: str,
+        *,
+        tenant_id: str | None = None,
+        unowned: bool = False,
+    ) -> Dataset | None:
+        statement = select(Dataset).where(Dataset.dataset_id == dataset_id)
+        return self.session.scalar(
+            _tenant_scope(statement, Dataset, tenant_id, unowned)
+        )
 
-    def get_by_name(self, name: str) -> Dataset | None:
+    def get_by_name(
+        self,
+        name: str,
+        *,
+        tenant_id: str | None = None,
+        unowned: bool = False,
+    ) -> Dataset | None:
         statement = select(Dataset).where(Dataset.name == name)
-        return self.session.scalar(statement)
+        return self.session.scalar(
+            _tenant_scope(statement, Dataset, tenant_id, unowned)
+        )
 
 
 class DatasetVersionRepository:
@@ -1339,12 +1609,76 @@ class DatasetVersionRepository:
         self.session = session
 
     def create(self, version: DatasetVersion) -> DatasetVersion:
+        metadata = dict(version.metadata_json or {})
+        declared = metadata.get(LIFECYCLE_METADATA_KEY)
+
+        if declared is not None and declared != DRAFT:
+            if declared == FINALIZED:
+                raise DatasetLifecycleError(
+                    "A dataset version cannot be created in finalized state; "
+                    "create it as a draft and finalize it explicitly."
+                )
+
+            raise DatasetValidationError(
+                f"Dataset version '{version.dataset_version_id}' has an "
+                f"unrecognised lifecycle state {declared!r}; expected one of "
+                f"{sorted((DRAFT, FINALIZED))}."
+            )
+
+        metadata[LIFECYCLE_METADATA_KEY] = DRAFT
+        version.metadata_json = metadata
         self.session.add(version)
         self.session.flush()
         return version
 
-    def get(self, dataset_version_id: str) -> DatasetVersion | None:
-        return self.session.get(DatasetVersion, dataset_version_id)
+    def update_metadata(
+        self,
+        dataset_version_id: str,
+        metadata: dict[str, Any],
+    ) -> DatasetVersion:
+        version = self.get_required(dataset_version_id)
+
+        if is_finalized(version):
+            raise DatasetImmutableError(
+                f"Dataset version '{dataset_version_id}' is finalized; its "
+                "metadata is immutable."
+            )
+
+        if metadata.get(LIFECYCLE_METADATA_KEY) == FINALIZED:
+            raise DatasetImmutableError(
+                "Finalization must go through the dataset lifecycle service."
+            )
+
+        merged = dict(metadata)
+        merged[LIFECYCLE_METADATA_KEY] = DRAFT
+        version.metadata_json = merged
+        self.session.flush()
+
+        return version
+
+    def get(
+        self,
+        dataset_version_id: str,
+        *,
+        tenant_id: str | None = None,
+        unowned: bool = False,
+    ) -> DatasetVersion | None:
+        statement = select(DatasetVersion).where(
+            DatasetVersion.dataset_version_id == dataset_version_id
+        )
+        return self.session.scalar(
+            _tenant_scope(statement, DatasetVersion, tenant_id, unowned)
+        )
+
+    def get_required(self, dataset_version_id: str) -> DatasetVersion:
+        version = self.get(dataset_version_id)
+
+        if version is None:
+            raise EntityNotFoundError(
+                f"Dataset version '{dataset_version_id}' does not exist."
+            )
+
+        return version
 
     def get_by_version(
         self,
@@ -1383,7 +1717,24 @@ class EvaluationCaseRepository:
     def __init__(self, session: Session):
         self.session = session
 
+    def _require_draft_parent(
+        self,
+        dataset_version_id: str,
+    ) -> DatasetVersion:
+        version = DatasetVersionRepository(self.session).get_required(
+            dataset_version_id
+        )
+
+        if is_finalized(version):
+            raise DatasetImmutableError(
+                f"Dataset version '{dataset_version_id}' is finalized; its "
+                "cases are immutable."
+            )
+
+        return version
+
     def create(self, case: EvaluationCase) -> EvaluationCase:
+        self._require_draft_parent(case.dataset_version_id)
         self.session.add(case)
         self.session.flush()
         return case
@@ -1392,12 +1743,60 @@ class EvaluationCaseRepository:
         self,
         cases: list[EvaluationCase],
     ) -> list[EvaluationCase]:
+        for dataset_version_id in {
+            case.dataset_version_id for case in cases
+        }:
+            self._require_draft_parent(dataset_version_id)
+
         self.session.add_all(cases)
         self.session.flush()
         return cases
 
-    def get(self, case_id: str) -> EvaluationCase | None:
-        return self.session.get(EvaluationCase, case_id)
+    def update(self, case_id: str, **changes: Any) -> EvaluationCase:
+        case = self.get_required(case_id)
+        self._require_draft_parent(case.dataset_version_id)
+
+        allowed = {
+            "external_case_id",
+            "question",
+            "expected_answer",
+            "task_type",
+            "difficulty",
+            "metadata_json",
+        }
+        unknown = sorted(set(changes) - allowed)
+
+        if unknown:
+            raise ValueError(
+                "Unsupported evaluation case field(s): " + ", ".join(unknown)
+            )
+
+        for name, value in changes.items():
+            setattr(case, name, value)
+
+        self.session.flush()
+        return case
+
+    def delete(self, case_id: str) -> EvaluationCase:
+        case = self.get_required(case_id)
+        self._require_draft_parent(case.dataset_version_id)
+        self.session.delete(case)
+        self.session.flush()
+        return case
+
+    def get(
+        self,
+        case_id: str,
+        *,
+        tenant_id: str | None = None,
+        unowned: bool = False,
+    ) -> EvaluationCase | None:
+        statement = select(EvaluationCase).where(
+            EvaluationCase.case_id == case_id
+        )
+        return self.session.scalar(
+            _tenant_scope(statement, EvaluationCase, tenant_id, unowned)
+        )
 
     def get_required(self, case_id: str) -> EvaluationCase:
         case = self.get(case_id)
@@ -1409,12 +1808,30 @@ class EvaluationCaseRepository:
 
         return case
 
+    def count_for_dataset(self, dataset_version_id: str) -> int:
+        statement = (
+            select(func.count())
+            .select_from(EvaluationCase)
+            .where(
+                EvaluationCase.dataset_version_id
+                == dataset_version_id
+            )
+        )
+
+        return int(self.session.scalar(statement) or 0)
+
     def list_for_dataset(
         self,
         dataset_version_id: str,
-        limit: int = 1000,
+        limit: int | None = None,
         offset: int = 0,
     ) -> list[EvaluationCase]:
+        """Every case in the version, not just one fixed page.
+
+        An implicit row cap made a large dataset look complete while cases
+        after the cap were never evaluated. Callers that genuinely want one
+        page pass ``limit`` explicitly.
+        """
         statement = (
             select(EvaluationCase)
             .where(
@@ -1422,9 +1839,11 @@ class EvaluationCaseRepository:
                 == dataset_version_id
             )
             .order_by(EvaluationCase.case_id)
-            .limit(limit)
             .offset(offset)
         )
+
+        if limit is not None:
+            statement = statement.limit(limit)
 
         return list(self.session.scalars(statement))
 
@@ -1439,8 +1858,19 @@ class EvaluationRunRepository:
         self.session.flush()
         return run
 
-    def get(self, run_id: str) -> EvaluationRun | None:
-        return self.session.get(EvaluationRun, run_id)
+    def get(
+        self,
+        run_id: str,
+        *,
+        tenant_id: str | None = None,
+        unowned: bool = False,
+    ) -> EvaluationRun | None:
+        statement = select(EvaluationRun).where(
+            EvaluationRun.evaluation_run_id == run_id
+        )
+        return self.session.scalar(
+            _tenant_scope(statement, EvaluationRun, tenant_id, unowned)
+        )
 
     def get_required(self, run_id: str) -> EvaluationRun:
         run = self.get(run_id)
@@ -1558,6 +1988,7 @@ class EvaluationResultRepository:
         "evaluator_feedback",
         "failure_category",
         "metrics",
+        "evaluator_manifest_hash",
     )
 
     def upsert(self, result: EvaluationResult) -> int:
@@ -1647,6 +2078,7 @@ class EvaluationResultRepository:
             "evaluation_run_id": result.evaluation_run_id,
             "case_id": result.case_id,
             "run_id": result.run_id,
+            "tenant_id": result.tenant_id,
             "metric_name": result.metric_name,
             "predicted_answer": result.predicted_answer,
             "passed": result.passed,
@@ -1656,6 +2088,7 @@ class EvaluationResultRepository:
             "evaluator_feedback": result.evaluator_feedback,
             "failure_category": result.failure_category,
             "metrics": result.metrics or {},
+            "evaluator_manifest_hash": result.evaluator_manifest_hash,
         }
 
     def list_for_run(
@@ -2022,19 +2455,35 @@ class RootCauseAnalysisRepository:
             analysis_id,
         )
 
-    def get_for_analysis(self, analysis_id: str) -> RootCauseAnalysis | None:
+    def get_for_analysis(
+        self,
+        analysis_id: str,
+        *,
+        tenant_id: str | None = None,
+        unowned: bool = False,
+    ) -> RootCauseAnalysis | None:
         statement = select(RootCauseAnalysis).where(
             RootCauseAnalysis.analysis_id == analysis_id
         )
 
-        return self.session.scalar(statement)
+        return self.session.scalar(
+            _tenant_scope(statement, RootCauseAnalysis, tenant_id, unowned)
+        )
 
-    def get_by_investigation(self, investigation_id: str) -> RootCauseAnalysis | None:
+    def get_by_investigation(
+        self,
+        investigation_id: str,
+        *,
+        tenant_id: str | None = None,
+        unowned: bool = False,
+    ) -> RootCauseAnalysis | None:
         statement = select(RootCauseAnalysis).where(
             RootCauseAnalysis.investigation_id == investigation_id
         )
 
-        return self.session.scalar(statement)
+        return self.session.scalar(
+            _tenant_scope(statement, RootCauseAnalysis, tenant_id, unowned)
+        )
 
 
 
@@ -2144,10 +2593,15 @@ class PolicyDecisionRepository:
     def get(
         self,
         decision_id: str,
+        *,
+        tenant_id: str | None = None,
+        unowned: bool = False,
     ) -> PolicyDecision | None:
-        return self.session.get(
-            PolicyDecision,
-            decision_id,
+        statement = select(PolicyDecision).where(
+            PolicyDecision.policy_decision_id == decision_id
+        )
+        return self.session.scalar(
+            _tenant_scope(statement, PolicyDecision, tenant_id, unowned)
         )
 
     def list_for_run(
@@ -2202,6 +2656,28 @@ class PolicyDecisionRepository:
 
         return decision
 
+    def find_for_bundle(
+        self,
+        evidence_bundle_id: str,
+        policy_version_id: str,
+    ) -> Any | None:
+        """Return an existing decision for the same evidence and policy version.
+
+        Same evidence plus the same policy version is the same decision; a
+        retried request must reuse the record rather than mint a second one.
+        """
+        statement = (
+            select(PolicyDecision)
+            .where(
+                PolicyDecision.evidence_bundle_id == evidence_bundle_id,
+                PolicyDecision.policy_version_id == policy_version_id,
+            )
+            .order_by(PolicyDecision.decided_at)
+            .limit(1)
+        )
+
+        return self.session.scalar(statement)
+
     def list_for_event(
         self,
         event_id: str,
@@ -2224,12 +2700,21 @@ class PolicyDecisionRepository:
 
 
 class OutboxEventRepository:
-    """
-    Minimal persistence for the transactional outbox.
+    """Persistence for the transactional outbox.
 
     Callers enqueue an outbox record in the SAME transaction as the domain
-    change it represents. A relay (not implemented here) later reads pending
-    records and publishes them to Kafka.
+    change it represents (repositories only flush, so the caller's
+    ``session_scope`` is still the single commit point).
+
+    :meth:`enqueue` is idempotent on ``event_id``: re-running the domain
+    operation that produced the event — a retried request, a resumed
+    execution, a repeated poll — returns the existing row instead of queueing a
+    second publication.
+
+    :meth:`mark_published` and :meth:`record_failure` are conditional row
+    transitions on ``status == 'pending'``, so two workers racing on the same
+    row cannot make it *un*published, and a late loser cannot bump the attempt
+    count of a row that already succeeded.
     """
 
     def __init__(self, session: Session):
@@ -2243,24 +2728,313 @@ class OutboxEventRepository:
     def get(self, outbox_event_id: str) -> OutboxEvent | None:
         return self.session.get(OutboxEvent, outbox_event_id)
 
+    def find_by_event_id(self, event_id: str) -> OutboxEvent | None:
+        """The row already queued for ``event_id``, if any."""
+        statement = (
+            select(OutboxEvent)
+            .where(OutboxEvent.event_id == event_id)
+            .order_by(OutboxEvent.created_at.asc())
+            .limit(1)
+        )
+
+        return self.session.scalar(statement)
+
+    def enqueue(
+        self,
+        *,
+        event_id: str,
+        aggregate_type: str,
+        aggregate_id: str,
+        topic: str,
+        message_key: str,
+        payload: dict[str, Any],
+    ) -> tuple[OutboxEvent, bool]:
+        """Queue one publication, or return the one already queued.
+
+        Returns ``(row, created)``. ``created`` is ``False`` when a row for
+        this ``event_id`` already existed, which makes enqueueing safe to
+        repeat. Nothing is committed here; the row is visible to a relay only
+        if the enclosing transaction commits, which is the whole point of the
+        pattern.
+        """
+        for name, value in (
+            ("event_id", event_id),
+            ("aggregate_type", aggregate_type),
+            ("aggregate_id", aggregate_id),
+            ("topic", topic),
+            ("message_key", message_key),
+        ):
+            if not isinstance(value, str) or not value.strip():
+                raise RepositoryError(f"Outbox {name} must be a non-empty string.")
+
+        if not isinstance(payload, dict):
+            raise RepositoryError("Outbox payload must be a mapping.")
+
+        existing = self.find_by_event_id(event_id)
+
+        if existing is not None:
+            return existing, False
+
+        return (
+            self.create(
+                OutboxEvent(
+                    event_id=event_id,
+                    aggregate_type=aggregate_type,
+                    aggregate_id=aggregate_id,
+                    topic=topic,
+                    message_key=message_key,
+                    payload=dict(payload),
+                    status=OUTBOX_STATUS_PENDING,
+                )
+            ),
+            True,
+        )
+
     def list_pending(
         self,
         limit: int = 100,
+        *,
+        max_attempts: int | None = None,
     ) -> list[OutboxEvent]:
-        statement = (
-            select(OutboxEvent)
-            .where(OutboxEvent.status == "pending")
-            .order_by(OutboxEvent.created_at.asc())
-            .limit(limit)
-        )
+        """Pending rows, oldest first.
+
+        ``max_attempts`` excludes rows that have already failed that many
+        times. They stay ``pending`` (and visible to
+        :meth:`count_exhausted`) rather than being deleted: an undeliverable
+        event must remain an operator-visible failure, not vanish.
+        """
+        statement = select(OutboxEvent).where(OutboxEvent.status == OUTBOX_STATUS_PENDING)
+
+        if max_attempts is not None:
+            statement = statement.where(OutboxEvent.attempts < max_attempts)
+
+        statement = statement.order_by(OutboxEvent.created_at.asc()).limit(limit)
 
         return list(self.session.scalars(statement))
+
+    def claim_pending(
+        self,
+        limit: int = 100,
+        *,
+        owner: str,
+        max_attempts: int | None = None,
+        lease_seconds: float = DEFAULT_OUTBOX_CLAIM_SECONDS,
+        now: datetime | None = None,
+    ) -> list[OutboxEvent]:
+        """Take pending rows for ``owner``, with a lease.
+
+        On PostgreSQL the rows are locked with ``FOR UPDATE SKIP LOCKED`` and
+        marked ``claimed`` in the same transaction, so two relays running
+        concurrently receive disjoint sets: the second one skips a row that is
+        both locked and no longer ``pending``. The lock is released on commit;
+        the ``claimed`` status plus ``claim_expires_at`` is what keeps the row
+        away from another worker after the lock is gone.
+
+        SQLite has no row locks. It still records owner and expiry so the
+        ownership rules can be unit-tested, but a SQLite run does not prove
+        that two concurrent processes receive disjoint rows; only the
+        PostgreSQL tests do.
+
+        ``owner`` is required: an unattributable claim cannot be released or
+        acknowledged safely. A claimed row that is never delivered (the worker
+        died) is released by :meth:`release_claims` once its lease expires.
+        """
+        resolved_owner = str(owner or "").strip()
+
+        if not resolved_owner:
+            raise RepositoryError("An outbox claim requires a non-empty owner.")
+
+        if lease_seconds <= 0:
+            raise ValueError("lease_seconds must be positive")
+
+        claimed_at = now or utc_now()
+        expires_at = claimed_at + timedelta(seconds=lease_seconds)
+
+        if self.session.get_bind().dialect.name != "postgresql":
+            rows = self.list_pending(limit, max_attempts=max_attempts)
+        else:
+            statement = select(OutboxEvent).where(
+                OutboxEvent.status == OUTBOX_STATUS_PENDING
+            )
+
+            if max_attempts is not None:
+                statement = statement.where(OutboxEvent.attempts < max_attempts)
+
+            statement = (
+                statement.order_by(OutboxEvent.created_at.asc())
+                .limit(limit)
+                .with_for_update(skip_locked=True)
+            )
+            rows = list(self.session.scalars(statement))
+
+        for row in rows:
+            row.status = OUTBOX_STATUS_CLAIMED
+            row.claim_owner = resolved_owner
+            row.claim_expires_at = expires_at
+
+        self.session.flush()
+
+        return rows
+
+    def release_claims(
+        self,
+        *,
+        owner: str,
+        now: datetime | None = None,
+    ) -> int:
+        """Release this relay's own claims, and any expired claim anywhere.
+
+        Another relay's live claim is left untouched: that is the whole point
+        of recording the owner. ``owner`` is required so a caller cannot
+        accidentally mean "release everything".
+        """
+        resolved_owner = str(owner or "").strip()
+
+        if not resolved_owner:
+            raise RepositoryError("Releasing outbox claims requires an owner.")
+
+        at = now or utc_now()
+
+        result = self.session.execute(
+            update(OutboxEvent)
+            .where(
+                OutboxEvent.status == OUTBOX_STATUS_CLAIMED,
+                or_(
+                    OutboxEvent.claim_owner == resolved_owner,
+                    OutboxEvent.claim_expires_at.is_(None),
+                    OutboxEvent.claim_expires_at <= at,
+                ),
+            )
+            .values(
+                status=OUTBOX_STATUS_PENDING,
+                claim_owner=None,
+                claim_expires_at=None,
+            )
+            .execution_options(synchronize_session="fetch")
+        )
+        self.session.flush()
+
+        return int(result.rowcount or 0)
+
+    def acknowledge(
+        self,
+        outbox_event_id: str,
+        *,
+        owner: str,
+        published_at: datetime | None = None,
+    ) -> bool:
+        """``claimed by owner`` -> ``published``. False when the claim is gone.
+
+        A stale relay that lost its lease (another relay released and reclaimed
+        the row) must not be able to mark it published, so the update is
+        conditional on both the status and the owner.
+        """
+        resolved_owner = str(owner or "").strip()
+
+        if not resolved_owner:
+            raise RepositoryError("Acknowledging an outbox row requires an owner.")
+
+        result = self.session.execute(
+            update(OutboxEvent)
+            .where(
+                OutboxEvent.outbox_event_id == outbox_event_id,
+                OutboxEvent.status == OUTBOX_STATUS_CLAIMED,
+                OutboxEvent.claim_owner == resolved_owner,
+            )
+            .values(
+                status=OUTBOX_STATUS_PUBLISHED,
+                published_at=published_at or utc_now(),
+                claim_owner=None,
+                claim_expires_at=None,
+            )
+            .execution_options(synchronize_session="fetch")
+        )
+        self.session.flush()
+
+        return bool(result.rowcount and result.rowcount > 0)
 
     def mark_published(
         self,
         outbox_event_id: str,
         published_at: datetime | None = None,
     ) -> OutboxEvent:
+        """Operator/fixture transition ``pending``/``claimed`` -> ``published``.
+
+        Deliberately not owner-scoped: the relay acknowledges through
+        :meth:`acknowledge`. This remains for seeding
+        ``published`` fixtures and for administrative repair.
+        """
+        if self.get(outbox_event_id) is None:
+            raise EntityNotFoundError(
+                f"Outbox event '{outbox_event_id}' does not exist."
+            )
+
+        self.session.execute(
+            update(OutboxEvent)
+            .where(
+                OutboxEvent.outbox_event_id == outbox_event_id,
+                OutboxEvent.status.in_(
+                    (OUTBOX_STATUS_PENDING, OUTBOX_STATUS_CLAIMED)
+                ),
+            )
+            .values(
+                status=OUTBOX_STATUS_PUBLISHED,
+                published_at=published_at or utc_now(),
+                claim_owner=None,
+                claim_expires_at=None,
+            )
+            .execution_options(synchronize_session="fetch")
+        )
+        self.session.flush()
+
+        return self.get_required(outbox_event_id)
+
+    def record_failure(
+        self,
+        outbox_event_id: str,
+        error: str,
+        *,
+        owner: str | None = None,
+        max_error_length: int = 2000,
+    ) -> OutboxEvent:
+        """Count one failed delivery attempt and record why.
+
+        The row returns to ``pending`` so the next dispatch pass retries it.
+        A claimed row is only updated by its owner; a stale worker therefore
+        cannot reset another relay's claim, and an already-published row is
+        left untouched.
+        """
+        message = str(error)[:max_error_length]
+        resolved_owner = str(owner or "").strip()
+        acceptable = [OutboxEvent.status == OUTBOX_STATUS_PENDING]
+
+        if resolved_owner:
+            acceptable.append(
+                and_(
+                    OutboxEvent.status == OUTBOX_STATUS_CLAIMED,
+                    OutboxEvent.claim_owner == resolved_owner,
+                )
+            )
+
+        statement = update(OutboxEvent).where(
+            OutboxEvent.outbox_event_id == outbox_event_id,
+            or_(*acceptable),
+        )
+
+        self.session.execute(
+            statement.values(
+                status=OUTBOX_STATUS_PENDING,
+                attempts=OutboxEvent.attempts + 1,
+                last_error=message,
+                claim_owner=None,
+                claim_expires_at=None,
+            ).execution_options(synchronize_session="fetch")
+        )
+        self.session.flush()
+
+        return self.get_required(outbox_event_id)
+
+    def get_required(self, outbox_event_id: str) -> OutboxEvent:
         event = self.get(outbox_event_id)
 
         if event is None:
@@ -2268,14 +3042,764 @@ class OutboxEventRepository:
                 f"Outbox event '{outbox_event_id}' does not exist."
             )
 
-        event.status = "published"
-        event.published_at = published_at or utc_now()
-        self.session.flush()
-
         return event
+
+    def count_pending(self) -> int:
+        statement = (
+            select(func.count())
+            .select_from(OutboxEvent)
+            .where(
+                OutboxEvent.status.in_(
+                    (OUTBOX_STATUS_PENDING, OUTBOX_STATUS_CLAIMED)
+                )
+            )
+        )
+
+        return int(self.session.scalar(statement) or 0)
+
+    def count_exhausted(self, max_attempts: int) -> int:
+        """Pending rows that have used up their delivery attempts."""
+        statement = (
+            select(func.count())
+            .select_from(OutboxEvent)
+            .where(
+                OutboxEvent.status.in_(
+                    (OUTBOX_STATUS_PENDING, OUTBOX_STATUS_CLAIMED)
+                ),
+                OutboxEvent.attempts >= max_attempts,
+            )
+        )
+
+        return int(self.session.scalar(statement) or 0)
+
+    def oldest_pending_created_at(self) -> datetime | None:
+        statement = select(func.min(OutboxEvent.created_at)).where(
+            OutboxEvent.status.in_(
+                (OUTBOX_STATUS_PENDING, OUTBOX_STATUS_CLAIMED)
+            )
+        )
+
+        return self.session.scalar(statement)
+
+    def pending_topics(self, max_attempts: int | None = None) -> tuple[str, ...]:
+        """Distinct topics still owed a publication, for a startup topic check."""
+        statement = select(OutboxEvent.topic).where(
+            OutboxEvent.status.in_(
+                (OUTBOX_STATUS_PENDING, OUTBOX_STATUS_CLAIMED)
+            )
+        )
+
+        if max_attempts is not None:
+            statement = statement.where(OutboxEvent.attempts < max_attempts)
+
+        return tuple(sorted(set(self.session.scalars(statement))))
 # ============================================================================
 # Policy (versioned policy definitions, bindings, decisions)
 # ============================================================================
+
+
+class PersistedEvaluationPlanRepository:
+    """Persistence for durable, reproducible evaluation plans.
+
+    The payload is written once. Re-persisting the same ``plan_id`` is a no-op
+    only when the content hash agrees; a mismatch is a hard error, because two
+    different plans must not share an identifier.
+    """
+
+    def __init__(self, session: Session):
+        self.session = session
+
+    def create(self, plan: Any) -> Any:
+        self.session.add(plan)
+        self.session.flush()
+        return plan
+
+    def get(
+        self,
+        plan_id: str,
+        *,
+        tenant_id: str | None = None,
+        unowned: bool = False,
+    ) -> Any | None:
+        from .models import PersistedEvaluationPlan
+
+        statement = select(PersistedEvaluationPlan).where(
+            PersistedEvaluationPlan.plan_id == plan_id
+        )
+        return self.session.scalar(
+            _tenant_scope(statement, PersistedEvaluationPlan, tenant_id, unowned)
+        )
+
+    def get_required(self, plan_id: str) -> Any:
+        plan = self.get(plan_id)
+
+        if plan is None:
+            raise EntityNotFoundError(
+                f"Evaluation plan '{plan_id}' does not exist."
+            )
+
+        return plan
+
+
+class PersistedPlanExecutionRepository:
+    """Persistence for plan execution attempts."""
+
+    def __init__(self, session: Session):
+        self.session = session
+        self.last_claim_tokens: dict[str, int] = {}
+        self.last_claim_reclaimed = 0
+
+    def create(self, execution: Any) -> Any:
+        self.session.add(execution)
+        self.session.flush()
+        return execution
+
+    def get(
+        self,
+        execution_id: str,
+        *,
+        tenant_id: str | None = None,
+        unowned: bool = False,
+    ) -> Any | None:
+        from .models import PersistedPlanExecution
+
+        statement = select(PersistedPlanExecution).where(
+            PersistedPlanExecution.execution_id == execution_id
+        )
+        return self.session.scalar(
+            _tenant_scope(statement, PersistedPlanExecution, tenant_id, unowned)
+        )
+
+    def get_required(self, execution_id: str) -> Any:
+        execution = self.get(execution_id)
+
+        if execution is None:
+            raise EntityNotFoundError(
+                f"Plan execution '{execution_id}' does not exist."
+            )
+
+        return execution
+
+    def find_by_idempotency_key(self, idempotency_key: str) -> Any | None:
+        from .models import PersistedPlanExecution
+
+        statement = select(PersistedPlanExecution).where(
+            PersistedPlanExecution.idempotency_key == idempotency_key
+        )
+
+        return self.session.scalar(statement)
+
+    def list_for_plan(self, plan_id: str) -> list[Any]:
+        from .models import PersistedPlanExecution
+
+        statement = (
+            select(PersistedPlanExecution)
+            .where(PersistedPlanExecution.plan_id == plan_id)
+            .order_by(PersistedPlanExecution.created_at)
+        )
+
+        return list(self.session.scalars(statement))
+
+    def get_for_update(self, execution_id: str) -> Any | None:
+        """Read an execution row while holding a lock on it.
+
+        Lease reclamation decides from a value that a competing reconciler can
+        change between the read and the write, so the read has to lock. SQLite
+        has no row locks and ignores ``FOR UPDATE``; its writers serialise the
+        whole database instead.
+        """
+        from .models import PersistedPlanExecution
+
+        statement = (
+            select(PersistedPlanExecution)
+            .where(PersistedPlanExecution.execution_id == execution_id)
+            .with_for_update()
+        )
+
+        return self.session.scalar(statement)
+
+    def list_claimable(
+        self, *, now: datetime, limit: int | None = None
+    ) -> list[Any]:
+        """Executions a worker may take right now.
+
+        Two groups:
+
+        * ``pending`` / ``retry_pending`` whose claim lease has lapsed (or was
+          never taken) and whose ``available_at`` has arrived;
+        * ``running`` whose lease has lapsed --- the worker that owned it is
+          gone.
+
+        A live lease, whether on a queued or a running row, is never
+        claimable, and a retry that is not due yet is excluded rather than
+        blocking the rows behind it.
+        """
+        from .models import PersistedPlanExecution
+
+        claim_free = or_(
+            PersistedPlanExecution.lease_expires_at.is_(None),
+            PersistedPlanExecution.lease_expires_at <= now,
+        )
+        due = or_(
+            PersistedPlanExecution.available_at.is_(None),
+            PersistedPlanExecution.available_at <= now,
+        )
+        statement = (
+            select(PersistedPlanExecution)
+            .where(
+                or_(
+                    and_(
+                        PersistedPlanExecution.status.in_(
+                            (JOB_STATUS_PENDING, JOB_STATUS_RETRY_PENDING)
+                        ),
+                        claim_free,
+                        due,
+                    ),
+                    and_(
+                        PersistedPlanExecution.status == JOB_STATUS_RUNNING,
+                        claim_free,
+                    ),
+                )
+            )
+            .order_by(PersistedPlanExecution.created_at)
+        )
+
+        if limit is not None:
+            statement = statement.limit(limit)
+
+        return list(self.session.scalars(statement))
+
+    def claim_jobs(
+        self,
+        *,
+        owner: str,
+        lease_seconds: float,
+        limit: int = 1,
+        now: datetime | None = None,
+    ) -> list[str]:
+        """Claim up to ``limit`` executions for ``owner``.
+
+        PostgreSQL uses ``FOR UPDATE SKIP LOCKED`` so two workers receive
+        disjoint rows. A queued row keeps its ``pending`` / ``retry_pending``
+        status and records the owner in the lease columns: the claim then
+        blocks other workers without making ``resume_execution`` believe the
+        attempt already started. Every returned row, including a ``running``
+        row whose lease lapsed, is stamped with the new owner, expiry and an
+        incremented fencing token; ``resume_execution`` re-checks the claim
+        under a row lock, so a second claimant is refused rather than running
+        it twice.
+
+        SQLite has no row locks and returns the same candidates without
+        mutual exclusion. Its result proves the queue logic, not the claim.
+        """
+        self.last_claim_tokens = {}
+        self.last_claim_reclaimed = 0
+        resolved_owner = str(owner or "").strip()
+
+        if not resolved_owner:
+            raise RepositoryError("Claiming evaluation jobs requires an owner.")
+
+        if lease_seconds <= 0:
+            raise ValueError("lease_seconds must be positive")
+
+        if limit <= 0:
+            raise ValueError("limit must be positive")
+
+        claimed_at = now or utc_now()
+        expires_at = claimed_at + timedelta(seconds=lease_seconds)
+
+        if self.session.get_bind().dialect.name == "postgresql":
+            from .models import PersistedPlanExecution
+
+            claim_free = or_(
+                PersistedPlanExecution.lease_expires_at.is_(None),
+                PersistedPlanExecution.lease_expires_at <= claimed_at,
+            )
+            due = or_(
+                PersistedPlanExecution.available_at.is_(None),
+                PersistedPlanExecution.available_at <= claimed_at,
+            )
+            statement = (
+                select(PersistedPlanExecution)
+                .where(
+                    or_(
+                        and_(
+                            PersistedPlanExecution.status.in_(
+                                (JOB_STATUS_PENDING, JOB_STATUS_RETRY_PENDING)
+                            ),
+                            claim_free,
+                            due,
+                        ),
+                        and_(
+                            PersistedPlanExecution.status == JOB_STATUS_RUNNING,
+                            claim_free,
+                        ),
+                    )
+                )
+                .order_by(PersistedPlanExecution.created_at)
+                .limit(limit)
+                .with_for_update(skip_locked=True)
+            )
+            rows = list(self.session.scalars(statement))
+        else:
+            rows = self.list_claimable(now=claimed_at, limit=limit)
+
+        tokens: dict[str, int] = {}
+        reclaimed = 0
+
+        for row in rows:
+            if row.status == JOB_STATUS_RUNNING:
+                reclaimed += 1
+
+            token = int(row.lease_token or 0) + 1
+            row.lease_owner = resolved_owner
+            row.lease_expires_at = expires_at
+            row.lease_token = token
+            tokens[str(row.execution_id)] = token
+
+        self.session.flush()
+        self.last_claim_tokens = tokens
+        self.last_claim_reclaimed = reclaimed
+
+        return [str(row.execution_id) for row in rows]
+
+    def list_reconcilable(
+        self, *, now: datetime, limit: int | None = None
+    ) -> list[Any]:
+        """Executions whose attempt is over but whose work is not finished.
+
+        Two cases, and only these two:
+
+        * ``failed`` — the attempt ended in an error and left the record for a
+          later attempt to continue;
+        * ``running`` with an expired (or absent) lease — the worker that owned
+          the attempt is gone. A live lease is deliberately excluded: taking it
+          over would race a worker that is still working.
+
+        Ordered oldest first so a bounded sweep drains a backlog fairly instead
+        of starving the oldest attempt forever.
+        """
+        from .models import PersistedPlanExecution
+
+        statement = (
+            select(PersistedPlanExecution)
+            .where(
+                or_(
+                    PersistedPlanExecution.status == "failed",
+                    and_(
+                        PersistedPlanExecution.status == "running",
+                        or_(
+                            PersistedPlanExecution.lease_expires_at.is_(None),
+                            PersistedPlanExecution.lease_expires_at <= now,
+                        ),
+                    ),
+                )
+            )
+            .order_by(PersistedPlanExecution.created_at)
+        )
+
+        if limit is not None:
+            statement = statement.limit(limit)
+
+        return list(self.session.scalars(statement))
+
+
+class PersistedEvidenceBundleRepository:
+    """Insert-only persistence for evidence snapshots.
+
+    There is deliberately no ``update`` or ``delete``: a decision's historical
+    basis must remain exactly what it was when the decision was made.
+    """
+
+    def __init__(self, session: Session):
+        self.session = session
+
+    def create(self, bundle: Any) -> Any:
+        self.session.add(bundle)
+        self.session.flush()
+        return bundle
+
+    def get(
+        self,
+        bundle_id: str,
+        *,
+        tenant_id: str | None = None,
+        unowned: bool = False,
+    ) -> Any | None:
+        from .models import PersistedEvidenceBundle
+
+        statement = select(PersistedEvidenceBundle).where(
+            PersistedEvidenceBundle.bundle_id == bundle_id
+        )
+        return self.session.scalar(
+            _tenant_scope(statement, PersistedEvidenceBundle, tenant_id, unowned)
+        )
+
+    def get_required(self, bundle_id: str) -> Any:
+        bundle = self.get(bundle_id)
+
+        if bundle is None:
+            raise EntityNotFoundError(
+                f"Evidence bundle '{bundle_id}' does not exist."
+            )
+
+        return bundle
+
+    def list_for_execution(self, execution_id: str) -> list[Any]:
+        from .models import PersistedEvidenceBundle
+
+        statement = (
+            select(PersistedEvidenceBundle)
+            .where(PersistedEvidenceBundle.execution_id == execution_id)
+            .order_by(PersistedEvidenceBundle.created_at)
+        )
+
+        return list(self.session.scalars(statement))
+
+
+class PersistedEvaluationMatrixRepository:
+    """Persistence for the expected-evaluation matrix of one execution."""
+
+    def __init__(self, session: Session):
+        self.session = session
+
+    def create(self, matrix: Any) -> Any:
+        self.session.add(matrix)
+        self.session.flush()
+        return matrix
+
+    def get(self, matrix_id: str) -> Any | None:
+        from .models import PersistedEvaluationMatrix
+
+        return self.session.get(PersistedEvaluationMatrix, matrix_id)
+
+    def get_required(self, matrix_id: str) -> Any:
+        matrix = self.get(matrix_id)
+
+        if matrix is None:
+            raise EntityNotFoundError(
+                f"Expected evaluation matrix '{matrix_id}' does not exist."
+            )
+
+        return matrix
+
+    def get_for_execution(self, execution_id: str) -> Any | None:
+        """Return the matrix declared for an execution, if one exists."""
+        from .models import PersistedEvaluationMatrix
+
+        statement = (
+            select(PersistedEvaluationMatrix)
+            .where(PersistedEvaluationMatrix.execution_id == execution_id)
+            .order_by(PersistedEvaluationMatrix.created_at)
+            .limit(1)
+        )
+
+        return self.session.scalar(statement)
+
+
+class EvaluationComponentStateRepository:
+    """Observed component states, one row per (matrix, component)."""
+
+    def __init__(self, session: Session):
+        self.session = session
+
+    def get_for_matrix(self, matrix_id: str) -> list[Any]:
+        from .models import EvaluationComponentState
+
+        statement = (
+            select(EvaluationComponentState)
+            .where(EvaluationComponentState.matrix_id == matrix_id)
+            .order_by(EvaluationComponentState.component_id)
+        )
+
+        return list(self.session.scalars(statement))
+
+    def find(
+        self,
+        matrix_id: str,
+        component_id: str,
+        *,
+        for_update: bool = False,
+    ) -> Any | None:
+        """Return the component state row, optionally locking it.
+
+        ``for_update`` serialises a check-then-write on PostgreSQL: two
+        concurrent writers of the same component cannot both observe the
+        previous status and then both claim a terminal result.
+        """
+        from .models import EvaluationComponentState
+
+        statement = select(EvaluationComponentState).where(
+            EvaluationComponentState.matrix_id == matrix_id,
+            EvaluationComponentState.component_id == component_id,
+        )
+
+        if for_update:
+            statement = statement.with_for_update()
+
+        return self.session.scalar(statement)
+
+    def upsert(
+        self,
+        *,
+        matrix_id: str,
+        component_id: str,
+        component_kind: str,
+        required: bool,
+        status: str,
+        result_ref: str | None = None,
+        metric_names: list[str] | tuple[str, ...] = (),
+        evidence_hash: str | None = None,
+        output_signal_ids: list[str] | tuple[str, ...] = (),
+        evidence_references: list[str] | tuple[str, ...] = (),
+        attempt_count: int = 0,
+        input_fingerprint: str | None = None,
+        started_at: Any | None = None,
+        completed_at: Any | None = None,
+        error_category: str | None = None,
+        error_type: str | None = None,
+        error_message: str | None = None,
+    ) -> Any:
+        """Create the state row or replace its observed values."""
+        from .models import EvaluationComponentState
+
+        row = self.find(matrix_id, component_id)
+
+        if row is None:
+            row = EvaluationComponentState(
+                matrix_id=matrix_id,
+                component_id=component_id,
+            )
+            self.session.add(row)
+
+        row.component_kind = component_kind
+        row.required = required
+        row.status = status
+        row.result_ref = result_ref
+        row.metric_names = list(metric_names)
+        row.evidence_hash = evidence_hash
+        row.output_signal_ids = list(output_signal_ids)
+        row.evidence_references = list(evidence_references)
+        row.attempt_count = attempt_count
+        row.input_fingerprint = input_fingerprint
+        row.started_at = started_at
+        row.completed_at = completed_at
+        row.error_category = error_category
+        row.error_type = error_type
+        row.error_message = error_message
+
+        self.session.flush()
+        return row
+
+
+class DeploymentArtifactRepository:
+    """Persistence for immutable deployment artefacts."""
+
+    def __init__(self, session: Session):
+        self.session = session
+
+    def create(self, artifact: Any) -> Any:
+        self.session.add(artifact)
+        self.session.flush()
+        return artifact
+
+    def get(self, artifact_id: str) -> Any | None:
+        from .models import DeploymentArtifact
+
+        return self.session.get(DeploymentArtifact, artifact_id)
+
+    def get_required(self, artifact_id: str) -> Any:
+        artifact = self.get(artifact_id)
+
+        if artifact is None:
+            raise EntityNotFoundError(
+                f"Deployment artifact '{artifact_id}' does not exist."
+            )
+
+        return artifact
+
+    def get_for_agent_version(self, agent_version_id: str) -> Any | None:
+        from .models import DeploymentArtifact
+
+        statement = select(DeploymentArtifact).where(
+            DeploymentArtifact.agent_version_id == agent_version_id
+        )
+
+        return self.session.scalar(statement)
+
+
+class DeploymentEnvironmentRepository:
+    """Persistence for named deployment environments."""
+
+    def __init__(self, session: Session):
+        self.session = session
+
+    def create(self, environment: Any) -> Any:
+        self.session.add(environment)
+        self.session.flush()
+        return environment
+
+    def get(self, environment_id: str) -> Any | None:
+        from .models import DeploymentEnvironment
+
+        return self.session.get(DeploymentEnvironment, environment_id)
+
+    def get_required(self, environment_id: str) -> Any:
+        environment = self.get(environment_id)
+
+        if environment is None:
+            raise EntityNotFoundError(
+                f"Deployment environment '{environment_id}' does not exist."
+            )
+
+        return environment
+
+    def get_by_name(self, name: str) -> Any | None:
+        from .models import DeploymentEnvironment
+
+        statement = select(DeploymentEnvironment).where(
+            DeploymentEnvironment.name == name
+        )
+
+        return self.session.scalar(statement)
+
+    def get_or_create(self, name: str) -> Any:
+        from .models import DeploymentEnvironment
+
+        environment = self.get_by_name(name)
+
+        if environment is None:
+            environment = DeploymentEnvironment(name=name)
+            self.session.add(environment)
+            self.session.flush()
+
+        return environment
+
+
+class DeploymentAuthorizationRepository:
+    """Persistence for policy-decision-backed deployment authorizations."""
+
+    def __init__(self, session: Session):
+        self.session = session
+
+    def create(self, authorization: Any) -> Any:
+        self.session.add(authorization)
+        self.session.flush()
+        return authorization
+
+    def get(self, authorization_id: str) -> Any | None:
+        from .models import DeploymentAuthorization
+
+        return self.session.get(DeploymentAuthorization, authorization_id)
+
+    def get_required(self, authorization_id: str) -> Any:
+        authorization = self.get(authorization_id)
+
+        if authorization is None:
+            raise EntityNotFoundError(
+                f"Deployment authorization '{authorization_id}' does not exist."
+            )
+
+        return authorization
+
+    def find_for_decision(
+        self,
+        policy_decision_id: str,
+        environment_id: str,
+    ) -> Any | None:
+        from .models import DeploymentAuthorization
+
+        statement = select(DeploymentAuthorization).where(
+            DeploymentAuthorization.policy_decision_id == policy_decision_id,
+            DeploymentAuthorization.environment_id == environment_id,
+        )
+
+        return self.session.scalar(statement)
+
+
+class DeploymentRepository:
+    """Persistence for deployment executions."""
+
+    def __init__(self, session: Session):
+        self.session = session
+
+    def create(self, deployment: Any) -> Any:
+        self.session.add(deployment)
+        self.session.flush()
+        return deployment
+
+    def get(self, deployment_id: str) -> Any | None:
+        from .models import Deployment
+
+        return self.session.get(Deployment, deployment_id)
+
+    def get_required(self, deployment_id: str) -> Any:
+        deployment = self.get(deployment_id)
+
+        if deployment is None:
+            raise EntityNotFoundError(
+                f"Deployment '{deployment_id}' does not exist."
+            )
+
+        return deployment
+
+    def find_latest_for_authorization(self, authorization_id: str) -> Any | None:
+        from .models import Deployment
+
+        statement = (
+            select(Deployment)
+            .where(Deployment.authorization_id == authorization_id)
+            .order_by(Deployment.started_at.desc())
+            .limit(1)
+        )
+
+        return self.session.scalar(statement)
+
+    def list_for_environment(self, environment_id: str) -> list[Any]:
+        from .models import Deployment
+
+        statement = (
+            select(Deployment)
+            .where(Deployment.environment_id == environment_id)
+            .order_by(Deployment.started_at)
+        )
+
+        return list(self.session.scalars(statement))
+
+
+class DeploymentStepRepository:
+    """Persistence for rollout steps."""
+
+    def __init__(self, session: Session):
+        self.session = session
+
+    def create(self, step: Any) -> Any:
+        self.session.add(step)
+        self.session.flush()
+        return step
+
+    def list_for_deployment(self, deployment_id: str) -> list[Any]:
+        from .models import DeploymentStep
+
+        statement = (
+            select(DeploymentStep)
+            .where(DeploymentStep.deployment_id == deployment_id)
+            .order_by(DeploymentStep.sequence)
+        )
+
+        return list(self.session.scalars(statement))
+
+    def next_sequence(self, deployment_id: str) -> int:
+        from .models import DeploymentStep
+
+        statement = (
+            select(func.max(DeploymentStep.sequence)).where(
+                DeploymentStep.deployment_id == deployment_id
+            )
+        )
+        current = self.session.scalar(statement)
+
+        return int(current or 0) + 1
 
 
 class PolicyRepository:
@@ -2370,6 +3894,36 @@ class PolicyVersionRepository:
         )
 
         return self.session.scalar(statement)
+
+    def get_by_content_hash(
+        self,
+        content_hash: str,
+        *,
+        version: str | None = None,
+    ) -> PolicyVersion | None:
+        statement = select(PolicyVersion).where(
+            PolicyVersion.content_hash == content_hash
+        )
+
+        if version is not None:
+            statement = statement.where(PolicyVersion.version == version)
+
+        statement = statement.order_by(
+            PolicyVersion.created_at,
+            PolicyVersion.policy_version_id,
+        ).limit(1)
+        return self.session.scalar(statement)
+
+    def list_by_version(self, version: str) -> list[PolicyVersion]:
+        statement = (
+            select(PolicyVersion)
+            .where(PolicyVersion.version == version)
+            .order_by(
+                PolicyVersion.created_at,
+                PolicyVersion.policy_version_id,
+            )
+        )
+        return list(self.session.scalars(statement))
 
     def list_for_policy(
         self,
@@ -2663,3 +4217,675 @@ class ExecutionEventRepository:
         )
 
         return list(self.session.scalars(statement))
+
+class TenantRepository:
+    """Tenants are addressed by id or slug; neither is client-authoritative."""
+
+    def __init__(self, session: Session):
+        self.session = session
+
+    def add(self, tenant: Tenant) -> Tenant:
+        self.session.add(tenant)
+        self.session.flush()
+        return tenant
+
+    def get(self, tenant_id: str) -> Tenant | None:
+        return self.session.get(Tenant, tenant_id)
+
+    def get_by_slug(self, slug: str) -> Tenant | None:
+        return self.session.scalar(select(Tenant).where(Tenant.slug == slug))
+
+    def get_for_update(self, tenant_id: str) -> Tenant | None:
+        """Lock the tenant row so last-Owner checks cannot interleave."""
+        statement = select(Tenant).where(Tenant.tenant_id == tenant_id).with_for_update()
+        return self.session.scalar(statement)
+
+
+class UserRepository:
+    def __init__(self, session: Session):
+        self.session = session
+
+    def add(self, user: User) -> User:
+        self.session.add(user)
+        self.session.flush()
+        return user
+
+    def get(self, user_id: str) -> User | None:
+        return self.session.get(User, user_id)
+
+
+class OIDCIdentityRepository:
+    def __init__(self, session: Session):
+        self.session = session
+
+    def add(self, identity: OIDCIdentity) -> OIDCIdentity:
+        self.session.add(identity)
+        self.session.flush()
+        return identity
+
+    def get(self, issuer: str, subject: str) -> OIDCIdentity | None:
+        statement = select(OIDCIdentity).where(
+            OIDCIdentity.issuer == issuer,
+            OIDCIdentity.subject == subject,
+        )
+        return self.session.scalar(statement)
+
+    def get_by_user(self, user_id: str) -> OIDCIdentity | None:
+        statement = (
+            select(OIDCIdentity)
+            .where(OIDCIdentity.user_id == user_id)
+            .order_by(OIDCIdentity.last_login_at.desc(), OIDCIdentity.identity_id)
+        )
+        return self.session.scalars(statement).first()
+
+
+class MembershipRepository:
+    def __init__(self, session: Session):
+        self.session = session
+
+    def add(self, membership: Membership) -> Membership:
+        self.session.add(membership)
+        self.session.flush()
+        return membership
+
+    def get(self, tenant_id: str, user_id: str) -> Membership | None:
+        statement = select(Membership).where(
+            Membership.tenant_id == tenant_id,
+            Membership.user_id == user_id,
+        )
+        return self.session.scalar(statement)
+
+    def list_for_tenant(
+        self,
+        tenant_id: str,
+        *,
+        status: str | None = None,
+    ) -> list[Membership]:
+        statement = select(Membership).where(Membership.tenant_id == tenant_id)
+        if status is not None:
+            statement = statement.where(Membership.status == status)
+        statement = statement.order_by(Membership.created_at, Membership.membership_id)
+        return list(self.session.scalars(statement))
+
+    def list_for_user(self, user_id: str, *, status: str | None = "active") -> list[Membership]:
+        statement = select(Membership).where(Membership.user_id == user_id)
+        if status is not None:
+            statement = statement.where(Membership.status == status)
+        statement = statement.order_by(Membership.created_at, Membership.membership_id)
+        return list(self.session.scalars(statement))
+
+    def count_active_owners(self, tenant_id: str, *, exclude_user_id: str | None = None) -> int:
+        statement = select(func.count()).select_from(Membership).where(
+            Membership.tenant_id == tenant_id,
+            Membership.role == "owner",
+            Membership.status == "active",
+        )
+        if exclude_user_id is not None:
+            statement = statement.where(Membership.user_id != exclude_user_id)
+        return int(self.session.scalar(statement) or 0)
+
+    def delete(self, membership: Membership) -> None:
+        self.session.delete(membership)
+        self.session.flush()
+
+
+class SessionRepository:
+    def __init__(self, session: Session):
+        self.session = session
+
+    def add(self, auth_session: UserSession) -> UserSession:
+        self.session.add(auth_session)
+        self.session.flush()
+        return auth_session
+
+    def get_by_token_hash(self, token_hash: str) -> UserSession | None:
+        return self.session.scalar(
+            select(UserSession).where(UserSession.token_hash == token_hash)
+        )
+
+    def revoke(self, auth_session: UserSession, revoked_at: datetime) -> None:
+        auth_session.revoked_at = revoked_at
+        self.session.flush()
+
+
+class InvitationRepository:
+    def __init__(self, session: Session):
+        self.session = session
+
+    def add(self, invitation: Invitation) -> Invitation:
+        self.session.add(invitation)
+        self.session.flush()
+        return invitation
+
+    def get_by_token_hash(self, token_hash: str) -> Invitation | None:
+        return self.session.scalar(
+            select(Invitation).where(Invitation.token_hash == token_hash)
+        )
+
+    def list_pending(self, tenant_id: str) -> list[Invitation]:
+        statement = (
+            select(Invitation)
+            .where(
+                Invitation.tenant_id == tenant_id,
+                Invitation.accepted_at.is_(None),
+            )
+            .order_by(Invitation.created_at, Invitation.invitation_id)
+        )
+        return list(self.session.scalars(statement))
+
+
+class LoginAttemptRepository:
+    def __init__(self, session: Session):
+        self.session = session
+
+    def add(self, attempt: OIDCLoginAttempt) -> OIDCLoginAttempt:
+        self.session.add(attempt)
+        self.session.flush()
+        return attempt
+
+    def get_by_state_hash(
+        self,
+        state_hash: str,
+        *,
+        for_update: bool = False,
+    ) -> OIDCLoginAttempt | None:
+        statement = select(OIDCLoginAttempt).where(
+            OIDCLoginAttempt.state_hash == state_hash
+        )
+
+        if for_update:
+            statement = statement.with_for_update()
+
+        return self.session.scalar(statement)
+
+
+class SecurityAuditRepository:
+    def __init__(self, session: Session):
+        self.session = session
+
+    def add(self, event: SecurityAuditEvent) -> SecurityAuditEvent:
+        self.session.add(event)
+        self.session.flush()
+        return event
+
+    def list_for_tenant(self, tenant_id: str, *, limit: int = 100) -> list[SecurityAuditEvent]:
+        statement = (
+            select(SecurityAuditEvent)
+            .where(SecurityAuditEvent.tenant_id == tenant_id)
+            .order_by(SecurityAuditEvent.created_at.desc(), SecurityAuditEvent.audit_id)
+            .limit(limit)
+        )
+        return list(self.session.scalars(statement))
+
+
+class OwnershipAttestationRepository:
+    def __init__(self, session: Session):
+        self.session = session
+
+    def add(self, attestation: OwnershipAttestation) -> OwnershipAttestation:
+        self.session.add(attestation)
+        self.session.flush()
+        return attestation
+
+    def get(self, entity_type: str, entity_id: str) -> OwnershipAttestation | None:
+        statement = select(OwnershipAttestation).where(
+            OwnershipAttestation.entity_type == entity_type,
+            OwnershipAttestation.entity_id == entity_id,
+        )
+        return self.session.scalar(statement)
+
+    def list_all(self) -> list[OwnershipAttestation]:
+        statement = select(OwnershipAttestation).order_by(
+            OwnershipAttestation.approved_at,
+            OwnershipAttestation.attestation_id,
+        )
+        return list(self.session.scalars(statement))
+
+
+class EvaluatorManifestRepository:
+    """Persistence for immutable, content-addressed evaluator manifests."""
+
+    def __init__(self, session: Session):
+        self.session = session
+
+    def get(self, manifest_hash: str) -> EvaluatorManifestRecord | None:
+        return self.session.get(EvaluatorManifestRecord, manifest_hash)
+
+    def ensure(
+        self,
+        manifest_hash: str,
+        payload: dict[str, Any],
+    ) -> EvaluatorManifestRecord:
+        if content_hash(payload) != manifest_hash:
+            raise EvaluatorManifestIntegrityError(
+                f"Evaluator manifest '{manifest_hash}' does not match the hash "
+                "of its payload; refusing to persist an ambiguous identity."
+            )
+
+        existing = self.get(manifest_hash)
+
+        if existing is not None:
+            return self._verified(existing, payload)
+
+        record = EvaluatorManifestRecord(
+            manifest_hash=manifest_hash,
+            metric_name=str(payload["metric_name"]),
+            implementation_version=str(payload["implementation_version"]),
+            payload=payload,
+        )
+
+        try:
+            with self.session.begin_nested():
+                self.session.add(record)
+                self.session.flush()
+        except IntegrityError:
+            concurrent = self.get(manifest_hash)
+            if concurrent is None:
+                raise
+            return self._verified(concurrent, payload)
+
+        return record
+
+    @staticmethod
+    def _verified(
+        record: EvaluatorManifestRecord,
+        payload: dict[str, Any],
+    ) -> EvaluatorManifestRecord:
+        if canonical_json(record.payload) != canonical_json(payload):
+            raise EvaluatorManifestIntegrityError(
+                f"Evaluator manifest '{record.manifest_hash}' is already "
+                "persisted with a different payload; a manifest hash must "
+                "identify exactly one manifest."
+            )
+        if content_hash(record.payload) != record.manifest_hash:
+            raise EvaluatorManifestIntegrityError(
+                f"Persisted evaluator manifest '{record.manifest_hash}' does "
+                "not match the hash of its stored payload."
+            )
+        return record
+
+
+class StatisticalGateEvidenceIntegrityError(ValueError):
+    pass
+
+
+class StatisticalGateEvidenceRepository:
+    def __init__(self, session: Session):
+        self.session = session
+
+    def get(self, statistical_gate_evidence_id: str) -> StatisticalGateEvidenceRecord | None:
+        return self.session.get(StatisticalGateEvidenceRecord, statistical_gate_evidence_id)
+
+    def get_for_execution(self, execution_id: str) -> StatisticalGateEvidenceRecord | None:
+        return self.session.scalar(
+            select(StatisticalGateEvidenceRecord).where(StatisticalGateEvidenceRecord.execution_id == execution_id)
+        )
+
+    def create(
+        self,
+        *,
+        execution_id: str,
+        policy_version: str,
+        policy_content_hash: str,
+        method_version: str,
+        candidate_version_id: str,
+        baseline_version_id: str | None,
+        evaluation_run_ids: tuple[str, ...] | list[str],
+        report: dict[str, Any],
+        content_hash: str,
+        created_at: datetime,
+    ) -> StatisticalGateEvidenceRecord:
+        if _gate_hash(report) != content_hash:
+            raise StatisticalGateEvidenceIntegrityError(
+                f"Statistical gate evidence for execution '{execution_id}' does not match its content hash."
+            )
+        from .models import PersistedPlanExecution
+
+        execution = self.session.get(PersistedPlanExecution, execution_id)
+        if execution is None:
+            raise StatisticalGateEvidenceIntegrityError(
+                f"Execution '{execution_id}' does not exist; statistical gate evidence cannot be recorded."
+            )
+        identity = {
+            "execution_id": execution_id,
+            "policy_version": policy_version,
+            "policy_content_hash": policy_content_hash,
+            "method_version": method_version,
+            "candidate_version_id": candidate_version_id,
+            "baseline_version_id": baseline_version_id,
+            "evaluation_run_ids": list(evaluation_run_ids),
+            "content_hash": content_hash,
+        }
+        existing = self.get_for_execution(execution_id)
+        if existing is not None:
+            return self._same(existing, identity)
+        record = StatisticalGateEvidenceRecord(
+            statistical_gate_evidence_id=_gate_hash({"execution_id": execution_id, "kind": "statistical_gate_evidence"}),
+            tenant_id=execution.tenant_id,
+            report=report,
+            created_at=created_at,
+            **identity,
+        )
+        try:
+            with self.session.begin_nested():
+                self.session.add(record)
+                self.session.flush()
+        except IntegrityError:
+            concurrent = self.get_for_execution(execution_id)
+            if concurrent is None:
+                raise
+            return self._same(concurrent, identity)
+        return record
+
+    def verified(self, record: StatisticalGateEvidenceRecord) -> StatisticalGateEvidenceRecord:
+        if _gate_hash(record.report) != record.content_hash:
+            raise StatisticalGateEvidenceIntegrityError(
+                f"Persisted statistical gate evidence for execution '{record.execution_id}' does not match the hash of its stored report."
+            )
+        return record
+
+    def _same(self, record: StatisticalGateEvidenceRecord, identity: dict[str, Any]) -> StatisticalGateEvidenceRecord:
+        stored = {key: getattr(record, key) for key in identity}
+        stored["evaluation_run_ids"] = list(stored["evaluation_run_ids"] or ())
+        if stored != identity:
+            raise StatisticalGateEvidenceIntegrityError(
+                f"Statistical gate evidence for execution '{record.execution_id}' is already recorded with different content; it is insert-only."
+            )
+        return self.verified(record)
+
+
+def _gate_hash(payload: Any) -> str:
+    return content_hash(payload)
+
+
+class CaseOutcomeIntegrityError(ValueError):
+    pass
+
+
+_CASE_OUTCOME_HASHED_FIELDS = (
+    "case_outcome_id",
+    "tenant_id",
+    "evidence_bundle_id",
+    "evaluation_run_id",
+    "case_id",
+    "revision",
+    "dataset_version_id",
+    "case_outcome_version",
+    "risk",
+    "outcome",
+    "outcome_rule",
+    "reason_codes",
+    "judge_manifest_hash",
+    "judge_metric_name",
+    "judge_risk_level",
+    "judge_validated",
+    "judge_reason_code",
+    "judge_record_id",
+    "judge_record_content_hash",
+    "judge_resolved_at",
+    "judge_tenant_id",
+    "details",
+    "computed_at",
+)
+_CASE_OUTCOME_RETRY_IGNORED = frozenset({"case_outcome_id", "revision", "computed_at", "judge_resolved_at"})
+_HEX_DIGITS = frozenset("0123456789abcdef")
+
+
+def _is_hex64(value: object) -> bool:
+    return isinstance(value, str) and len(value) == 64 and set(value) <= _HEX_DIGITS
+
+
+def _utc_text(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc).isoformat()
+
+
+def _case_outcome_payload(values: dict[str, Any]) -> dict[str, Any]:
+    payload = {name: values[name] for name in _CASE_OUTCOME_HASHED_FIELDS}
+    payload["reason_codes"] = list(payload["reason_codes"] or ())
+    payload["judge_validated"] = bool(payload["judge_validated"])
+    payload["computed_at"] = _utc_text(payload["computed_at"])
+    payload["judge_resolved_at"] = _utc_text(payload["judge_resolved_at"])
+    return payload
+
+
+def _case_outcome_hash(values: dict[str, Any]) -> str:
+    return content_hash(_case_outcome_payload(values))
+
+
+class CaseOutcomeRepository:
+    def __init__(self, session: Session):
+        self.session = session
+
+    def get(self, case_outcome_id: str, *, tenant_id: str | None = None, unowned: bool = False) -> PersistedCaseOutcome | None:
+        statement = _scoped_case_outcomes(tenant_id, unowned).where(PersistedCaseOutcome.case_outcome_id == case_outcome_id)
+        record = self.session.scalar(statement)
+        return None if record is None else self.verified(record)
+
+    def current(
+        self,
+        evidence_bundle_id: str,
+        evaluation_run_id: str,
+        case_id: str,
+        *,
+        tenant_id: str | None = None,
+        unowned: bool = False,
+    ) -> PersistedCaseOutcome | None:
+        statement = (
+            _scoped_case_outcomes(tenant_id, unowned)
+            .where(
+                PersistedCaseOutcome.evidence_bundle_id == evidence_bundle_id,
+                PersistedCaseOutcome.evaluation_run_id == evaluation_run_id,
+                PersistedCaseOutcome.case_id == case_id,
+            )
+            .order_by(PersistedCaseOutcome.revision.desc())
+            .limit(1)
+        )
+        record = self.session.scalar(statement)
+        return None if record is None else self.verified(record)
+
+    def list_for_bundle(
+        self,
+        evidence_bundle_id: str,
+        *,
+        tenant_id: str | None = None,
+        unowned: bool = False,
+    ) -> list[PersistedCaseOutcome]:
+        statement = (
+            _scoped_case_outcomes(tenant_id, unowned)
+            .where(PersistedCaseOutcome.evidence_bundle_id == evidence_bundle_id)
+            .order_by(PersistedCaseOutcome.evaluation_run_id, PersistedCaseOutcome.case_id, PersistedCaseOutcome.revision)
+        )
+        return [self.verified(record) for record in self.session.scalars(statement)]
+
+    def record(
+        self,
+        *,
+        evidence_bundle_id: str,
+        evaluation_run_id: str,
+        case_id: str,
+        risk: Any,
+        result: Any,
+        judge: Any,
+        judge_resolved_at: datetime | None,
+        judge_tenant_id: str | None,
+        details: dict[str, Any],
+        computed_at: datetime,
+    ) -> PersistedCaseOutcome:
+        from ai_eval_platform.cases.classification import Risk
+        from ai_eval_platform.cases.outcomes import (
+            CASE_OUTCOME_VERSION,
+            CaseOutcome,
+            CaseOutcomeRule,
+            CaseReasonCode,
+        )
+
+        from .models import EvaluationCase, EvaluationRun, PersistedEvidenceBundle, PersistedPlanExecution
+
+        def refuse(message: str) -> CaseOutcomeIntegrityError:
+            return CaseOutcomeIntegrityError(
+                f"Case outcome for case '{case_id}' in run '{evaluation_run_id}' and bundle '{evidence_bundle_id}': {message}"
+            )
+
+        if not isinstance(computed_at, datetime) or computed_at.tzinfo is None:
+            raise refuse("computed_at must be a timezone-aware datetime.")
+        if str(risk) not in {item.value for item in Risk}:
+            raise refuse("risk is not LOW, MEDIUM or HIGH.")
+        outcome = getattr(result, "outcome", None)
+        rule = getattr(result, "rule", None)
+        codes = getattr(result, "reason_codes", None)
+        version = getattr(result, "version", None)
+        if str(outcome) not in {item.value for item in CaseOutcome}:
+            raise refuse("the outcome is not a known case outcome.")
+        if str(rule) not in {item.value for item in CaseOutcomeRule}:
+            raise refuse("the rule is not a known case outcome rule.")
+        if not isinstance(codes, (tuple, list)) or any(str(code) not in {item.value for item in CaseReasonCode} for code in codes):
+            raise refuse("a reason code is not a known case reason code.")
+        if version != CASE_OUTCOME_VERSION:
+            raise refuse(f"the outcome version is not {CASE_OUTCOME_VERSION}.")
+        if not isinstance(details, dict):
+            raise refuse("details must be a mapping.")
+        try:
+            canonical_json(details)
+        except (TypeError, ValueError) as exc:
+            raise refuse("details are not canonical JSON.") from exc
+
+        bundle = self.session.get(PersistedEvidenceBundle, evidence_bundle_id)
+        run = self.session.get(EvaluationRun, evaluation_run_id)
+        case = self.session.get(EvaluationCase, case_id)
+        if bundle is None or run is None or case is None:
+            raise refuse("the evidence bundle, evaluation run or case does not exist.")
+        execution = self.session.get(PersistedPlanExecution, bundle.execution_id)
+        if execution is None or evaluation_run_id not in (execution.evaluation_run_ids or ()):
+            raise refuse("the evaluation run does not belong to the execution of the evidence bundle.")
+        if run.dataset_version_id is None or run.dataset_version_id != case.dataset_version_id:
+            raise refuse("the case does not belong to the dataset version of the evaluation run.")
+        if not (bundle.tenant_id == run.tenant_id == case.tenant_id):
+            raise refuse("the evidence bundle, evaluation run and case are not owned by the same tenant scope.")
+        tenant_id = bundle.tenant_id
+
+        judge_values = self._judge_values(judge, judge_resolved_at, judge_tenant_id, tenant_id, refuse)
+
+        values: dict[str, Any] = {
+            "tenant_id": tenant_id,
+            "evidence_bundle_id": evidence_bundle_id,
+            "evaluation_run_id": evaluation_run_id,
+            "case_id": case_id,
+            "dataset_version_id": case.dataset_version_id,
+            "case_outcome_version": version,
+            "risk": str(risk),
+            "outcome": str(outcome),
+            "outcome_rule": str(rule),
+            "reason_codes": [str(code) for code in codes],
+            "details": details,
+            "computed_at": computed_at,
+            **judge_values,
+        }
+
+        current = self.current(evidence_bundle_id, evaluation_run_id, case_id, tenant_id=tenant_id, unowned=tenant_id is None)
+        if current is not None and self._same_content(current, values):
+            return current
+        revision = 1 if current is None else current.revision + 1
+        values["revision"] = revision
+        values["case_outcome_id"] = content_hash(
+            {
+                "kind": "case_outcome",
+                "evidence_bundle_id": evidence_bundle_id,
+                "evaluation_run_id": evaluation_run_id,
+                "case_id": case_id,
+                "revision": revision,
+            }
+        )
+        values["content_hash"] = _case_outcome_hash(values)
+        record = PersistedCaseOutcome(**values)
+        try:
+            with self.session.begin_nested():
+                self.session.add(record)
+                self.session.flush()
+        except IntegrityError as exc:
+            raise refuse("a concurrent writer recorded this revision first or a database constraint refused the row.") from exc
+        return record
+
+    def verified(self, record: PersistedCaseOutcome) -> PersistedCaseOutcome:
+        values = {name: getattr(record, name) for name in _CASE_OUTCOME_HASHED_FIELDS}
+        if _case_outcome_hash(values) != record.content_hash:
+            raise CaseOutcomeIntegrityError(
+                f"Persisted case outcome '{record.case_outcome_id}' does not match its content hash."
+            )
+        if record.judge_validated and not (record.judge_record_id and _is_hex64(record.judge_record_content_hash)):
+            raise CaseOutcomeIntegrityError(
+                f"Persisted case outcome '{record.case_outcome_id}' claims a validated judge without a validation record."
+            )
+        return record
+
+    @staticmethod
+    def _judge_values(judge, resolved_at, judge_tenant_id, tenant_id, refuse) -> dict[str, Any]:
+        from ai_eval_platform.validation.derivation import ReasonCode
+
+        if judge is None:
+            if resolved_at is not None or judge_tenant_id is not None:
+                raise refuse("judge resolution fields were given without a judge validation decision.")
+            return {
+                "judge_manifest_hash": None,
+                "judge_metric_name": None,
+                "judge_risk_level": None,
+                "judge_validated": False,
+                "judge_reason_code": None,
+                "judge_record_id": None,
+                "judge_record_content_hash": None,
+                "judge_resolved_at": None,
+                "judge_tenant_id": None,
+            }
+        validated = getattr(judge, "validated", None)
+        reason = getattr(judge, "reason_code", None)
+        record_id = getattr(judge, "record_id", None)
+        record_hash = getattr(judge, "record_content_hash", None)
+        manifest_hash = getattr(judge, "manifest_hash", None)
+        metric_name = getattr(judge, "metric_name", None)
+        risk_level = getattr(judge, "risk_level", None)
+        if not isinstance(validated, bool):
+            raise refuse("judge_validated must be a boolean.")
+        if validated and not (isinstance(record_id, str) and record_id and _is_hex64(record_hash)):
+            raise refuse("judge_validated is true without a validation record id and a 64-hex record content hash.")
+        if not validated and (record_id is not None or record_hash is not None):
+            raise refuse("a judge that is not validated cannot cite a validation record.")
+        if str(reason) not in {item.value for item in ReasonCode}:
+            raise refuse("the judge reason code is not a known validation reason code.")
+        if validated != (str(reason) == ReasonCode.VALIDATED.value):
+            raise refuse("the judge reason code contradicts judge_validated.")
+        if not _is_hex64(manifest_hash):
+            raise refuse("the judge manifest hash is not 64 lowercase hex characters.")
+        if not (isinstance(metric_name, str) and metric_name):
+            raise refuse("the judge metric name is empty.")
+        if risk_level not in {"LOW", "MEDIUM", "HIGH"}:
+            raise refuse("the judge risk level is not LOW, MEDIUM or HIGH.")
+        if not isinstance(resolved_at, datetime) or resolved_at.tzinfo is None:
+            raise refuse("judge_resolved_at must be a timezone-aware datetime.")
+        if judge_tenant_id != tenant_id:
+            raise refuse("the judge validation was resolved for a different tenant scope.")
+        return {
+            "judge_manifest_hash": manifest_hash,
+            "judge_metric_name": metric_name,
+            "judge_risk_level": risk_level,
+            "judge_validated": validated,
+            "judge_reason_code": str(reason),
+            "judge_record_id": record_id,
+            "judge_record_content_hash": record_hash,
+            "judge_resolved_at": resolved_at,
+            "judge_tenant_id": judge_tenant_id,
+        }
+
+    @staticmethod
+    def _same_content(record: PersistedCaseOutcome, values: dict[str, Any]) -> bool:
+        stored = _case_outcome_payload({name: getattr(record, name) for name in _CASE_OUTCOME_HASHED_FIELDS})
+        candidate = _case_outcome_payload({**values, "case_outcome_id": None, "revision": None})
+        return all(stored[name] == candidate[name] for name in _CASE_OUTCOME_HASHED_FIELDS if name not in _CASE_OUTCOME_RETRY_IGNORED)
+
+
+def _scoped_case_outcomes(tenant_id: str | None, unowned: bool) -> Any:
+    if (tenant_id is None) == (not unowned):
+        raise ValueError("Case outcome reads need exactly one scope: a tenant_id or unowned=True.")
+    return _tenant_scope(select(PersistedCaseOutcome), PersistedCaseOutcome, tenant_id, unowned)

@@ -17,9 +17,14 @@ class DescriptiveStatistics(StatisticalResult):
     sample_size: int = Field(ge=1)
     mean: FiniteFloat
     median: FiniteFloat
+    variance: FiniteFloat | None = None
     standard_deviation: FiniteFloat | None
     minimum: FiniteFloat
     maximum: FiniteFloat
+    q1: FiniteFloat | None = None
+    q3: FiniteFloat | None = None
+    interquartile_range: FiniteFloat | None = None
+    median_absolute_deviation: FiniteFloat | None = None
     p95: FiniteFloat
 
 
@@ -67,18 +72,35 @@ def describe(
         minimum = finite_result(np.min(array), "minimum")
         maximum = finite_result(np.max(array), "maximum")
         p95 = finite_result(np.percentile(array, 95, method="linear"), "p95")
+        q1, q3 = np.percentile(array, [25, 75], method="linear")
+        q1 = finite_result(q1, "q1")
+        q3 = finite_result(q3, "q3")
+        variance = (
+            finite_result(np.var(array, ddof=1), "variance")
+            if len(data) > 1
+            else None
+        )
         standard_deviation = (
             finite_result(np.std(array, ddof=1), "standard_deviation")
             if len(data) > 1
             else None
+        )
+        median_absolute_deviation = finite_result(
+            np.median(np.abs(array - median)),
+            "median_absolute_deviation",
         )
 
     return DescriptiveStatistics(
         sample_size=len(data),
         mean=mean,
         median=median,
+        variance=variance,
         standard_deviation=standard_deviation,
         minimum=minimum,
         maximum=maximum,
+        q1=q1,
+        q3=q3,
+        interquartile_range=finite_result(q3 - q1, "interquartile_range"),
+        median_absolute_deviation=median_absolute_deviation,
         p95=p95,
     )

@@ -1,37 +1,12 @@
-"""Deterministic, explainable evaluation planning.
-
-The planner is the last stage of the planning core. It combines:
-
-* the requirements an agent-type strategy derives from a change set,
-* the baseline requirements that always apply to the agent type,
-* observed-risk evidence (Signals, RCA findings),
-* the dataset versions that can actually evaluate those requirements.
-
-Design rules enforced here:
-
-* The planner is agent-agnostic. All agent-type knowledge lives in the
-  strategy; the planner only orchestrates.
-* The same inputs always produce the same plan, including the same
-  ``plan_id``. A plan is reproducible from its recorded inputs plus the
-  strategy and policy versions.
-* Every requirement keeps the references that caused it (``change:``,
-  ``signal:``, ``rca_finding:``, ``baseline:``). Merging requirements never
-  drops a reason.
-* Coverage honesty: a requirement that no eligible dataset version can
-  evaluate is reported as a coverage gap, never silently dropped.
-* Planning is not execution. The planner never runs a test and never
-  approves a deployment. Advisory suggestions (for example from an LLM)
-  are recorded for review but never create requirements on their own.
-"""
-from __future__ import annotations
-
 import hashlib
 import json
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from .dataset_matcher import INELIGIBLE_QUALITY_STATUSES, DatasetMatcher
+from .dataset_matcher import DatasetMatcher, is_quality_eligible
+from ai_eval_platform.evaluation.metrics import Measurability, missing_semantics
+
 from .domain import (
     AgentDescriptor,
     ChangeDescription,
@@ -44,10 +19,15 @@ from .domain import (
 )
 from .strategies import StrategyRegistry
 
-#: Default policy version recorded on every plan.
-DEFAULT_POLICY_VERSION = "1.0.0"
+# The planning layer pins a policy version into every plan, and the release
+# service refuses to execute a plan pinned to a version other than the ruleset
+# it is running (``ReleaseEvaluationService._pin_policy_version``). Deriving the
+# default from the ruleset itself means a policy change cannot leave plans
+# pinned to a version nobody executes.
+from ai_eval_platform.policy.engine import DEFAULT_RULES as _DEFAULT_POLICY_RULES
 
-#: Priority ordering used when two requirements are merged.
+DEFAULT_POLICY_VERSION = _DEFAULT_POLICY_RULES.policy_version
+
 PRIORITY_ORDER: Mapping[str, int] = {
     "low": 0,
     "medium": 1,
@@ -63,20 +43,42 @@ class PlanningError(ValueError):
     """Base class for planning failures."""
 
 
+def _unmeasured_requirements(
+    requirements: Sequence[EvaluationRequirement],
+) -> list[dict[str, Any]]:
+    """Requirements whose declared metrics do not amount to a measurement.
+
+    Only the two states that are *not* a measurement are recorded: a
+    requirement promising a metric nothing produces (``unmeasurable``) and one
+    promising nothing at all (``uninstrumented``). A requirement that declares
+    it needs no metric (``not_required``) is a decision and is not a gap.
+    """
+    findings: list[dict[str, Any]] = []
+
+    for requirement in requirements:
+        status = requirement.measurability
+        if status is Measurability.MEASURED or status is Measurability.NOT_REQUIRED:
+            continue
+        findings.append(
+            {
+                "requirement_id": requirement.requirement_id,
+                "requirement_type": requirement.requirement_type,
+                "measurability": status.value,
+                "required_metrics": list(requirement.required_metrics),
+                "reason": requirement.measurability_reason,
+                "required_for_release": requirement.required_for_release,
+            }
+        )
+
+    return sorted(findings, key=lambda item: item["requirement_id"])
+
+
 class PlanValidationError(PlanningError):
     """Raised when a plan is internally inconsistent."""
 
 
 def validate_plan(plan: EvaluationPlan) -> None:
-    """Validate that a plan is internally consistent.
-
-    A plan is only useful if every match and every gap points at a
-    requirement the plan actually contains, and if no requirement is
-    claimed to be both covered and uncovered.
-
-    Raises:
-        PlanValidationError: when the plan is inconsistent.
-    """
+ 
     requirement_ids = {item.requirement_id for item in plan.requirements}
 
     if len(requirement_ids) != len(plan.requirements):
@@ -106,21 +108,39 @@ def validate_plan(plan: EvaluationPlan) -> None:
             + ", ".join(sorted(overlap))
         )
 
+    # Registry coverage is an enforced dependency of a plan, not documentation.
+    # A metric an evaluator *can* produce must have declared semantics — unit,
+    # direction, bounds — otherwise it could be measured, persisted, and then
+    # compared against a threshold nobody can justify. Declarations no evaluator
+    # produces are deliberately NOT rejected here: the planner records them as
+    # ``unmeasurable`` so they are flagged rather than silently dropped
+    # (FR-003/SC-002), which is a different problem with a different owner.
+    for requirement in plan.requirements:
+        undefined = missing_semantics(requirement.required_metrics)
+
+        if undefined:
+            raise PlanValidationError(
+                "requirement "
+                f"{requirement.requirement_id!r} requires metric(s) with no "
+                "registered semantics: "
+                + ", ".join(undefined)
+                + ". Declare them in evaluation.metric_semantics."
+                "METRIC_SEMANTICS first."
+            )
+
 
 @dataclass(frozen=True)
 class PlanRequest:
-    """Everything the planner needs to produce a plan.
-
-    The request is a plain value object so that a plan can always be
-    reproduced from the request plus the strategy and policy versions.
-    """
+   
 
     agent: AgentDescriptor
     changes: ChangeDescription
     datasets: Sequence[DatasetDescriptor] = ()
     evidence: Sequence[RiskEvidence] = ()
     advisory_suggestions: Sequence[str] = ()
-    allowed_dataset_version_ids: Sequence[str] = ()
+    # None means routing imposed no dataset restriction; an empty tuple means
+    # routing imposed a restriction but no supplied version satisfied it.
+    allowed_dataset_version_ids: Sequence[str] | None = None
     policy_version: str = DEFAULT_POLICY_VERSION
 
     def __post_init__(self) -> None:
@@ -129,9 +149,12 @@ class PlanRequest:
         object.__setattr__(
             self, "advisory_suggestions", tuple(self.advisory_suggestions)
         )
-        object.__setattr__(
-            self, "allowed_dataset_version_ids", tuple(self.allowed_dataset_version_ids)
-        )
+        if self.allowed_dataset_version_ids is not None:
+            object.__setattr__(
+                self,
+                "allowed_dataset_version_ids",
+                tuple(self.allowed_dataset_version_ids),
+            )
 
         if self.changes.agent_id != self.agent.agent_id:
             raise PlanningError(
@@ -164,23 +187,14 @@ def _max_priority(priorities: Iterable[str]) -> str:
 
 
 def _requirement_id_for(agent_type: str, requirement_type: str) -> str:
-    """Build the canonical requirement id used for evidence-derived needs.
-
-    The id mirrors the strategy convention ``<agent_type>.<requirement_type>``
-    so that an evidence-derived requirement and a strategy-derived one for
-    the same requirement type merge instead of duplicating.
-    """
+   
     return f"{agent_type}.{requirement_type}"
 
 
 def _merge_requirements(
     requirements: Sequence[EvaluationRequirement],
 ) -> tuple[EvaluationRequirement, ...]:
-    """Merge requirements of the same type, keeping every reason.
-
-    Merging never drops a reason reference: the union of all
-    ``reason_refs`` is preserved, and the highest priority wins.
-    """
+   
     groups: dict[str, list[EvaluationRequirement]] = {}
 
     for requirement in requirements:
@@ -291,16 +305,6 @@ def _evidence_requirements(
     agent: AgentDescriptor,
     evidence: Sequence[RiskEvidence],
 ) -> tuple[EvaluationRequirement, ...]:
-    """Turn observed-risk evidence into requirements.
-
-    Evidence only adds a requirement when its scope matches the target
-    agent: either it names this agent explicitly, or it names no agent at
-    all (agent-agnostic evidence). Evidence scoped to a different agent is
-    ignored, because a risk observed elsewhere is not a risk of this agent.
-
-    Advisory suggestions never appear here: they cannot create
-    requirements on their own.
-    """
     requirements: list[EvaluationRequirement] = []
 
     for item in sorted(evidence, key=lambda entry: entry.evidence_id):
@@ -350,19 +354,8 @@ def _plan_id(
     matches: Sequence[Any],
     gaps: Sequence[Any],
 ) -> str:
-    """Compute a deterministic plan id.
-
-    The id is a hash over the plan's *content*, not over a clock or a
-    random value, so the same inputs always yield the same ``plan_id``.
-
-    The hash covers everything that distinguishes one plan from another:
-    the agent and the compared versions, the strategy and policy versions,
-    the requirements (including their acceptance criteria and policy
-    reference) and — crucially — the coverage outcome, meaning which
-    dataset version covers which requirement and which requirements are
-    left uncovered. Two plans that differ only in their coverage outcome
-    are different plans and therefore must not share a ``plan_id``.
-    """
+     
+    
     payload = {
         "agent_id": request.agent.agent_id,
         "agent_type": request.agent.agent_type,
@@ -417,14 +410,7 @@ def _plan_id(
 
 
 class EvaluationPlanner:
-    """Builds a deterministic, explainable evaluation plan.
-
-    The planner orchestrates the deterministic pieces: it asks the agent
-    type's strategy which requirements apply, adds requirements for
-    observed-risk evidence, matches those requirements to dataset
-    versions, and validates the result. It never executes an evaluation
-    and never approves a deployment.
-    """
+    
 
     def __init__(
         self,
@@ -439,17 +425,7 @@ class EvaluationPlanner:
         return self._registry
 
     def plan(self, request: PlanRequest) -> EvaluationPlan:
-        """Produce an evaluation plan for ``request``.
-
-        The plan is fully determined by the request and the strategy and
-        policy versions; calling this twice with the same request yields
-        identical plans, including the same ``plan_id``.
-
-        Raises:
-            PlanningError: when the request is inconsistent or the agent
-                type has no registered strategy.
-            PlanValidationError: when the produced plan is inconsistent.
-        """
+      
         strategy = self._registry.get(request.agent.agent_type)
 
         requirements = self._collect_requirements(request, strategy)
@@ -530,6 +506,17 @@ class EvaluationPlanner:
                 f"as a requirement: {suggestion}"
             )
 
+        # A requirement nothing can measure must not read as "evaluated": it
+        # contributes no declared metric, so the completion barrier has nothing
+        # to enforce for it and would otherwise pass it silently.
+        unmeasured = _unmeasured_requirements(requirements)
+        for finding in unmeasured:
+            limitations.append(
+                "Requirement without a measurement: "
+                f"{finding['requirement_id']} "
+                f"({finding['measurability']}) — {finding['reason']}"
+            )
+
         rationale = self._selection_rationale(
             requirements=requirements,
             matches=matches,
@@ -541,7 +528,10 @@ class EvaluationPlanner:
 
         metadata: dict[str, Any] = {
             "allowed_dataset_version_ids": list(
-                request.allowed_dataset_version_ids
+                request.allowed_dataset_version_ids or ()
+            ),
+            "dataset_selection_restricted": (
+                request.allowed_dataset_version_ids is not None
             ),
             "change_id": request.changes.change_id,
             "change_completeness": request.changes.completeness,
@@ -551,11 +541,23 @@ class EvaluationPlanner:
             "coverage_gap_count": len(gaps),
             "evidence_count": len(request.evidence),
             "advisory_suggestion_count": len(request.advisory_suggestions),
+            # Must use the same predicate as the matcher, or the count would
+            # disagree with the filter it claims to report (an unknown-quality
+            # dataset used to be counted as eligible here and matched there).
             "ineligible_dataset_count": sum(
                 1
                 for dataset in request.datasets
                 if not dataset.is_active
-                or dataset.quality_status in INELIGIBLE_QUALITY_STATUSES
+                or not is_quality_eligible(dataset.quality_status)
+            ),
+            # Machine-readable form of the same findings, so a consumer can act
+            # on them without parsing prose limitations.
+            "unmeasured_requirement_count": len(unmeasured),
+            "unmeasured_requirements": unmeasured,
+            "measurable_requirement_count": sum(
+                1
+                for requirement in requirements
+                if requirement.measurability is Measurability.MEASURED
             ),
         }
 
@@ -591,16 +593,7 @@ class EvaluationPlanner:
         request: PlanRequest,
         gaps: Sequence[Any],
     ) -> PlanStatus:
-        """Derive the plan status from a fixed policy.
-
-        * ``blocked`` — at least one requirement cannot be evaluated by any
-          eligible dataset version, so the plan cannot be executed as
-          specified.
-        * ``draft`` — every requirement is covered, but the change
-          description is not complete, so the scope may still grow.
-        * ``ready`` — every requirement is covered and the change
-          description is complete.
-        """
+        
         if gaps:
             return "blocked"
 
@@ -619,13 +612,7 @@ class EvaluationPlanner:
         strategy_version: str,
         policy_version: str,
     ) -> tuple[str, ...]:
-        """Explain, in order, why each requirement exists and what covers it.
-
-        The rationale is the human-readable part of the plan: it names the
-        strategy and policy that produced it, and for every requirement it
-        states the reasons behind it and the dataset version (or the gap)
-        that resulted.
-        """
+        
         reasons_by_requirement: dict[str, list[str]] = {}
 
         for requirement in requirements:

@@ -21,6 +21,7 @@ def _result(
     metric_name: str = "quality",
     score: float | None = None,
     passed: bool | None = None,
+    status: str | None = "success",
 ) -> EvaluationResult:
     return EvaluationResult(
         evaluation_result_id=result_id,
@@ -30,6 +31,7 @@ def _result(
         metric_name=metric_name,
         score=score,
         passed=passed,
+        metrics={"status": status} if status is not None else {},
     )
 
 
@@ -101,6 +103,56 @@ def test_evaluation_summary_separates_metrics_and_observation_units(
     assert run_quality.pass_rate == 0.0
 
 
+def test_evaluation_summary_excludes_non_success_scores(
+    session,
+    seeded_evaluation_run,
+):
+    session.add_all(
+        [
+            EvaluationCase(
+                case_id="case-2",
+                dataset_version_id="dsv-1",
+                question="Second question",
+            ),
+            EvaluationCase(
+                case_id="case-3",
+                dataset_version_id="dsv-1",
+                question="Third question",
+            ),
+            _result("result-ok", "case-1", "run-1", score=0.2, passed=True),
+            _result(
+                "result-error",
+                "case-2",
+                "run-2",
+                score=100.0,
+                passed=True,
+                status="error",
+            ),
+            _result(
+                "result-unavailable",
+                "case-3",
+                "run-3",
+                score=200.0,
+                passed=False,
+                status="unavailable",
+            ),
+        ]
+    )
+    session.flush()
+
+    (summary,) = EvaluationStatisticsService(session).summarize_evaluation_run(
+        seeded_evaluation_run
+    )
+
+    assert summary.score_observation_count == 1
+    assert summary.score_statistics.mean == pytest.approx(0.2)
+    assert summary.pass_observation_count == 1
+    assert summary.passed_count == 1
+    assert summary.pass_rate == pytest.approx(1.0)
+    assert summary.source_result_ids == ("result-ok",)
+    assert any("not 'success'" in note for note in summary.limitations)
+
+
 def test_evaluation_summary_empty_run_returns_no_fabricated_metric_rows(
     session,
     seeded_evaluation_run,
@@ -119,7 +171,9 @@ def test_evaluation_summary_empty_run_returns_no_fabricated_metric_rows(
         )
 
 
-@pytest.mark.parametrize("successes,total", [(0, 1), (1, 1), (5, 10)])
+@pytest.mark.parametrize(
+    "successes,total", [(0, 1), (1, 1), (5, 10), (10, 10), (0, 10)]
+)
 def test_wilson_interval_is_bounded_and_contains_observed_rate(successes, total):
     interval = wilson_interval(successes, total)
 

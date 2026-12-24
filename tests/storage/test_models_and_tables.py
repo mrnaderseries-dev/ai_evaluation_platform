@@ -14,10 +14,16 @@ from ai_eval_platform.storage.models import (
     Lineage,
 )
 
-# Every table registered by the updated models (35 total).
+# Import for its side effect: ``persisted_memory_records`` is declared on the
+# platform's single declarative base, so the exact table-set assertion below
+# must not depend on whether some other test imported the memory package first.
+import ai_eval_platform.memory.models  # noqa: E402,F401
+
+# Every table registered by the updated models (48 total).
 EXPECTED_TABLES = {
     "agents",
     "agent_versions",
+    "agent_version_artifacts",
     "runs",
     "policies",
     "policy_versions",
@@ -38,6 +44,14 @@ EXPECTED_TABLES = {
     "evaluation_cases",
     "evaluation_runs",
     "evaluation_results",
+    "evaluator_manifests",
+    "statistical_gate_evidence",
+    "case_outcomes",
+    "judge_validation_item_sets",
+    "judge_validation_label_sets",
+    "judge_validation_studies",
+    "judge_validation_item_set_exposures",
+    "judge_validation_records",
     "ml_models",
     "model_versions",
     "pipeline_versions",
@@ -51,6 +65,26 @@ EXPECTED_TABLES = {
     "artifacts",
     "lineage",
     "outbox_events",
+    "persisted_memory_records",
+    "evaluation_plans",
+    "plan_executions",
+    "evidence_bundles",
+    "expected_evaluation_matrices",
+    "evaluation_component_states",
+    "deployment_artifacts",
+    "deployment_environments",
+    "deployment_authorizations",
+    "deployments",
+    "deployment_steps",
+    "tenants",
+    "users",
+    "oidc_identities",
+    "memberships",
+    "sessions",
+    "invitations",
+    "oidc_login_attempts",
+    "security_audit_events",
+    "ownership_attestations",
 }
 
 

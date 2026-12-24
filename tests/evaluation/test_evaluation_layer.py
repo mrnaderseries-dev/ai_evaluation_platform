@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from decimal import Decimal
+from fractions import Fraction
+
+import numpy as np
 import pytest
 
 from src.ai_eval_platform.evaluation.domain import (
@@ -133,14 +137,20 @@ def target() -> EvaluationTarget:
                     "Paris is the capital of France.",
                     "France is a country in Europe.",
                 ),
+                # The same texts as *content*: groundedness is measured from
+                # this, never from the identifiers in ``items``.
+                contents=(
+                    "Paris is the capital of France.",
+                    "France is a country in Europe.",
+                ),
             ),
             citations=(
                 Citation(
-                    source="doc-001",
+                    source="Paris is the capital of France.",
                     location="page-1",
                 ),
                 Citation(
-                    source="doc-002",
+                    source="France is a country in Europe.",
                     location="page-3",
                 ),
             ),
@@ -267,10 +277,132 @@ class TestLatencyEvaluator:
         assert result.value is None
         assert result.passed is None
 
+    @pytest.mark.parametrize(
+        "latency_ms, expected",
+        [
+            (820.0, 820),
+            (0.0, 0),
+        ],
+    )
+    def test_integral_float_total_latency_is_normalized(
+        self,
+        target,
+        latency_ms,
+        expected,
+    ):
+        target.context.latency_ms = latency_ms
+
+        result = LatencyEvaluator().evaluate(target)
+
+        assert result.status == EvaluationStatus.SUCCESS
+        assert result.value == float(expected)
+        assert result.metadata["total_latency_ms"] == expected
+        assert type(result.metadata["total_latency_ms"]) is int
+
+    @pytest.mark.parametrize(
+        "latency_ms,error_type",
+        [
+            (float("nan"), "NonFiniteLatencyValue"),
+            (float("inf"), "NonFiniteLatencyValue"),
+            (float("-inf"), "NonFiniteLatencyValue"),
+            (-5, "InvalidLatencyValue"),
+            (820.5, "InvalidLatencyValue"),
+            (True, "InvalidLatencyValue"),
+            (Decimal("820"), "InvalidLatencyValue"),
+            (Fraction(3, 2), "InvalidLatencyValue"),
+            (np.float64(820.0), "InvalidLatencyValue"),
+            (np.float32(820.0), "InvalidLatencyValue"),
+            (np.int64(820), "InvalidLatencyValue"),
+            (10**400, "InvalidLatencyValue"),
+            ("820", "InvalidLatencyValue"),
+        ],
+    )
+    def test_invalid_total_latency_is_an_error(
+        self,
+        target,
+        latency_ms,
+        error_type,
+    ):
+        target.context.latency_ms = latency_ms
+
+        result = LatencyEvaluator().evaluate(target)
+
+        assert result.status == EvaluationStatus.ERROR
+        assert result.error_type == error_type
+        assert result.value is None
+        assert result.score is None
+        assert result.passed is None
+        assert result.metadata == {}
+
+    def test_zero_latency_remains_a_valid_measurement(self, target):
+        target.context.latency_ms = 0
+
+        result = LatencyEvaluator().evaluate(target)
+
+        assert result.status == EvaluationStatus.SUCCESS
+        assert result.value == 0.0
+        assert result.passed is True
+
+    def test_fractional_phase_duration_is_valid(self, target):
+        target.context.latency_phases = (
+            LatencyPhase(
+                name="retrieval",
+                duration_ms=82.5,
+                metadata={},
+            ),
+        )
+
+        result = LatencyEvaluator().evaluate(target)
+
+        assert result.status == EvaluationStatus.SUCCESS
+        assert result.metadata["phases"]["retrieval"]["duration_ms"] == 82.5
+        assert result.metadata["phases"]["retrieval"]["percentage"] == pytest.approx(
+            (82.5 / 820) * 100
+        )
+
+    @pytest.mark.parametrize(
+        "duration_ms,error_type",
+        [
+            (float("nan"), "NonFiniteLatencyValue"),
+            (float("inf"), "NonFiniteLatencyValue"),
+            (float("-inf"), "NonFiniteLatencyValue"),
+            (-1, "InvalidLatencyValue"),
+            (True, "InvalidLatencyValue"),
+            (Decimal("1.5"), "InvalidLatencyValue"),
+            (Fraction(3, 2), "InvalidLatencyValue"),
+            (np.float64(1.5), "InvalidLatencyValue"),
+            (np.int64(1), "InvalidLatencyValue"),
+            (10**400, "InvalidLatencyValue"),
+        ],
+    )
+    def test_invalid_latency_phase_is_an_error(
+        self,
+        target,
+        duration_ms,
+        error_type,
+    ):
+        target.context.latency_phases = (
+            LatencyPhase(
+                name="retrieval",
+                duration_ms=duration_ms,
+                metadata={},
+            ),
+        )
+
+        result = LatencyEvaluator().evaluate(target)
+
+        assert result.status == EvaluationStatus.ERROR
+        assert result.error_type == error_type
+        assert result.value is None
+        assert result.score is None
+        assert result.passed is None
+        assert result.metadata == {}
+
 
 class TestExactMatchEvaluator:
 
     def test_exact_match_passes(self, target):
+        target.context.output = target.criteria.expected_output
         evaluator = ExactMatchEvaluator()
 
         result = evaluator.evaluate(target)
@@ -410,7 +542,7 @@ class TestRetrievalEvaluator:
 
         assert result.status == EvaluationStatus.UNAVAILABLE
 
-    def test_retrieval_without_ground_truth_still_measures_observation(
+    def test_retrieval_without_expected_sources_is_unavailable(
         self,
         target,
     ):
@@ -420,9 +552,24 @@ class TestRetrievalEvaluator:
 
         result = evaluator.evaluate(target)
 
-        assert result.status == EvaluationStatus.SUCCESS
+        assert result.status == EvaluationStatus.UNAVAILABLE
         assert result.value == 2.0
+        assert result.score is None
         assert result.passed is None
+        assert result.metadata["expected_sources_available"] is False
+
+    def test_retrieval_without_criteria_is_unavailable(self, target):
+        target.criteria = None
+
+        evaluator = RetrievalEvaluator()
+
+        result = evaluator.evaluate(target)
+
+        assert result.status == EvaluationStatus.UNAVAILABLE
+        assert result.value == 2.0
+        assert result.score is None
+        assert result.passed is None
+        assert result.metadata["expected_sources_available"] is False
 
 
 class TestCitationEvaluator:
@@ -443,7 +590,7 @@ class TestCitationEvaluator:
     def test_invalid_citation_reduces_score(self, target):
         target.context.citations = (
             Citation(
-                source="doc-001",
+                source="Paris is the capital of France.",
                 location="page-1",
             ),
             Citation(
@@ -461,6 +608,7 @@ class TestCitationEvaluator:
         assert result.score == pytest.approx(0.5)
         assert result.metadata["valid_count"] == 1
         assert result.metadata["invalid_count"] == 1
+        assert result.metadata["unmatched_sources"] == [""]
 
     def test_no_citations_is_unavailable(self, target):
         target.context.citations = ()
@@ -492,7 +640,7 @@ class TestGroundednessEvaluator:
         answer, context = judge.calls[0]
 
         assert answer == target.context.output
-        assert context == target.context.context_source.items
+        assert context == target.context.context_source.contents
 
     def test_missing_output_is_unavailable(self, target):
         target.context.output = None
@@ -516,6 +664,26 @@ class TestGroundednessEvaluator:
         result = evaluator.evaluate(target)
 
         assert result.status == EvaluationStatus.UNAVAILABLE
+        assert judge.calls == []
+
+    def test_identifiers_without_text_are_unavailable(self, target):
+        """An id is not context: the judge must not be asked to grade one.
+
+        This is the regression guard for a metric that was enforced, recorded
+        and meaningless — a judge handed ``doc-1`` can only invent a number.
+        """
+        target.context.context_source = ContextSource(
+            source="ctx-1",
+            method=None,
+            items=("doc-1", "doc-2"),
+        )
+
+        judge = FakeGroundednessJudge()
+
+        result = GroundednessEvaluator(judge).evaluate(target)
+
+        assert result.status == EvaluationStatus.UNAVAILABLE
+        assert result.score is None
         assert judge.calls == []
 
     def test_judge_failure_is_error_not_failed_metric(self, target):

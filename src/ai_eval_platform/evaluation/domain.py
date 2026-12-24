@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
+
+from .failures import MeasurementFailureKind
 
 
 class EvaluationStatus(StrEnum):
@@ -10,10 +13,36 @@ class EvaluationStatus(StrEnum):
     UNAVAILABLE = "unavailable"
     ERROR = "error"
 
+
+def measurement_status(metrics: object) -> EvaluationStatus | None:
+    """The status a persisted result's ``metrics`` payload declares, if any.
+
+    Returns ``None`` whenever the payload cannot be trusted to say anything:
+    it is not a mapping, carries no ``status``, or carries a value outside
+    :class:`EvaluationStatus`. Callers must read ``None`` as "not measured".
+
+    This exists so no reader has to reach into the JSON column with
+    ``.get("status")`` and discover malformed evidence by raising: a verdict
+    that looked up an unknown key, or crashed on a non-mapping, must never end
+    up counting as a success.
+    """
+    if not isinstance(metrics, Mapping):
+        return None
+
+    raw = metrics.get("status")
+
+    if not isinstance(raw, str):
+        return None
+
+    try:
+        return EvaluationStatus(raw)
+    except ValueError:
+        return None
+
 @dataclass(frozen=True)
 class LatencyPhase:
     name:str
-    duration_ms:int
+    duration_ms:int | float
     metadata:dict[str,Any]
 
 @dataclass(frozen=True)
@@ -32,9 +61,26 @@ class ModelInfo:
 
 @dataclass(frozen=True)
 class ContextSource:
+    """Retrieved context as the evaluators see it.
+
+    ``items`` are resource *identifiers* — stable, comparable, and exactly what
+    retrieval recall needs against ``criteria.expected_context_sources``.
+
+    ``contents`` are the retrieved texts themselves. They are kept separate on
+    purpose: an identifier says *which* chunk was retrieved, and only the text
+    can say whether an answer is supported by it. A judge handed identifiers
+    can only produce a number with no basis, so ``GroundednessEvaluator``
+    refuses to measure when ``contents`` is empty instead of grading ids.
+
+    The tuples are not index-aligned: a producer may supply text for some
+    resources and not others, and ``contents`` simply omits the ones it cannot
+    describe.
+    """
+
     source: str
     method: str | None = None
     items: tuple[Any, ...] = ()
+    contents: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -65,7 +111,7 @@ class EvaluationContext:
     output: str | None = None
     model: ModelInfo | None = None
     token_usage: TokenUsage | None = None
-    latency_ms: int | None = None
+    latency_ms: int | float | None = None
     latency_phases:tuple[LatencyPhase,...]=()
     citations:tuple[Citation,...]=()
     context_source: ContextSource | None = None
@@ -74,14 +120,164 @@ class EvaluationContext:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
+#: The per-case key a dataset row uses to declare what an evaluation can
+#: measure beyond answer correctness. Free-form metadata keys are never
+#: interpreted; only this reserved object is, and only when the dataset author
+#: writes it.
+CASE_CRITERIA_METADATA_KEY = "evaluation_criteria"
+
+_CASE_CRITERIA_FIELDS = frozenset(
+    {
+        "required_tools",
+        "forbidden_tools",
+        "expected_arguments",
+        "max_latency_ms",
+        "expected_context_sources",
+    }
+)
+
+
+def _case_string_tuple(payload: Mapping[str, Any], name: str) -> tuple[str, ...]:
+    raw = payload.get(name, ())
+
+    if isinstance(raw, str) or not isinstance(raw, (list, tuple)):
+        raise ValueError(
+            f"{CASE_CRITERIA_METADATA_KEY}.{name} must be a list of "
+            "non-empty strings."
+        )
+
+    values: list[str] = []
+
+    for item in raw:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(
+                f"{CASE_CRITERIA_METADATA_KEY}.{name} must contain only "
+                "non-empty strings."
+            )
+
+        values.append(item.strip())
+
+    return tuple(values)
+
+
+def _case_expected_arguments(
+    payload: Mapping[str, Any],
+) -> dict[str, dict[str, Any]]:
+    raw = payload.get("expected_arguments", {})
+
+    if not isinstance(raw, Mapping):
+        raise ValueError(
+            f"{CASE_CRITERIA_METADATA_KEY}.expected_arguments must be a "
+            "mapping of tool name to argument subset."
+        )
+
+    arguments: dict[str, dict[str, Any]] = {}
+
+    for tool_name, expected in raw.items():
+        if not isinstance(tool_name, str) or not tool_name.strip():
+            raise ValueError(
+                f"{CASE_CRITERIA_METADATA_KEY}.expected_arguments keys must "
+                "be non-empty tool names."
+            )
+
+        if not isinstance(expected, Mapping):
+            raise ValueError(
+                CASE_CRITERIA_METADATA_KEY
+                + ".expected_arguments["
+                + repr(tool_name)
+                + "] must be a mapping."
+            )
+
+        arguments[tool_name.strip()] = dict(expected)
+
+    return arguments
+
+
+def _case_max_latency_ms(payload: Mapping[str, Any]) -> int | None:
+    raw = payload.get("max_latency_ms")
+
+    if raw is None:
+        return None
+
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw <= 0:
+        raise ValueError(
+            f"{CASE_CRITERIA_METADATA_KEY}.max_latency_ms must be a positive "
+            "integer number of milliseconds."
+        )
+
+    return raw
+
+
 @dataclass
 class EvaluationCriteria:
     expected_output: str | None = None
     required_tools: tuple[str, ...] = ()
     forbidden_tools: tuple[str, ...] = ()
+    #: Expected argument subsets per required tool. A call matches when every
+    #: declared key/value is equal; undeclared argument keys are permitted.
+    #: This is caller-supplied criteria, not inferred from observed calls.
+    expected_arguments: dict[str, dict[str, Any]] = field(default_factory=dict)
     max_latency_ms: int | None = None
     expected_context_sources: tuple[str, ...] = ()
     metadata: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_case_metadata(
+        cls,
+        metadata: Mapping[str, Any] | None,
+        *,
+        expected_output: str | None = None,
+    ) -> "EvaluationCriteria":
+        """Criteria a dataset row declares for its case, validated strictly.
+
+        A case without an ``evaluation_criteria`` object declares nothing, so
+        the criteria carry only the expected answer and evaluators that need
+        more context report ``unavailable``. That is the fail-closed default,
+        not a passing measurement.
+
+        The reserved object is the only metadata that is interpreted; arbitrary
+        keys are ignored. Its fields are validated rather than coerced, so a
+        malformed declaration fails the evaluation instead of silently
+        degrading into "nothing was declared".
+        """
+        if metadata is None:
+            return cls(expected_output=expected_output)
+
+        if not isinstance(metadata, Mapping):
+            raise ValueError("evaluation case metadata must be a mapping.")
+
+        payload = metadata.get(CASE_CRITERIA_METADATA_KEY)
+
+        if payload is None:
+            return cls(expected_output=expected_output)
+
+        if not isinstance(payload, Mapping):
+            raise ValueError(
+                f"{CASE_CRITERIA_METADATA_KEY} must be a mapping; got "
+                f"{type(payload).__name__}."
+            )
+
+        unknown = set(payload) - _CASE_CRITERIA_FIELDS
+
+        if unknown:
+            raise ValueError(
+                f"{CASE_CRITERIA_METADATA_KEY} has unknown fields: "
+                + ", ".join(sorted(unknown))
+                + ". Known fields: "
+                + ", ".join(sorted(_CASE_CRITERIA_FIELDS))
+                + "."
+            )
+
+        return cls(
+            expected_output=expected_output,
+            required_tools=_case_string_tuple(payload, "required_tools"),
+            forbidden_tools=_case_string_tuple(payload, "forbidden_tools"),
+            expected_arguments=_case_expected_arguments(payload),
+            max_latency_ms=_case_max_latency_ms(payload),
+            expected_context_sources=_case_string_tuple(
+                payload, "expected_context_sources"
+            ),
+        )
 
 
 @dataclass
@@ -104,3 +300,14 @@ class EvaluationMeasurement:
     error_type: str | None = None
 
     metadata: dict[str, Any] = field(default_factory=dict)
+
+    failure_kind: MeasurementFailureKind | None = None
+
+    def __post_init__(self) -> None:
+        if (
+            self.failure_kind is not None
+            and self.status is EvaluationStatus.SUCCESS
+        ):
+            raise ValueError(
+                "A successful measurement cannot carry a failure kind."
+            )

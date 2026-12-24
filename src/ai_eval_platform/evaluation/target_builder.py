@@ -3,11 +3,12 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from schemas.events.common import EventType
+from ai_eval_platform.schemas.events.common import EventType
 
 from ai_eval_platform.storage.models import Event, EvaluationCase, Run
 
 from .domain import (
+    Citation,
     ContextSource,
     ErrorInfo,
     EvaluationContext,
@@ -114,11 +115,68 @@ def _context_source(
         and resource["resource_id"]
     )
 
+    # The text, when the producer supplied it. A groundedness judgement is only
+    # as good as this: ``doc-1`` identifies a chunk, it does not say what the
+    # chunk says. Absent content is left absent (not substituted with the id),
+    # so the evaluator can report "cannot measure" rather than grade ids.
+    contents = tuple(
+        resource["content"].strip()
+        for resource in resources
+        if isinstance(resource, dict)
+        and isinstance(resource.get("content"), str)
+        and resource["content"].strip()
+    )
+
     return ContextSource(
         source=context_id,
         method=None,
         items=items,
+        contents=contents,
     )
+
+
+def _citations(payload: dict[str, Any]) -> tuple[Citation, ...]:
+    """Citations the producer reported alongside the assembled context.
+
+    The platform cannot invent a citation: an answer either cited something or
+    it did not, and only the producer knows. An absent list stays absent, which
+    the ``citation`` evaluator reports as ``unavailable`` rather than as a
+    measured zero.
+    """
+    entries = payload.get("citations")
+
+    if not isinstance(entries, list):
+        return ()
+
+    citations: list[Citation] = []
+
+    for entry in entries:
+        if isinstance(entry, str):
+            source = entry.strip()
+
+            if source:
+                citations.append(Citation(source=source))
+
+            continue
+
+        if not isinstance(entry, dict):
+            continue
+
+        source = entry.get("source")
+
+        if not isinstance(source, str) or not source.strip():
+            continue
+
+        location = entry.get("location")
+
+        citations.append(
+            Citation(
+                source=source,
+                location=location if isinstance(location, str) else None,
+            )
+        )
+
+    return tuple(citations)
 
 
 class EvaluationTargetBuilder:
@@ -126,7 +184,17 @@ class EvaluationTargetBuilder:
     def criteria_from_case(
         case: EvaluationCase,
     ) -> EvaluationCriteria:
-        return EvaluationCriteria(
+        """The criteria the dataset row declares for this case.
+
+        Only the reserved ``evaluation_criteria`` object in the case metadata
+        is read; it is validated by :meth:`EvaluationCriteria.from_case_metadata`
+        so an undeclared expectation stays undeclared and a malformed one fails
+        loudly. Without it, an evaluator that needs context sources or tool
+        expectations reports ``unavailable`` and the completion barrier refuses
+        to release on evidence that was never declared.
+        """
+        return EvaluationCriteria.from_case_metadata(
+            case.metadata_json,
             expected_output=case.expected_answer,
         )
 
@@ -152,6 +220,7 @@ class EvaluationTargetBuilder:
         model_called: dict[str, Any] | None = None
         answer_content: str | None = None
         context_assembled: dict[str, Any] | None = None
+        citations: tuple[Citation, ...] = ()
 
         tool_calls: dict[str, dict[str, Any]] = {}
         tool_order: list[str] = []
@@ -258,6 +327,7 @@ class EvaluationTargetBuilder:
 
                 if isinstance(context_id, str) and context_id:
                     context_assembled = payload
+                    citations = _citations(payload)
 
         error: ErrorInfo | None = None
 
@@ -287,6 +357,7 @@ class EvaluationTargetBuilder:
             latency_ms=run.duration_ms,
             latency_phases=tuple(latency_phases),
             context_source=_context_source(context_assembled),
+            citations=citations,
             tool_calls=tuple(
                 ToolCall(
                     name=tool_calls[call_id]["name"],

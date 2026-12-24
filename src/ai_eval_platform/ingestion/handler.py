@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from schemas.events.common import AIEvent, EventType
+from ai_eval_platform.schemas.events.common import AIEvent, EventType
 
 
 class HandlerError(Exception):

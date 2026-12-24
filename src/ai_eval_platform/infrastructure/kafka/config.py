@@ -40,7 +40,21 @@ def _env_int(name: str, default: int) -> int:
         return int(raw)
     except ValueError as exc:
         raise KafkaConfigurationError(
-            f"Environment variable {name} must be an integer, got {raw!r}"
+            f"Environment variable {name} must be an integer."
+        ) from exc
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.getenv(name)
+
+    if raw is None or raw == "":
+        return default
+
+    try:
+        return float(raw)
+    except ValueError as exc:
+        raise KafkaConfigurationError(
+            f"Environment variable {name} must be a number."
         ) from exc
 
 
@@ -72,6 +86,14 @@ class KafkaSettings:
     message_max_bytes: int = 1_000_000
     produce_timeout_s: float = 30.0
     retry_topic_partitions: int = 1
+
+    #: How long startup may wait for cluster metadata to list every topic the
+    #: runtime uses before a missing topic is a configuration error.
+    topic_check_timeout_seconds: float = 10.0
+
+    #: How long a topic may stay unavailable mid-run before the process exits
+    #: non-zero instead of waiting silently forever.
+    topic_unavailable_timeout_seconds: float = 300.0
 
     #: Consumer group for the retry dispatcher. MUST differ from the main
     #: ingestion group: the two loops read different topics and must not
@@ -129,6 +151,16 @@ class KafkaSettings:
         if self.retry_max_attempts < 1:
             raise KafkaConfigurationError(
                 "retry_max_attempts must be at least 1"
+            )
+
+        if self.topic_check_timeout_seconds <= 0:
+            raise KafkaConfigurationError(
+                "topic_check_timeout_seconds must be positive"
+            )
+
+        if self.topic_unavailable_timeout_seconds <= 0:
+            raise KafkaConfigurationError(
+                "topic_unavailable_timeout_seconds must be positive"
             )
 
     def resolved_retry_group_id(self) -> str:
@@ -213,29 +245,39 @@ def load_settings(
     else:
         values.setdefault("enable_auto_commit", False)
 
+    for field_name, env_name, default in (
+        ("topic_check_timeout_seconds", "KAFKA_TOPIC_CHECK_TIMEOUT_SECONDS", 10.0),
+        (
+            "topic_unavailable_timeout_seconds",
+            "KAFKA_TOPIC_UNAVAILABLE_TIMEOUT_SECONDS",
+            300.0,
+        ),
+    ):
+        if os.getenv(env_name):
+            values[field_name] = _env_float(env_name, default)
+        else:
+            values.setdefault(field_name, default)
+
     values.setdefault("auto_offset_reset", "earliest")
     values.setdefault("produce_timeout_s", 30.0)
     values.setdefault("retry_topic_partitions", 1)
     values.setdefault("extra_client_config", {})
 
-    missing = [
-        name
-        for name in (
-            "bootstrap_servers",
-            "group_id",
-            "input_topic",
-            "dlq_topic",
-            "retry_topic",
-        )
-        if not values.get(name)
-    ]
+    required = (
+        ("bootstrap_servers", "KAFKA_BOOTSTRAP_SERVERS"),
+        ("group_id", "KAFKA_GROUP_ID"),
+        ("input_topic", "KAFKA_INPUT_TOPIC"),
+        ("dlq_topic", "KAFKA_DLQ_TOPIC"),
+        ("retry_topic", "KAFKA_RETRY_TOPIC"),
+    )
+    missing = [env for field, env in required if not values.get(field)]
 
     if missing:
         raise KafkaConfigurationError(
             "Missing required Kafka settings: "
             + ", ".join(missing)
-            + ". Set the corresponding KAFKA_* environment variables or "
-            "provide them in the settings file."
+            + ". Set these environment variables or provide them in the "
+            "settings file."
         )
 
     return KafkaSettings(**values)  # type: ignore[arg-type]

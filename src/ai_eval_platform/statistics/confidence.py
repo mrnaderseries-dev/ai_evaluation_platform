@@ -71,11 +71,14 @@ def wilson_interval(
 		/ denominator
 	)
 
+	lower_bound = min(max(0.0, center - half_width), proportion)
+	upper_bound = max(min(1.0, center + half_width), proportion)
+
 	return ProportionConfidenceInterval(
 		successes=successes,
 		sample_size=sample_size,
 		proportion=proportion,
 		confidence_level=confidence_level,
-		lower_bound=max(0.0, center - half_width),
-		upper_bound=min(1.0, center + half_width),
+		lower_bound=lower_bound,
+		upper_bound=upper_bound,
 	)

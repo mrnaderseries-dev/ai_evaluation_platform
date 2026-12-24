@@ -44,7 +44,7 @@ def selection() -> DatasetSelection:
     """A well-formed dataset selection."""
     return DatasetSelection(
         dataset_ids=("ds-1", "ds-2"),
-        dataset_version="1.0.0",
+        dataset_version_id="ds-1-v1",
         strategy_name="agentic_rag",
         rationale=("Covers the declared requirements.",),
         limitations=(),
@@ -90,7 +90,7 @@ class StubStrategy:
 
         return DatasetSelection(
             dataset_ids=("ds-1",),
-            dataset_version="1.0.0",
+            dataset_version_id="ds-1-v1",
             strategy_name=self._name,
             rationale=("Stub strategy.",),
         )

@@ -23,14 +23,22 @@ dependencies = [
     "psycopg[binary]>=3.1",
     "numpy>=1.26",
     "scipy>=1.11",
+    # Prometheus exposition for the API, worker, relay and consumers.
+    # src/ai_eval_platform/observability/metrics.py falls back to an internal
+    # registry when the package is absent, so a missing install degrades the
+    # client library, not the runtime.
+    "prometheus-client>=0.20",
 ]
 
 [project.optional-dependencies]
 # Required to run the test suite. Keep this list in sync with what the tests
-# actually import (currently: pytest and httpx2 for FastAPI/Starlette TestClient).
+# actually import (currently: pytest, httpx2 for FastAPI/Starlette TestClient,
+# and pytest-xdist for parallel execution).
 dev = [
     "pytest>=8.0",
     "httpx2>=2.0.0",
+    "pytest-xdist>=3.6",
+    "ruff>=0.6",
 ]
 # Kafka transport. Optional because the application layer
 # (src/ai_eval_platform/ingestion) depends only on the ConfirmedProducer /
@@ -43,20 +51,58 @@ kafka = [
     # without it.
     "PyYAML>=6.0",
 ]
+# PostgreSQL migration runner. The migration command reads SQL scripts from the
+# package data and executes them against a database.
+migrations = [
+    "SQLAlchemy>=2.0",
+    "psycopg[binary]>=3.1",
+]
+# Human authentication (OIDC Authorization Code + PKCE). Optional for the
+# same reason as `kafka`: the platform runs without a provider, and only the
+# /auth routes import these. A configured provider without this extra makes the
+# API refuse to start instead of serving a login that cannot work.
+oidc = [
+    "PyJWT[crypto]>=2.8",
+    "httpx>=0.27",
+]
+# ASGI runtime for the API, health checks and API routes.
+api = [
+    "uvicorn>=0.30",
+    "uvicorn[standard]>=0.30",
+]
+# Distributed tracing is optional: without these packages, or without an
+# OTEL_EXPORTER_OTLP_ENDPOINT, every span helper is a no-op.
+otel = [
+    "opentelemetry-api>=1.25",
+    "opentelemetry-sdk>=1.25",
+    "opentelemetry-exporter-otlp-proto-grpc>=1.25",
+]
 
-[tool.setuptools]
-# Explicit src-layout mapping. Every subpackage of ai_eval_platform ships an
-# __init__.py, so package discovery is a plain (non-namespace) find.
-package-dir = { "" = "src" }
+[project.scripts]
+# Runtime entry points
+ai-eval-platform-api = "ai_eval_platform.entrypoints.api:main"
+ai-eval-platform-kafka-consumer = "ai_eval_platform.entrypoints.kafka_consumer:main"
+ai-eval-platform-kafka-retry-consumer = "ai_eval_platform.entrypoints.kafka_retry_consumer:main"
+ai-eval-platform-outbox-relay = "ai_eval_platform.entrypoints.outbox_relay:main"
+ai-eval-platform-evaluation-worker = "ai_eval_platform.entrypoints.evaluation_worker:main"
+ai-eval-platform-migrate = "ai_eval_platform.entrypoints.migrate:main"
+ai-eval-platform-health = "ai_eval_platform.entrypoints.health:main"
+ai-eval-platform-tenancy-admin = "ai_eval_platform.entrypoints.tenancy_admin:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["ai_eval_platform*"]
-namespaces = false
+# One-off development scripts that execute on import; not part of the library.
+exclude = ["ai_eval_platform.scratchpad*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# "." exposes the repository-level `schemas` package (intentionally not
-# installed; the top-level name is too generic to put in site-packages).
-# "src" keeps the suite runnable even without an editable install.
-pythonpath = [".", "src"]
+markers = [
+    "benchmark: reports instrumentation overhead; the thresholds are generous and not a CI gate",
+]
+# pythonpath is left empty here deliberately: the wheel installs the package,
+# so tests import from site-packages. Do not add "." or "src" here; that
+# hides packaging problems.
+
+[tool.setuptools.package-data]
+"ai_eval_platform.migrations" = ["*.sql", "expectations.json"]

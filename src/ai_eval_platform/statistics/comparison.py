@@ -9,7 +9,16 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from scipy.stats import wilcoxon
 from sqlalchemy.orm import Session
 
-from ai_eval_platform.storage.models import Analysis, DifferentialAnalysis, new_id
+from ai_eval_platform.evaluation.domain import (
+    EvaluationStatus,
+    measurement_status,
+)
+from ai_eval_platform.storage.models import (
+    Analysis,
+    DifferentialAnalysis,
+    EvaluationRun,
+    new_id,
+)
 from ai_eval_platform.storage.repositories import (
     AnalysisRepository,
     DifferentialAnalysisRepository,
@@ -215,6 +224,7 @@ class MetricComparison(BaseModel):
     candidate_sample_size: int = Field(default=0, ge=0)
     compared_pair_count: int | None = Field(default=None, ge=1)
     excluded_missing_score_count: int = Field(default=0, ge=0)
+    excluded_ineligible_result_count: int = Field(default=0, ge=0)
     baseline_median: FiniteFloat | None = None
     candidate_median: FiniteFloat | None = None
     median_difference: FiniteFloat | None = None
@@ -398,6 +408,7 @@ class _MetricEvidence:
     baseline_sample_size: int
     candidate_sample_size: int
     excluded_missing_score_count: int
+    excluded_ineligible_result_count: int
     baseline_source_result_ids: tuple[str, ...]
     candidate_source_result_ids: tuple[str, ...]
     baseline_median: float | None = None
@@ -556,9 +567,15 @@ class EvaluationRunComparisonService:
         )
         self._analyses.create(analysis)
 
+        candidate_run = self._analyses.session.get(
+            EvaluationRun, comparison.candidate_evaluation_run_id
+        )
         differential = DifferentialAnalysis(
             differential_analysis_id=new_id(),
             analysis_id=analysis.analysis_id,
+            tenant_id=(
+                candidate_run.tenant_id if candidate_run is not None else None
+            ),
             baseline_evaluation_run_id=comparison.baseline_evaluation_run_id,
             candidate_evaluation_run_id=comparison.candidate_evaluation_run_id,
             metric_deltas={
@@ -624,11 +641,21 @@ class EvaluationRunComparisonService:
         candidate_group,
         config: ComparisonConfig,
     ) -> _MetricEvidence:
-        baseline_values, baseline_ids, baseline_excluded = self._extract_scores(
+        (
+            baseline_values,
+            baseline_ids,
+            baseline_excluded,
+            baseline_ineligible,
+        ) = self._extract_scores(
             baseline_group,
             request.metric_name,
         )
-        candidate_values, candidate_ids, candidate_excluded = self._extract_scores(
+        (
+            candidate_values,
+            candidate_ids,
+            candidate_excluded,
+            candidate_ineligible,
+        ) = self._extract_scores(
             candidate_group,
             request.metric_name,
         )
@@ -641,6 +668,9 @@ class EvaluationRunComparisonService:
             baseline_sample_size=len(baseline_values),
             candidate_sample_size=len(candidate_values),
             excluded_missing_score_count=baseline_excluded + candidate_excluded,
+            excluded_ineligible_result_count=(
+                baseline_ineligible + candidate_ineligible
+            ),
             baseline_source_result_ids=baseline_ids,
             candidate_source_result_ids=candidate_ids,
         )
@@ -671,6 +701,11 @@ class EvaluationRunComparisonService:
             evidence.limitations.append(
                 "Evaluation results without scores were excluded from the "
                 "score comparison."
+            )
+        if baseline_ineligible or candidate_ineligible:
+            evidence.limitations.append(
+                "Evaluation results whose persisted status was not 'success' "
+                "were excluded from the score comparison."
             )
         if not baseline_values or not candidate_values:
             evidence.insufficient_evidence_reasons.append(
@@ -759,16 +794,52 @@ class EvaluationRunComparisonService:
                 "paired comparisons require case-level observations with "
                 "pairing keys"
             )
-        baseline_map = self._pairing_map(baseline_group, "baseline", request)
-        candidate_map = self._pairing_map(candidate_group, "candidate", request)
+        baseline_map, baseline_ineligible = self._pairing_map(
+            baseline_group, "baseline", request
+        )
+        candidate_map, candidate_ineligible = self._pairing_map(
+            candidate_group, "candidate", request
+        )
         missing_in_candidate = sorted(set(baseline_map) - set(candidate_map))
         missing_in_baseline = sorted(set(candidate_map) - set(baseline_map))
         if missing_in_candidate or missing_in_baseline:
+            missing_candidate_keys = ", ".join(
+                repr(key) for key in missing_in_candidate
+            ) or "none"
+            missing_baseline_keys = ", ".join(
+                repr(key) for key in missing_in_baseline
+            ) or "none"
             raise ValueError(
                 "pairing keys do not match: "
                 f"{len(missing_in_candidate)} observation(s) missing in the "
                 f"candidate and {len(missing_in_baseline)} missing in the "
-                "baseline; unmatched observations are not dropped"
+                "baseline; missing candidate keys: "
+                f"[{missing_candidate_keys}]; missing baseline keys: "
+                f"[{missing_baseline_keys}]; ineligible results excluded "
+                f"before pairing: candidate={candidate_ineligible}, "
+                f"baseline={baseline_ineligible}; unmatched observations "
+                "are not dropped"
+            )
+
+        if not baseline_map and not candidate_map:
+            return _MetricEvidence(
+                metric_name=request.metric_name,
+                observation_unit=request.observation_unit,
+                metric_direction=request.metric_direction,
+                method="wilcoxon_signed_rank",
+                effect_size_definition="matched_pairs_rank_biserial",
+                baseline_sample_size=0,
+                candidate_sample_size=0,
+                excluded_missing_score_count=0,
+                excluded_ineligible_result_count=(
+                    baseline_ineligible + candidate_ineligible
+                ),
+                baseline_source_result_ids=(),
+                candidate_source_result_ids=(),
+                insufficient_evidence_reasons=[
+                    "no eligible successful paired observations are available "
+                    "for the signed-rank test"
+                ],
             )
 
         keys = sorted(baseline_map)
@@ -812,6 +883,9 @@ class EvaluationRunComparisonService:
             baseline_sample_size=len(baseline_values),
             candidate_sample_size=len(candidate_values),
             excluded_missing_score_count=0,
+            excluded_ineligible_result_count=(
+                baseline_ineligible + candidate_ineligible
+            ),
             baseline_source_result_ids=tuple(
                 sorted(baseline_map[key][1] for key in keys)
             ),
@@ -823,6 +897,11 @@ class EvaluationRunComparisonService:
             median_difference=median_difference,
             compared_pair_count=len(keys),
         )
+        if baseline_ineligible or candidate_ineligible:
+            evidence.limitations.append(
+                "Evaluation results whose persisted status was not 'success' "
+                "were excluded before pairing and the signed-rank test."
+            )
         if len(differences) < config.min_observations_per_group:
             evidence.insufficient_evidence_reasons.append(
                 f"{len(differences)} matched pairs are available; at least "
@@ -850,6 +929,7 @@ class EvaluationRunComparisonService:
         _statistic, p_value = wilcoxon(
             non_zero_differences,
             alternative="two-sided",
+            zero_method="wilcox",
             method="auto",
         )
         evidence.raw_p_value = float(p_value)
@@ -888,10 +968,14 @@ class EvaluationRunComparisonService:
     def _extract_scores(rows, metric_name: str):
         values: list[float] = []
         result_ids: list[str] = []
-        excluded = 0
+        missing_score = 0
+        ineligible = 0
         for row in rows:
+            if measurement_status(row.metrics) is not EvaluationStatus.SUCCESS:
+                ineligible += 1
+                continue
             if row.score is None:
-                excluded += 1
+                missing_score += 1
                 continue
             if (
                 isinstance(row.score, bool)
@@ -904,12 +988,16 @@ class EvaluationRunComparisonService:
                 )
             values.append(float(row.score))
             result_ids.append(row.evaluation_result_id)
-        return values, tuple(sorted(result_ids)), excluded
+        return values, tuple(sorted(result_ids)), missing_score, ineligible
 
     @staticmethod
     def _pairing_map(rows, side_name: str, request: MetricRequest):
         mapping: dict[str, tuple[float, str]] = {}
+        ineligible = 0
         for row in rows:
+            if measurement_status(row.metrics) is not EvaluationStatus.SUCCESS:
+                ineligible += 1
+                continue
             if row.case_id is None:
                 raise ValueError(
                     "paired comparisons require every observation to carry a "
@@ -938,7 +1026,7 @@ class EvaluationRunComparisonService:
                     "evaluation results"
                 )
             mapping[row.case_id] = (float(row.score), row.evaluation_result_id)
-        return mapping
+        return mapping, ineligible
 
     @staticmethod
     def _group_rows(rows):
@@ -1088,6 +1176,9 @@ class EvaluationRunComparisonService:
             candidate_sample_size=evidence.candidate_sample_size,
             compared_pair_count=evidence.compared_pair_count,
             excluded_missing_score_count=evidence.excluded_missing_score_count,
+            excluded_ineligible_result_count=(
+                evidence.excluded_ineligible_result_count
+            ),
             baseline_median=evidence.baseline_median,
             candidate_median=evidence.candidate_median,
             median_difference=evidence.median_difference,

@@ -15,6 +15,10 @@ out.txt
 pytest_out.txt
 storage_dump.txt
 
+# Throwaway PostgreSQL cluster used to run the DATABASE_URL-gated suites.
+# It is ~78 MB of data directory and must never be committed.
+.pgtest/
+
 # Local-only scratch: editor settings, backups, probes, generated test outputs
 .vscode/
 .rca*_backup_*/
@@ -22,3 +26,6 @@ storage_dump.txt
 *_probe*.txt
 *_pytest_*.txt
 baseline_pytest.txt
+
+# Overnight broker/JDK staging (not tracked)
+.kafka-local/

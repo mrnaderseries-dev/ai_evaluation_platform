@@ -28,6 +28,7 @@ class RCAReportService:
         *,
         analysis_id: str | None = None,
         root_cause_analysis_id: str | None = None,
+        tenant_id: str | None = None,
     ) -> RootCauseAnalysis:
         payload = report.model_dump(mode="json")
         scope = payload.get("scope") or {}
@@ -98,6 +99,7 @@ class RCAReportService:
             },
             confidence=None,
             conclusion=report.conclusion_type,
+            tenant_id=tenant_id,
         )
         stored_report = RCAReport.model_validate(dict(stored.report))
         if stored_report != report:

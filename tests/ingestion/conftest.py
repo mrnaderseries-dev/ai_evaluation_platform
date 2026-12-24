@@ -71,6 +71,7 @@ class FakeConsumer:
         self.closed = False
         self.paused: list[KafkaRecord] = []
         self.resumed: list[KafkaRecord] = []
+        self.seeks: list[tuple[str, int, int]] = []
 
     def poll(self, timeout_s: float) -> list[KafkaRecord]:
         if not self._records:
@@ -89,6 +90,9 @@ class FakeConsumer:
             for batch in self.committed
             for p in batch
         ]
+
+    def seek(self, topic: str, partition: int, offset: int) -> None:
+        self.seeks.append((topic, partition, offset))
 
     def pause(self, record: KafkaRecord) -> None:
         self.paused.append(record)

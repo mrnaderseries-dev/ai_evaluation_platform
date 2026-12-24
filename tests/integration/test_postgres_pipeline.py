@@ -91,14 +91,15 @@ def engine():
 
     schema = f"it_ingestion_{os.getpid()}"
 
-    eng = create_engine(get_database_url(), future=True)
+    eng = create_engine(
+        get_database_url(),
+        future=True,
+        connect_args={"options": f"-csearch_path={schema}"},
+    )
 
     with eng.begin() as connection:
         connection.execute(text(f'CREATE SCHEMA IF NOT EXISTS "{schema}"'))
 
-    eng = eng.execution_options(
-        connect_args={"options": f"-csearch_path={schema}"}
-    )
     Base.metadata.create_all(eng)
 
     try:

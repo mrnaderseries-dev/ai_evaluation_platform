@@ -1,0 +1,63 @@
+# Investigation Report: Routing + Planning GitHub Review Preparation
+
+## A. Repository State
+
+- Current directory: `C:\Users\user\ai-evaluation-platform`
+- Branch: `upload-project`
+- Upstream: `origin/upload-project` (ahead 0, behind 0)
+- Remote (actual): `origin https://github.com/mrnaderseries-dev/ai_evaluation_platform.git`
+- Remote (task-expected): `mrnaderseries-dev/ai_agent_evaluation` — MISMATCH with actual remote.
+- HEAD: `151f7b5 (HEAD -> upload-project, origin/upload-project)`
+- Last 5 commits:
+  - 151f7b5 Fix routing package, export planning types, add test coverage
+  - 81bf9f7 Declare httpx2 test dependency for Starlette TestClient
+  - 1449fc1 Add initial CI workflow
+  - a921e82 Ignore local-only scratch artifacts
+  - 8074b2b Add RCA report layer with scope-checked analysis, persistence, and retrieval API
+
+Working tree status (short):
+- Modified (tracked): `THE_RRREPORT.md`, `src/ai_eval_platform/planning/*` (all deleted), `src/ai_eval_platform/planning/__init__.py` (deleted)
+- Actually: all 6 tracked planning files are deleted (`D`).
+- Untracked: `src/ai_eval_platform/routing/planning/*` (7 files), `tests/planning/test_integration.py`, `tests/planning/test_routing_dataset_contract.py`, plus many scratch/report/artifact files and suspicious top-level dirs.
+
+Secrets scan: only `.env.example` found; no `.env`, keys, or credential files. `.env.example` is a template (likely tracked). No secrets detected in untracked artifacts by filename.
+
+Generated/suspicious artifacts present at repo root: `ai_agent_evaluation/`, `ai_evaluation_platform/`, `bject -First 180`, `statistical_analysis_layer.md`, `tatistical analysis layers\uf022`, `True`, `_buffer.txt`, plus numerous `*.md` reports and `scratchpad/`. These must be excluded from any review scope.
+
+Privacy: cannot verify repository visibility from the CLI; remote URL alone does not prove privacy. Recommend confirming via GitHub settings before pushing (do not change visibility).
+
+## B. Routing + Planning File Map
+
+### Routing package: `src/ai_eval_platform/routing/`
+- `__init__.py` — exports routing public API.
+- `models.py` — `AgentDescriptor` (frozen dataclass: agent_id, agent_type, protocol, capabilities, agent_version, metadata), `DatasetSelection`, `AgentProfile`, etc.
+- `protocols.py` — `AgentRoutingStrategy` protocol.
+- `registry.py` — `AgentRoutingRegistry` (duplicate/unsupported type validation).
+- `dispatcher.py` — `AgentRoutingDispatcher.dispatch()` validates descriptor, resolves strategy by agent type, derives profile, returns routing result including `DatasetSelection`.
+
+### Planning package (tracked at HEAD): `src/ai_eval_platform/planning/`
+- `__init__.py` — exports planning public API.
+- `change_analysis.py` — `ChangeAnalyzer`, `AgentVersionSnapshot`, `ChangeDescription`, `ComponentChange`.
+- `domain.py` — `AgentDescriptor` (pydantic), `DatasetDescriptor`, `DatasetMatch`, `EvaluationPlan`, `EvaluationRequirement`, `CoverageGap`, `RiskEvidence`, `PlanStatus`, helpers.
+- `strategies.py` — `AgenticRAGStrategy`, `AgentTypeStrategy`, `StrategyRegistry`.
+- `dataset_matcher.py` — `DatasetMatcher.match()` (coverage + quality/cost/recency scoring, deterministic tie-break by dataset_version_id).
+- `planner.py` — `EvaluationPlanner`, `PlanRequest` (frozen-ish dataclass with normalized tuples), `explain_plan`, `validate_plan`.
+- `integration.py` (untracked at HEAD, added during prior work) — `RoutingToPlanningAdapter`, `PriorEvidenceProvider`, `EvaluationPlanningOrchestrator`.
+
+### Alternative (untracked): `src/ai_eval_platform/routing/planning/`
+- Same 7 files as above, but nested under routing. Imports are broken (see Migration Assessment). Contains the candidate-set contract changes (allowed_dataset_version_ids) in `dataset_matcher.py`, `planner.py`, `integration.py`.
+
+### Tests
+- `tests/routing/*` — 52 tests, all passing.
+- `tests/planning/conftest.py` (tracked) + 8 tracked test modules.
+- `tests/planning/test_integration.py` (untracked) — integration tests.
+- `tests/planning/test_routing_dataset_contract.py` (untracked) — 7 contract tests.
+
+### Contracts
+- Change Analysis: diffs two agent versions -> `ChangeDescription` (model/prompt/tools/retrieval/config where supported).
+- Routing: `AgentRoutingDispatcher` validates + selects strategy -> `DatasetSelection` (dataset_ids, dataset_version, rationale, limitations).
+- Dataset Selection: routing permits a set; matcher selects final within set; no silent out-of-set selection.
+- Planning: `EvaluationPlanner.plan(PlanRequest)` -> `EvaluationPlan` (requirements, matches, gaps, status).
+- Integration: adapter (routing descriptor -> planning descriptor, drops protocol), evidence provider (signal/rca_finding only), orchestrator end-to-end.
+- Tests verify public contracts; routing constraints preserved through planning (contract tests).
+EOF

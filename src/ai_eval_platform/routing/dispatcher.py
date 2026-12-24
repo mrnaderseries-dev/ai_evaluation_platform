@@ -8,46 +8,29 @@ from .registry import AgentRoutingRegistry
 
 
 class RoutingValidationError(ValueError):
-    """Raised when a routing strategy returns an invalid result."""
+    """Raised when routing validation fails."""
 
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+  
 
 @dataclass(frozen=True)
 class RoutingResult:
-    """The outcome of routing one agent.
-
-    A routing result is the profile that was derived plus the dataset
-    selection that was made. It records *what would be evaluated*, never
-    the result of an evaluation.
-    """
+    
 
     profile: AgentProfile
     selection: DatasetSelection
 
 
 class AgentRoutingDispatcher:
-    """Routes an agent to the strategy that knows how to evaluate it.
-
-    The dispatcher is the only place where a routing decision is made. It
-    resolves the strategy from the registry, asks it for a profile and a
-    dataset selection, and validates both before returning them.
-
-    Validation is strict on purpose: a strategy that returns a profile for
-    a different agent, or a selection with duplicate dataset ids, is
-    rejected rather than silently accepted.
-    """
+  
 
     def __init__(self, registry: AgentRoutingRegistry) -> None:
         self._registry = registry
 
     def dispatch(self, agent: AgentDescriptor) -> RoutingResult:
-        """Route ``agent`` and return its profile and dataset selection.
+      
 
-        Raises:
-            RoutingValidationError: when the descriptor is malformed or the
-                strategy returns an inconsistent result.
-            UnsupportedAgentTypeError: when no strategy is registered for
-                the agent's type.
-        """
         self._validate_descriptor(agent)
 
         strategy = self._registry.get(agent.agent_type)
@@ -152,13 +135,15 @@ class AgentRoutingDispatcher:
                 "Dataset selection contains duplicate IDs."
             )
 
-        for name in ("dataset_version", "strategy_name"):
-            value = getattr(selection, name)
-
+        if selection.dataset_version_id is not None:
+            value = selection.dataset_version_id
             if not isinstance(value, str) or not value.strip():
                 raise RoutingValidationError(
-                    f"{name} must be a non-empty string."
+                    "dataset_version_id must be a non-empty string."
                 )
+
+        if not isinstance(selection.strategy_name, str) or not selection.strategy_name.strip():
+            raise RoutingValidationError("strategy_name must be a non-empty string.")
 
         for name in ("rationale", "limitations"):
             values = getattr(selection, name)

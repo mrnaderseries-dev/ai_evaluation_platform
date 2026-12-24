@@ -1,0 +1,44 @@
+# Planning Migration Diagnosis Report
+
+## 1. Executive Summary
+
+The Planning package should remain at its tracked, intended location
+`src/ai_eval_platform/planning/`. The copy under
+`src/ai_eval_platform/routing/planning/` is a misplaced duplicate whose
+relative imports only resolve when the file lives in the top-level Planning
+package. The useful work (candidate-set contract + integration layer) must be
+ported into the top-level package; the misplaced copy must then be removed.
+
+No Git state was changed to produce this report.
+
+## 2. Evidence-Based Comparison Table
+
+| File (HEAD planning/) | Alt (routing/planning/) | Lines HEAD -> alt | Meaningful changes | Correctness |
+|---|---|---|---|---|
+| `__init__.py` | `__init__.py` | 103 -> 114 | Adds exports for `EvaluationPlanningOrchestrator`, `PriorEvidenceProvider`, `RoutingToPlanningAdapter`; fixes em-dash encoding | Correct in intent; misplaced location breaks imports |
+| `change_analysis.py` | `change_analysis.py` | 720 -> 720 | None (byte-identical aside from none) | Identical; no migration issue |
+| `dataset_matcher.py` | `dataset_matcher.py` | 281 -> 293 | Adds `allowed_dataset_version_ids` param; filters eligible datasets to routing-permitted set | Correct contract; lives in wrong package |
+| `domain.py` | `domain.py` | 454 -> 454 | Em-dash encoding fix only | Cosmetic; no behavior change |
+| `planner.py` | `planner.py` | 753 -> 761 | Adds `PlanRequest.allowed_dataset_version_ids` field + normalization; passes it to matcher; records it in plan metadata | Correct contract; lives in wrong package |
+| `strategies.py` | `strategies.py` | 421 -> 421 | None | Identical |
+| (absent in HEAD) | `integration.py` | n/a -> 265 | New: adapter, prior-evidence provider, orchestrator; derives allowed ids; unsatisfiable-constraint detection | Logic correct only if file is at `planning/integration.py`; broken at current path |
+
+Notes:
+- `integration.py` relative imports (`from ..routing`, `from ..storage.*`, `from .domain`, `from .planner`) resolve correctly ONLY when the module is `ai_eval_platform.planning.integration`. At `ai_eval_platform.routing.planning.integration`, `..routing` becomes `ai_eval_platform.routing.routing` (nonexistent) and `..storage` becomes `ai_eval_platform.routing.storage` (nonexistent).
+- The only behavioral additions are the candidate-set contract and the integration layer; everything else is cosmetic encoding.
+
+## 3. Exact Root Cause
+
+1. The tracked top-level package `src/ai_eval_platform/planning/` was deleted from the working tree (all 6 files show as `D`).
+2. No replacement exists at the same path, so `import ai_eval_platform.planning` raises `ModuleNotFoundError: No module named 'ai_eval_platform.planning'`.
+3. `tests/planning/conftest.py` (line 10) imports `ai_eval_platform.planning.domain`, so collection fails before any test runs:
+   `ImportError while loading conftest ... ModuleNotFoundError: No module named 'ai_eval_platform.planning'`.
+4. An untracked duplicate exists at `src/ai_eval_platform/routing/planning/` but is itself non-importable because its `integration.py` uses relative imports written for the top-level package location.
+5. No application code imports `routing.planning`; repository-wide search returned zero hits, confirming the duplicate is not wired anywhere.
+6. Therefore the failure is not a missing dependency or test error; it is a misplaced/deleted package with no compatibility shim.
+
+Executed verification:
+- `python -c "import ai_eval_platform.planning"` -> ModuleNotFoundError (exit 1).
+- `python -c "import ai_eval_platform.routing.planning"` -> ModuleNotFoundError: No module named 'ai_eval_platform.routing.routing' (exit 1).
+- `pytest tests/planning/test_routing_dataset_contract.py` -> conftest ImportError (exit 1).
+EOF

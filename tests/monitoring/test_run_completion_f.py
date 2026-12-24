@@ -37,13 +37,21 @@ from ai_eval_platform.monitoring_integration import (
     load_run_monitoring_context,
     monitor_completed_run,
 )
-from ai_eval_platform.storage.models import Agent, Base, Event, PersistedSignal, Run
+from ai_eval_platform.storage.models import (
+    Agent,
+    Base,
+    Event,
+    PersistedEvidenceRecord,
+    PersistedSignal,
+    Run,
+)
 from ai_eval_platform.storage.repositories import (
     EntityNotFoundError,
     EventRepository,
+    EvidenceRepository,
     PersistedSignalRepository,
 )
-from schemas.events.common import EventType
+from ai_eval_platform.schemas.events.common import EventType
 
 
 def _utcnow() -> datetime:
@@ -503,6 +511,47 @@ def test_monitor_completed_run_persistence_failure_rolls_back(engine, session_fa
 
     with Session(engine, expire_on_commit=False) as session:
         assert session.scalar(select(func.count()).select_from(PersistedSignal)) == 0
+
+
+def test_monitor_completed_run_rolls_back_signals_when_evidence_write_fails(
+    engine, session_factory, monkeypatch
+):
+    _seed_run(
+        engine,
+        "run-1",
+        events=[
+            _tool_called("run-1", 1, "evt-t1", "search", "c1"),
+            _tool_called("run-1", 2, "evt-t2", "search", "c2"),
+        ],
+    )
+
+    visible_signals = []
+
+    def failing(self, rows):
+        visible_signals.append(
+            self.session.scalar(
+                select(func.count()).select_from(PersistedSignal)
+            )
+        )
+        raise RuntimeError("evidence persistence failure")
+
+    monkeypatch.setattr(
+        EvidenceRepository, "insert_ignore_duplicates", failing
+    )
+
+    with pytest.raises(RuntimeError, match="evidence persistence failure"):
+        monitor_completed_run("run-1", session_factory=session_factory)
+
+    assert visible_signals == [1]
+
+    with Session(engine, expire_on_commit=False) as session:
+        assert session.scalar(select(func.count()).select_from(PersistedSignal)) == 0
+        assert (
+            session.scalar(
+                select(func.count()).select_from(PersistedEvidenceRecord)
+            )
+            == 0
+        )
 
 
 def test_boundary_requires_completed_run(engine, session_factory):

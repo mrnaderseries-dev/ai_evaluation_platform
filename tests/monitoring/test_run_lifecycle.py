@@ -17,7 +17,7 @@ from ai_eval_platform.storage.repositories import (
     PersistedSignalRepository,
     RunRepository,
 )
-from schemas.events.common import EventType
+from ai_eval_platform.schemas.events.common import EventType
 
 
 def _utcnow() -> datetime:

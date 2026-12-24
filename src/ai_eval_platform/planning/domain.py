@@ -1,18 +1,4 @@
-"""Typed, framework-independent contracts for agent-aware change analysis.
 
-These contracts are deliberately free of database and agent-runtime concerns.
-They describe *what changed*, *what should be evaluated*, and *what plan was
-produced* so that the planning core stays deterministic and reproducible.
-
-Design rules enforced here:
-
-* Raw configuration values are never stored on a change. Only redacted
-  fingerprints are kept, because config values may contain credentials,
-  personal data, or large payloads.
-* Missing values are missing evidence, not removals.
-* Unknown stays unknown: an unrecognised config path yields a generic
-  ``configuration`` change, never a guessed semantic classification.
-"""
 from __future__ import annotations
 
 import re
@@ -22,8 +8,14 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    field_serializer,
     field_validator,
     model_validator,
+)
+
+from ai_eval_platform.evaluation.metrics import (
+    Measurability,
+    classify_declaration,
 )
 
 ChangeType = Literal[
@@ -43,30 +35,19 @@ ChangeType = Literal[
 ]
 
 ChangeOperation = Literal["added", "removed", "modified", "unknown"]
-
 ChangeSource = Literal["declared", "version_diff", "artifact_diff"]
-
 ChangeCompleteness = Literal["complete", "partial", "unknown"]
-
 RiskLevel = Literal["critical", "high", "medium", "low"]
-
 PlanStatus = Literal["draft", "ready", "blocked"]
-
 ReasonKind = Literal["change", "signal", "rca_finding", "baseline"]
 
 _REASON_REF_PATTERN = re.compile(r"^(?P<kind>[a-z_]+):(?P<ref>[^\s:]+)$")
-
 _REASON_KINDS: frozenset[str] = frozenset(
     {"change", "signal", "rca_finding", "baseline"}
 )
 
 
 def make_reason_ref(kind: str, ref: str) -> str:
-    """Build a canonical ``kind:ref`` reason reference.
-
-    The kind is one of ``change``, ``signal``, ``rca_finding`` or ``baseline``.
-    The reference is an opaque identifier of the originating record.
-    """
     if not isinstance(kind, str) or kind.strip().lower() not in _REASON_KINDS:
         raise ValueError(
             f"kind must be one of {sorted(_REASON_KINDS)}, got {kind!r}."
@@ -102,18 +83,10 @@ def parse_reason_ref(value: str) -> tuple[str, str]:
 
 
 class _FrozenModel(BaseModel):
-    """Base for planning contracts: frozen, strict, and fully typed."""
-
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
 class AgentDescriptor(_FrozenModel):
-    """Describes the logical agent and its declared type and capabilities.
-
-    This is the in-memory view of an agent. Persisted identity lives in the
-    ``agents`` / ``agent_versions`` storage models and is referenced by id.
-    """
-
     agent_id: str = Field(min_length=1)
     agent_type: str = Field(min_length=1)
     capabilities: frozenset[str] = frozenset()
@@ -130,28 +103,18 @@ class AgentDescriptor(_FrozenModel):
         for item in value:
             if not isinstance(item, str) or not item.strip():
                 raise ValueError("capabilities must contain non-empty strings.")
-
         return value
 
     @field_validator("agent_type")
     @classmethod
     def agent_type_must_be_normalised(cls, value: str) -> str:
         normalised = value.strip().lower()
-
         if not normalised:
             raise ValueError("agent_type must not be empty.")
-
         return normalised
 
 
 class ComponentChange(_FrozenModel):
-    """One confirmed difference between two versions of the same agent.
-
-    Raw before/after values are intentionally absent: config values may hold
-    credentials, personal data, or large payloads. Only redacted
-    fingerprints are kept.
-    """
-
     component: str = Field(min_length=1)
     change_type: ChangeType
     operation: ChangeOperation = "unknown"
@@ -166,10 +129,8 @@ class ComponentChange(_FrozenModel):
     @classmethod
     def component_must_be_normalised(cls, value: str) -> str:
         normalised = value.strip().lower()
-
         if not normalised:
             raise ValueError("component must not be empty.")
-
         return normalised
 
     @field_validator("evidence_refs")
@@ -183,18 +144,10 @@ class ComponentChange(_FrozenModel):
                 raise ValueError(
                     "evidence_refs must contain non-empty strings."
                 )
-
         return value
 
 
 class ChangeDescription(_FrozenModel):
-    """Known differences between two versions of the same agent.
-
-    An empty ``changes`` tuple does *not* prove behavioural equivalence when
-    ``completeness`` is not ``complete``; that distinction is carried
-    explicitly by ``completeness`` and ``limitations``.
-    """
-
     change_id: str = Field(min_length=1)
     agent_id: str = Field(min_length=1)
     from_agent_version_id: str = Field(min_length=1)
@@ -227,22 +180,15 @@ class ChangeDescription(_FrozenModel):
                 "(component, change_type, operation, source, "
                 "after_fingerprint)."
             )
-
         return value
 
 
 class DatasetDescriptor(_FrozenModel):
-    """What an existing dataset version is able to test.
-
-    This mirrors — without duplicating — the persisted ``DatasetVersion``
-    record. Coverage must be declared explicitly; a dataset name never
-    implies coverage.
-    """
-
     dataset_version_id: str = Field(min_length=1)
     dataset_id: str | None = Field(default=None, min_length=1)
     capabilities_covered: frozenset[str] = frozenset()
     requirement_types_covered: frozenset[str] = frozenset()
+    metrics_covered: frozenset[str] = frozenset()
     agent_types_supported: frozenset[str] | None = None
     quality_status: str = Field(default="unknown", min_length=1)
     validation_evidence_refs: tuple[str, ...] = ()
@@ -251,7 +197,9 @@ class DatasetDescriptor(_FrozenModel):
     estimated_cost: float | None = Field(default=None, ge=0.0)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
-    @field_validator("capabilities_covered", "requirement_types_covered")
+    @field_validator(
+        "capabilities_covered", "requirement_types_covered", "metrics_covered"
+    )
     @classmethod
     def coverage_must_be_non_empty_strings(
         cls,
@@ -262,34 +210,52 @@ class DatasetDescriptor(_FrozenModel):
                 raise ValueError(
                     "coverage declarations must be non-empty strings."
                 )
-
         return value
 
     @field_validator("quality_status")
     @classmethod
     def quality_status_must_be_normalised(cls, value: str) -> str:
         normalised = value.strip().lower()
-
         if not normalised:
             raise ValueError("quality_status must not be empty.")
-
         return normalised
 
 
 class EvaluationRequirement(_FrozenModel):
-    """One thing to evaluate.
-
-    A requirement is neither a dataset nor an execution result. Every
-    requirement records why it exists through ``reason_refs``, which are
-    canonical ``kind:ref`` references (see :func:`make_reason_ref`).
-    """
-
     requirement_id: str = Field(min_length=1)
     requirement_type: str = Field(min_length=1)
     priority: RiskLevel = "medium"
     reason_refs: tuple[str, ...] = Field(min_length=1)
     required_capabilities: frozenset[str] = frozenset()
     required_metrics: tuple[str, ...] = ()
+
+    # Conservative default: release requirements must explicitly opt out.
+    required_for_release: bool = True
+
+    #: Whether this requirement is supposed to yield a measurement at all.
+    #: A requirement that genuinely needs no metric (a policy gate, say) must
+    #: say so, otherwise an empty ``required_metrics`` is read as "nothing
+    #: measures this yet" — an instrumentation hole, which is the opposite of
+    #: a satisfied requirement. Defaulting to ``True`` keeps the conservative
+    #: reading: silence is a gap, never a licence to skip measurement.
+    requires_measurement: bool = True
+
+    @property
+    def measurability(self) -> Measurability:
+        """What this requirement's metric declaration actually promises."""
+        return classify_declaration(
+            self.required_metrics,
+            requires_measurement=self.requires_measurement,
+        ).status
+
+    @property
+    def measurability_reason(self) -> str | None:
+        """Why the measurability status is what it is (``None`` if measured)."""
+        return classify_declaration(
+            self.required_metrics,
+            requires_measurement=self.requires_measurement,
+        ).reason
+
     acceptance_criteria: dict[str, Any] = Field(default_factory=dict)
     policy_ref: str | None = Field(default=None, min_length=1)
 
@@ -301,23 +267,24 @@ class EvaluationRequirement(_FrozenModel):
     ) -> tuple[str, ...]:
         for item in value:
             parse_reason_ref(item)
-
         return value
 
     @field_validator("requirement_type")
     @classmethod
     def requirement_type_must_be_normalised(cls, value: str) -> str:
         normalised = value.strip().lower()
-
         if not normalised:
             raise ValueError("requirement_type must not be empty.")
-
         return normalised
+
+    @field_serializer("required_capabilities", when_used="json")
+    def _serialize_required_capabilities(
+        self, value: frozenset[str]
+    ) -> list[str]:
+        return sorted(value)
 
 
 class DatasetMatch(_FrozenModel):
-    """A dataset version selected for one requirement, with its rationale."""
-
     requirement_id: str = Field(min_length=1)
     dataset_version_id: str = Field(min_length=1)
     rationale: str = Field(min_length=1)
@@ -330,13 +297,16 @@ class DatasetMatch(_FrozenModel):
     def rationale_must_not_be_blank(cls, value: str) -> str:
         if not value.strip():
             raise ValueError("rationale must not be blank.")
-
         return value.strip()
+
+    @field_serializer("matched_capabilities", when_used="json")
+    def _serialize_matched_capabilities(
+        self, value: frozenset[str]
+    ) -> list[str]:
+        return sorted(value)
 
 
 class CoverageGap(_FrozenModel):
-    """A requirement that no eligible dataset version could cover."""
-
     requirement_id: str = Field(min_length=1)
     requirement_type: str = Field(min_length=1)
     reason: str = Field(min_length=1)
@@ -347,18 +317,10 @@ class CoverageGap(_FrozenModel):
     def reason_must_not_be_blank(cls, value: str) -> str:
         if not value.strip():
             raise ValueError("reason must not be blank.")
-
         return value.strip()
 
 
 class EvaluationPlan(_FrozenModel):
-    """A deterministic, explainable evaluation plan.
-
-    The plan is reproducible from the recorded inputs plus the strategy and
-    policy versions. It contains no execution results: planning is not
-    execution.
-    """
-
     plan_id: str = Field(min_length=1)
     agent_id: str = Field(min_length=1)
     agent_type: str = Field(min_length=1)
@@ -381,10 +343,8 @@ class EvaluationPlan(_FrozenModel):
     @classmethod
     def agent_type_must_be_normalised(cls, value: str) -> str:
         normalised = value.strip().lower()
-
         if not normalised:
             raise ValueError("agent_type must not be empty.")
-
         return normalised
 
     @model_validator(mode="after")
@@ -411,8 +371,9 @@ class EvaluationPlan(_FrozenModel):
         matched_requirements = {
             match.requirement_id for match in self.dataset_matches
         }
-        gapped_requirements = {gap.requirement_id for gap in self.coverage_gaps}
-
+        gapped_requirements = {
+            gap.requirement_id for gap in self.coverage_gaps
+        }
         overlap = matched_requirements.intersection(gapped_requirements)
 
         if overlap:
@@ -424,16 +385,7 @@ class EvaluationPlan(_FrozenModel):
         return self
 
 
-
 class RiskEvidence(_FrozenModel):
-    """Observed risk drawn from Signals or RCA findings.
-
-    Signals and RCA findings indicate observed risk; they do not prove the
-    cause of a change. This contract carries the *scope* of the evidence so
-    that it can be matched against the target agent and capability, and it
-    keeps the originating reference for traceability.
-    """
-
     evidence_id: str = Field(min_length=1)
     kind: ReasonKind
     requirement_type: str = Field(min_length=1)
@@ -447,8 +399,6 @@ class RiskEvidence(_FrozenModel):
     @classmethod
     def requirement_type_must_be_normalised(cls, value: str) -> str:
         normalised = value.strip().lower()
-
         if not normalised:
             raise ValueError("requirement_type must not be empty.")
-
         return normalised

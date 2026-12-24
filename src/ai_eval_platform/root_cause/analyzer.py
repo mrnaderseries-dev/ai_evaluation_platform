@@ -1037,6 +1037,11 @@ class RCAAnalyzer:
             )
             if not present
         ]
+        if decision == "inconclusive":
+            report_limitations.append(
+                f"CI/CD artifact {artifact.source_ref} has decision 'inconclusive'; treated as context only, not a pass or failure."
+            )
+            return self._context_hypothesis(artifact)
         if decision not in (
             self._FAILED_DECISIONS | self._PASSED_DECISIONS | {"review"}
         ):

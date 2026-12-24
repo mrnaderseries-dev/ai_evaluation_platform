@@ -1,20 +1,4 @@
-"""Deterministic dataset coverage matching.
 
-Matching is separated from the agent strategies on purpose: a strategy
-declares *what* must be evaluated, and this module decides *which existing
-dataset version* can evaluate it.
-
-Rules enforced here:
-
-* Coverage is only ever taken from explicit declarations. A dataset name,
-  a dataset id, or the absence of a limitation never implies coverage.
-* Inactive, invalid, or incompatible datasets are excluded before ranking.
-* Ranking uses explicit, documented factors with fixed weights.
-* Ties are broken deterministically, and every match records why it was
-  chosen.
-* Every requirement that cannot be covered is reported as a coverage gap.
-* Exact dataset *version* ids are preserved, so a plan stays reproducible.
-"""
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
@@ -27,12 +11,49 @@ from .domain import (
     EvaluationRequirement,
 )
 
-#: Quality statuses that make a dataset version ineligible.
+#: The only quality statuses a dataset may carry to be eligible at all.
+#:
+#: This is an **allowlist**, deliberately. The previous rule was a denylist of
+#: five bad statuses, which made every unlisted value -- including ``unknown``,
+#: ``draft`` and ``pending`` -- eligible, so a dataset whose quality nobody had
+#: established could satisfy a release-critical requirement. ``spec.md`` FR-005
+#: and SC-005 require the opposite, and so does the general principle that
+#: silence is not evidence.
+#:
+#: ``validated`` is the vocabulary this repository already uses for a dataset
+#: that passed validation; ``passed`` and ``approved`` are the equivalents used
+#: by the quality assessments. Anything else must be assessed first.
+ELIGIBLE_QUALITY_STATUSES: frozenset[str] = frozenset(
+    {"validated", "passed", "approved"}
+)
+
+#: Statuses recognised as ineligible by name.
+#:
+#: Retained because callers and documentation refer to it, but it is **not** the
+#: eligibility rule: the rule is :data:`ELIGIBLE_QUALITY_STATUSES`, and this set
+#: is only a non-exhaustive subset of what that allowlist rejects. Use
+#: :func:`is_quality_eligible` rather than testing membership here.
 INELIGIBLE_QUALITY_STATUSES: frozenset[str] = frozenset(
     {"invalid", "failed", "rejected", "expired", "deprecated"}
 )
 
-#: Quality statuses that are preferred, best first.
+def is_quality_eligible(quality_status: str) -> bool:
+    """Whether ``quality_status`` permits a dataset to be matched at all.
+
+    Unknown values are ineligible: a status nobody has established, or one this
+    module has never heard of, must fail closed rather than be ranked.
+    """
+    if not isinstance(quality_status, str):
+        return False
+
+    return quality_status.strip().lower() in ELIGIBLE_QUALITY_STATUSES
+
+
+#: Ranking among statuses that already passed the allowlist.
+#:
+#: ``draft``/``pending``/``unknown`` remain listed so a future policy that
+#: admits them still has a rank to sort by; they are unreachable today because
+#: :func:`is_quality_eligible` rejects them first.
 QUALITY_RANK: Mapping[str, int] = {
     "validated": 0,
     "passed": 1,
@@ -42,7 +63,6 @@ QUALITY_RANK: Mapping[str, int] = {
     "unknown": 5,
 }
 
-#: Weight of each ranking factor. Higher is better.
 FACTOR_WEIGHTS: Mapping[str, float] = {
     "coverage": 0.5,
     "quality": 0.3,
@@ -75,26 +95,14 @@ class DatasetMatcher:
         datasets: Iterable[DatasetDescriptor],
         *,
         agent_type: str | None = None,
-        allowed_dataset_version_ids: Sequence[str] = (),
+        allowed_dataset_version_ids: Sequence[str] | None = None,
     ) -> tuple[tuple[DatasetMatch, ...], tuple[CoverageGap, ...]]:
-        """Match requirements to datasets and report coverage gaps.
-
-        Args:
-            requirements: the requirements to cover.
-            datasets: candidate dataset versions with declared coverage.
-            agent_type: when given, datasets that declare a different set
-                of supported agent types are excluded.
-            allowed_dataset_version_ids: when non-empty, only datasets whose
-                ``dataset_version_id`` is in this set may be selected. This
-                is the routing-level candidate restriction: planning remains
-                the sole final selector, but it may only choose within the
-                set that routing permits. An empty set means no restriction.
-
-        Returns:
-            A ``(matches, gaps)`` pair. A requirement appears in at most one
-            of the two.
-        """
-        allowed = tuple(allowed_dataset_version_ids or ())
+     
+        allowed = (
+            tuple(allowed_dataset_version_ids)
+            if allowed_dataset_version_ids is not None
+            else None
+        )
         candidates = self._eligible(datasets, agent_type, allowed)
         matches: list[DatasetMatch] = []
         gaps: list[CoverageGap] = []
@@ -151,17 +159,21 @@ class DatasetMatcher:
         self,
         datasets: Iterable[DatasetDescriptor],
         agent_type: str | None,
-        allowed_dataset_version_ids: Sequence[str] = (),
+        allowed_dataset_version_ids: Sequence[str] | None = None,
     ) -> list[DatasetDescriptor]:
         """Filter out datasets that may never be selected."""
-        allowed = set(allowed_dataset_version_ids or ())
+        allowed = (
+            set(allowed_dataset_version_ids)
+            if allowed_dataset_version_ids is not None
+            else None
+        )
         eligible: list[DatasetDescriptor] = []
 
         for dataset in datasets:
             if not dataset.is_active:
                 continue
 
-            if dataset.quality_status in INELIGIBLE_QUALITY_STATUSES:
+            if not is_quality_eligible(dataset.quality_status):
                 continue
 
             if (
@@ -171,7 +183,7 @@ class DatasetMatcher:
             ):
                 continue
 
-            if allowed and dataset.dataset_version_id not in allowed:
+            if allowed is not None and dataset.dataset_version_id not in allowed:
                 continue
 
             eligible.append(dataset)
@@ -184,21 +196,19 @@ class DatasetMatcher:
         dataset: DatasetDescriptor,
         requirement: EvaluationRequirement,
     ) -> bool:
-        """Return ``True`` when the dataset explicitly covers the requirement.
-
-        Coverage must be declared. An empty declaration never covers, and
-        a dataset that declares the requirement type but not the required
-        capabilities does not fully cover it either.
-        """
+        
         if requirement.requirement_type not in dataset.requirement_types_covered:
             return False
 
-        required = requirement.required_capabilities
+        required_capabilities = requirement.required_capabilities
+        if not required_capabilities.issubset(dataset.capabilities_covered):
+            return False
 
-        if not required:
-            return True
+        required_metrics = set(requirement.required_metrics)
+        if not required_metrics.issubset(dataset.metrics_covered):
+            return False
 
-        return required.issubset(dataset.capabilities_covered)
+        return True
 
     def _score(
         self,
@@ -251,11 +261,7 @@ class DatasetMatcher:
         scores: Mapping[str, float],
         dataset: DatasetDescriptor,
     ) -> tuple[float, str]:
-        """Deterministic sort key: best score first, then dataset id.
-
-        The dataset version id is the final tie-break so that two equally
-        scoring datasets always resolve to the same choice.
-        """
+        
         return (-self._total_score(scores), dataset.dataset_version_id)
 
     def _rationale(
@@ -267,9 +273,14 @@ class DatasetMatcher:
         """Explain, in one sentence, why this dataset was selected."""
         total = self._total_score(scores)
 
+        metric_note = (
+            " and metrics " + ", ".join(sorted(requirement.required_metrics))
+            if requirement.required_metrics
+            else ""
+        )
         return (
             f"Dataset {dataset.dataset_version_id} declares coverage of "
-            f"'{requirement.requirement_type}' with quality status "
+            f"'{requirement.requirement_type}'{metric_note} with quality status "
             f"'{dataset.quality_status}'; matched on coverage="
             f"{scores['coverage']:.2f}, quality={scores['quality']:.2f}, "
             f"cost={scores['cost']:.2f}, recency={scores['recency']:.2f} "
@@ -278,16 +289,18 @@ class DatasetMatcher:
 
     def _gap_reason(self, requirement: EvaluationRequirement) -> str:
         """Explain why a requirement could not be covered."""
+        details: list[str] = []
         if requirement.required_capabilities:
-            needed = ", ".join(sorted(requirement.required_capabilities))
-
-            return (
-                f"No eligible dataset version declares coverage of "
-                f"'{requirement.requirement_type}' together with the "
-                f"required capabilities: {needed}."
+            details.append(
+                "required capabilities: "
+                + ", ".join(sorted(requirement.required_capabilities))
             )
-
+        if requirement.required_metrics:
+            details.append(
+                "required metrics: " + ", ".join(sorted(requirement.required_metrics))
+            )
+        suffix = " with " + "; ".join(details) if details else ""
         return (
             f"No eligible dataset version declares coverage of "
-            f"'{requirement.requirement_type}'."
+            f"'{requirement.requirement_type}'{suffix}."
         )

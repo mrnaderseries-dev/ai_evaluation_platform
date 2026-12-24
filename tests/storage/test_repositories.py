@@ -7,8 +7,8 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
-from schemas.events.common import EventType
-from schemas.events.execution_events import ModelCalledEvent
+from ai_eval_platform.schemas.events.common import EventType
+from ai_eval_platform.schemas.events.execution_events import ModelCalledEvent
 
 from ai_eval_platform.storage.models import (
     Agent,
@@ -17,20 +17,24 @@ from ai_eval_platform.storage.models import (
     Artifact,
     ContextEvent,
     ContextResource,
+    Dataset,
+    DatasetVersion,
+    EvaluationCase,
     EvaluationResult,
     Event,
     ExecutionEvent,
     Lineage,
     OutboxEvent,
-    Policy,
     PolicyDecision,
     PolicyVersion,
+    Tenant,
 )
 from ai_eval_platform.storage.repositories import (
     AgentBehaviorEventRepository,
     AgentRepository,
     ContextEventRepository,
     EntityNotFoundError,
+    EvaluationCaseRepository,
     EvaluationResultRepository,
     EventRepository,
     ExecutionEventRepository,
@@ -231,6 +235,60 @@ def test_evaluation_result_same_run_multiple_evaluation_runs(
     second.evaluation_run_id = "erun-2"
     repo.upsert(second)
     assert session.scalar(select(func.count()).select_from(EvaluationResult)) == 2
+
+
+def test_evaluation_result_upsert_never_changes_or_clears_tenant(
+    session, seeded_evaluation_run
+):
+    session.add_all(
+        [
+            Tenant(tenant_id="tenant-a", slug="tenant-a", name="Tenant A"),
+            Tenant(tenant_id="tenant-b", slug="tenant-b", name="Tenant B"),
+        ]
+    )
+    session.flush()
+    repo = EvaluationResultRepository(session)
+    repo.create(
+        EvaluationResult(
+            evaluation_result_id="res-1",
+            evaluation_run_id="erun-1",
+            run_id="run-1",
+            case_id="case-1",
+            metric_name="correctness",
+            score=0.5,
+            passed=True,
+            tenant_id="tenant-a",
+        )
+    )
+    repo.upsert(
+        EvaluationResult(
+            evaluation_result_id="res-2",
+            evaluation_run_id="erun-1",
+            run_id="run-1",
+            case_id="case-1",
+            metric_name="correctness",
+            score=0.9,
+            passed=True,
+            tenant_id="tenant-b",
+        )
+    )
+    repo.upsert(
+        EvaluationResult(
+            evaluation_result_id="res-3",
+            evaluation_run_id="erun-1",
+            run_id="run-1",
+            case_id="case-1",
+            metric_name="correctness",
+            score=0.4,
+            passed=False,
+            tenant_id=None,
+        )
+    )
+
+    rows = repo.list_for_run("erun-1")
+    assert len(rows) == 1
+    assert rows[0].score == 0.4
+    assert rows[0].tenant_id == "tenant-a"
 
 
 def test_evaluation_result_duplicate_identity_updates(session, seeded_evaluation_run):
@@ -713,6 +771,38 @@ def test_policy_decision_roundtrip(session, seeded_run):
         decisions.get_required("missing")
 
 
+def test_policy_decision_without_semantics_version_roundtrips_as_legacy(
+    session, seeded_run
+):
+    policies = PolicyRepository(session)
+    versions = PolicyVersionRepository(session)
+    events = EventRepository(session)
+    decisions = PolicyDecisionRepository(session)
+
+    policy = policies.get_or_create("legacy-guard", "data_security")
+    version = versions.create(
+        PolicyVersion(policy_id=policy.policy_id, version="1.0")
+    )
+    event = events.create(_event("dec-legacy-evt", sequence_number=1))
+
+    decision = decisions.create(
+        PolicyDecision(
+            run_id="run-1",
+            policy_version_id=version.policy_version_id,
+            event_id=event.event_id,
+            outcome="blocked",
+            reason="legacy_default",
+        )
+    )
+
+    assert decision.decision_semantics_version == "1.0.0"
+    session.commit()
+    session.expire_all()
+
+    reloaded = decisions.get_required(decision.policy_decision_id)
+    assert reloaded.decision_semantics_version == "1.0.0"
+
+
 # ============================================================================
 # Event Layer envelope -> storage alignment
 # ============================================================================
@@ -785,3 +875,53 @@ def test_legacy_envelope_without_correlation_fields_maps():
     assert event.parent_event_id is None
     assert event.causation_id is None
     assert event.payload == {"model_id": "qwen"}
+
+
+def _seed_cases(session, *, dataset_version_id: str, count: int) -> None:
+    session.add(
+        Dataset(
+            dataset_id=f"{dataset_version_id}-dataset",
+            name=f"{dataset_version_id} dataset",
+        )
+    )
+    session.add(
+        DatasetVersion(
+            dataset_version_id=dataset_version_id,
+            dataset_id=f"{dataset_version_id}-dataset",
+            version="1",
+            case_count=count,
+        )
+    )
+    session.add_all(
+        EvaluationCase(
+            case_id=f"case-{index:04d}",
+            dataset_version_id=dataset_version_id,
+            external_case_id=f"q{index}",
+            question=f"Question {index}?",
+        )
+        for index in range(count)
+    )
+    session.flush()
+
+
+def test_dataset_case_retrieval_has_no_implicit_page_limit(session):
+    _seed_cases(session, dataset_version_id="dsv-paged", count=1001)
+    repo = EvaluationCaseRepository(session)
+
+    assert repo.count_for_dataset("dsv-paged") == 1001
+    assert len(repo.list_for_dataset("dsv-paged")) == 1001
+
+
+def test_dataset_case_pagination_exhausts_every_page(session):
+    _seed_cases(session, dataset_version_id="dsv-pages", count=1201)
+    repo = EvaluationCaseRepository(session)
+
+    pages = [
+        repo.list_for_dataset("dsv-pages", limit=500, offset=offset)
+        for offset in range(0, 2000, 500)
+    ]
+
+    assert [len(page) for page in pages] == [500, 500, 201, 0]
+    collected = [case.case_id for page in pages for case in page]
+    assert len(collected) == 1201
+    assert len(set(collected)) == 1201

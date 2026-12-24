@@ -3,8 +3,8 @@ from datetime import datetime, timezone
 import pytest
 from pydantic import ValidationError
 
-from schemas.events.common import AIEvent, EventType
-from schemas.events.execution_events import ModelCalledEvent, ModelOutputEvent
+from ai_eval_platform.schemas.events.common import AIEvent, EventType
+from ai_eval_platform.schemas.events.execution_events import ModelCalledEvent, ModelOutputEvent
 
 
 def valid_common_fields() -> dict:

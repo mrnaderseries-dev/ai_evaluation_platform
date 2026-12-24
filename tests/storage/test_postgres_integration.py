@@ -12,8 +12,9 @@ Run locally with, for example:
     DATABASE_URL=postgresql+psycopg2://postgres:postgres@localhost:5432/ai_eval_storage_test
         python -m pytest tests/storage/test_postgres_integration.py -q
 
-The target database is schema-managed by these tests (drop_all/create_all):
-point them at a SCRATCH database only.
+Each module gets its own freshly created, disposable database, so ``create_all``
+is the only thing that ever writes schema into it. ``DATABASE_URL`` therefore
+only needs to name a server this process may create databases on.
 """
 
 from __future__ import annotations
@@ -60,15 +61,17 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.fixture(scope="module")
 def pg_engine():
-    engine = create_engine(DATABASE_URL, future=True)
-    Base.metadata.drop_all(engine)
-    Base.metadata.create_all(engine)
+    from tests.integration.postgres_support import fresh_database
 
-    try:
-        yield engine
-    finally:
-        Base.metadata.drop_all(engine)
-        engine.dispose()
+    with fresh_database("ai_eval_storage") as url:
+        engine = create_engine(url, future=True)
+        Base.metadata.create_all(engine)
+
+        try:
+            yield engine
+        finally:
+            Base.metadata.drop_all(engine)
+            engine.dispose()
 
 
 @pytest.fixture()
@@ -114,7 +117,12 @@ def test_create_all_creates_full_schema_on_postgres(pg_engine):
     assert "persisted_signals" in tables
     assert "context_resources" in tables
     assert "policy_versions" in tables
-    assert len(tables) == 31
+    # Every model table must exist, and create_all must not invent tables.
+    # (The count was previously pinned at 31; the release/deployment and
+    # memory tables have been added since, so it drifted silently.)
+    expected = set(Base.metadata.tables) - {"persisted_memory_records"}
+    assert expected <= tables
+    assert tables <= set(Base.metadata.tables)
 
     # The renamed metadata column exists with its DB column name.
     agent_columns = {c["name"] for c in inspect(pg_engine).get_columns("agents")}

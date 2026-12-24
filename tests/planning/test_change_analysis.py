@@ -13,6 +13,8 @@ from ai_eval_platform.planning.change_analysis import (
     AgentVersionSnapshot,
     ChangeAnalyzer,
     CrossAgentComparisonError,
+    classify_artifact,
+    fingerprint,
 )
 
 
@@ -841,3 +843,338 @@ class TestChangeAnalyzerLimitationsAndMetadata:
 
         keys = [(c.component, c.change_type, c.operation) for c in changes]
         assert keys == sorted(keys)
+
+
+class TestArtifactClassification:
+    @pytest.mark.parametrize(
+        ("name", "expected"),
+        [
+            ("prompt", "prompt"),
+            ("System-Prompt.Jinja2", "prompt"),
+            ("prompts/retrieval.j2", "prompt"),
+            ("system_prompt.txt", "prompt"),
+            ("tool_schemas.json", "tool"),
+            ("mcp_tools", "tool"),
+            ("chunk_manifest.json", "chunking"),
+            ("corpus_v3", "retriever"),
+            ("embedding_index.faiss", "embedding"),
+            ("index.faiss", "vector_store"),
+            ("uv.lock", "dependency"),
+            ("requirements.txt", "dependency"),
+            ("model.bin", "model"),
+            ("lora_adapter.bin", "model"),
+            ("mystery.blob", "unknown"),
+        ],
+    )
+    def test_documented_and_inferred_artifact_types(self, name, expected):
+        assert classify_artifact(name) == expected
+
+    def test_an_empty_artifact_name_is_rejected(self):
+        with pytest.raises(ValueError, match="artifact name"):
+            classify_artifact("   ")
+
+    def test_documented_artifact_types_can_be_injected(self):
+        analyzer = ChangeAnalyzer(
+            documented_artifact_types={"custom.blob": "embedding"}
+        )
+        before = AgentVersionSnapshot(
+            agent_version_id="v1",
+            agent_id="agent-1",
+            version="1.0.0",
+            artifact_fingerprints={"custom.blob": "sha256:old"},
+        )
+        after = AgentVersionSnapshot(
+            agent_version_id="v2",
+            agent_id="agent-1",
+            version="1.0.1",
+            artifact_fingerprints={"custom.blob": "sha256:new"},
+        )
+
+        description = analyzer.analyze(before, after)
+
+        custom = [c for c in description.changes if c.component == "custom.blob"]
+        assert len(custom) == 1
+        assert custom[0].change_type == "embedding"
+
+
+class TestChangeAnalyzerArtifactSemantics:
+    """Content changes are visible without a bumped version string."""
+
+    def test_a_prompt_rewrite_is_detected_without_a_version_bump(self):
+        before = AgentVersionSnapshot(
+            agent_version_id="v1",
+            agent_id="agent-1",
+            version="1.0.0",
+            code_hash="sha256:code",
+            prompt_version="p1",
+            config={"retriever": {"top_k": 5}},
+            artifact_fingerprints={"system_prompt": "sha256:old"},
+        )
+        after = AgentVersionSnapshot(
+            agent_version_id="v2",
+            agent_id="agent-1",
+            version="1.0.1",
+            code_hash="sha256:code",
+            prompt_version="p1",
+            config={"retriever": {"top_k": 5}},
+            artifact_fingerprints={"system_prompt": "sha256:new"},
+        )
+
+        description = ChangeAnalyzer().analyze(before, after)
+
+        prompt_changes = [
+            c for c in description.changes if c.component == "system_prompt"
+        ]
+        assert len(prompt_changes) == 1
+        change = prompt_changes[0]
+        assert change.change_type == "prompt"
+        assert change.operation == "modified"
+        assert change.source == "artifact_diff"
+        assert change.before_fingerprint == "sha256:old"
+        assert change.after_fingerprint == "sha256:new"
+        assert description.metadata["artifact_change_count"] == 1
+
+    def test_a_prompt_only_change_is_not_hidden_by_unchanged_versions(self):
+        before = AgentVersionSnapshot(
+            agent_version_id="v1",
+            agent_id="agent-1",
+            version="1.0.0",
+            artifact_fingerprints={"prompt": "sha256:old"},
+        )
+        after = AgentVersionSnapshot(
+            agent_version_id="v2",
+            agent_id="agent-1",
+            version="1.0.0",
+            artifact_fingerprints={"prompt": "sha256:new"},
+        )
+
+        description = ChangeAnalyzer().analyze(before, after)
+
+        assert [c.change_type for c in description.changes] == ["prompt"]
+
+    def test_a_tool_schema_change_is_classified_as_a_tool_change(self):
+        before = AgentVersionSnapshot(
+            agent_version_id="v1",
+            agent_id="agent-1",
+            version="1.0.0",
+            artifact_fingerprints={"tool_schemas": "sha256:old"},
+        )
+        after = AgentVersionSnapshot(
+            agent_version_id="v2",
+            agent_id="agent-1",
+            version="1.0.1",
+            artifact_fingerprints={"tool_schemas": "sha256:new"},
+        )
+
+        description = ChangeAnalyzer().analyze(before, after)
+
+        tool_changes = [
+            c for c in description.changes if c.component == "tool_schemas"
+        ]
+        assert len(tool_changes) == 1
+        assert tool_changes[0].change_type == "tool"
+
+    def test_a_chunk_manifest_change_is_classified_as_chunking(self):
+        before = AgentVersionSnapshot(
+            agent_version_id="v1",
+            agent_id="agent-1",
+            version="1.0.0",
+            artifact_fingerprints={"chunk_manifest.json": "sha256:old"},
+        )
+        after = AgentVersionSnapshot(
+            agent_version_id="v2",
+            agent_id="agent-1",
+            version="1.0.1",
+            artifact_fingerprints={"chunk_manifest.json": "sha256:new"},
+        )
+
+        description = ChangeAnalyzer().analyze(before, after)
+
+        chunk_changes = [
+            c for c in description.changes if c.component == "chunk_manifest.json"
+        ]
+        assert len(chunk_changes) == 1
+        assert chunk_changes[0].change_type == "chunking"
+
+    def test_a_dependency_lock_change_is_classified_as_dependency(self):
+        before = AgentVersionSnapshot(
+            agent_version_id="v1",
+            agent_id="agent-1",
+            version="1.0.0",
+            artifact_fingerprints={"uv.lock": "sha256:old"},
+        )
+        after = AgentVersionSnapshot(
+            agent_version_id="v2",
+            agent_id="agent-1",
+            version="1.0.1",
+            artifact_fingerprints={"uv.lock": "sha256:new"},
+        )
+
+        description = ChangeAnalyzer().analyze(before, after)
+
+        lock_changes = [c for c in description.changes if c.component == "uv.lock"]
+        assert len(lock_changes) == 1
+        assert lock_changes[0].change_type == "dependency"
+
+    def test_model_weights_are_classified_as_a_model_change(self):
+        before = AgentVersionSnapshot(
+            agent_version_id="v1",
+            agent_id="agent-1",
+            version="1.0.0",
+            artifact_fingerprints={"model.bin": "sha256:old"},
+        )
+        after = AgentVersionSnapshot(
+            agent_version_id="v2",
+            agent_id="agent-1",
+            version="1.0.1",
+            artifact_fingerprints={"model.bin": "sha256:new"},
+        )
+
+        description = ChangeAnalyzer().analyze(before, after)
+
+        model_changes = [
+            c for c in description.changes if c.component == "model.bin"
+        ]
+        assert len(model_changes) == 1
+        assert model_changes[0].change_type == "model"
+
+    def test_an_unrecognised_artifact_stays_unknown(self):
+        before = AgentVersionSnapshot(
+            agent_version_id="v1",
+            agent_id="agent-1",
+            version="1.0.0",
+            artifact_fingerprints={"mystery.blob": "sha256:old"},
+        )
+        after = AgentVersionSnapshot(
+            agent_version_id="v2",
+            agent_id="agent-1",
+            version="1.0.1",
+            artifact_fingerprints={"mystery.blob": "sha256:new"},
+        )
+
+        description = ChangeAnalyzer().analyze(before, after)
+
+        mystery = [c for c in description.changes if c.component == "mystery.blob"]
+        assert len(mystery) == 1
+        assert mystery[0].change_type == "unknown"
+        assert any(
+            "without a documented semantic mapping" in limitation
+            for limitation in description.limitations
+        )
+
+    def test_missing_artifact_fingerprints_are_a_stated_limitation(self):
+        before = AgentVersionSnapshot(
+            agent_version_id="v1",
+            agent_id="agent-1",
+            version="1.0.0",
+        )
+        after = AgentVersionSnapshot(
+            agent_version_id="v2",
+            agent_id="agent-1",
+            version="1.0.1",
+        )
+
+        description = ChangeAnalyzer().analyze(before, after)
+
+        assert any(
+            "Artifact changes are not observable" in limitation
+            for limitation in description.limitations
+        )
+
+    def test_content_is_reported_as_a_fingerprint_never_as_text(self):
+        first = fingerprint("You are a helpful retrieval agent.")
+        second = fingerprint("You are a helpful retrieval agent.")
+        other = fingerprint("You are a different retrieval agent.")
+
+        assert first == second
+        assert first != other
+        assert "helpful" not in first
+
+    def test_artifacts_plus_one_source_is_observable(self):
+        before = AgentVersionSnapshot(
+            agent_version_id="v1",
+            agent_id="agent-1",
+            version="1.0.0",
+            code_hash="sha256:before",
+            artifact_fingerprints={"prompt": "sha256:old"},
+        )
+        after = AgentVersionSnapshot(
+            agent_version_id="v2",
+            agent_id="agent-1",
+            version="1.0.1",
+            code_hash="sha256:after",
+            artifact_fingerprints={"prompt": "sha256:new"},
+        )
+
+        description = ChangeAnalyzer().analyze(before, after)
+
+        assert description.completeness == "complete"
+
+    def test_artifacts_alone_stay_unknown_completeness(self):
+        before = AgentVersionSnapshot(
+            agent_version_id="v1",
+            agent_id="agent-1",
+            version="1.0.0",
+            artifact_fingerprints={"prompt": "sha256:old"},
+        )
+        after = AgentVersionSnapshot(
+            agent_version_id="v2",
+            agent_id="agent-1",
+            version="1.0.1",
+            artifact_fingerprints={"prompt": "sha256:new"},
+        )
+
+        description = ChangeAnalyzer().analyze(before, after)
+
+        assert description.completeness == "unknown"
+
+    def test_an_unclassified_artifact_makes_it_partial(self):
+        before = AgentVersionSnapshot(
+            agent_version_id="v1",
+            agent_id="agent-1",
+            version="1.0.0",
+            code_hash="sha256:before",
+            config={"retriever": {"top_k": 5}},
+            artifact_fingerprints={"mystery.blob": "sha256:old"},
+        )
+        after = AgentVersionSnapshot(
+            agent_version_id="v2",
+            agent_id="agent-1",
+            version="1.0.1",
+            code_hash="sha256:after",
+            config={"retriever": {"top_k": 5}},
+            artifact_fingerprints={"mystery.blob": "sha256:new"},
+        )
+
+        description = ChangeAnalyzer().analyze(before, after)
+
+        assert description.completeness == "partial"
+
+    def test_artifact_detection_is_deterministic(self):
+        before = AgentVersionSnapshot(
+            agent_version_id="v1",
+            agent_id="agent-1",
+            version="1.0.0",
+            artifact_fingerprints={
+                "prompt": "sha256:p1",
+                "tool_schemas": "sha256:t1",
+                "corpus": "sha256:c1",
+            },
+        )
+        after = AgentVersionSnapshot(
+            agent_version_id="v2",
+            agent_id="agent-1",
+            version="1.0.1",
+            artifact_fingerprints={
+                "prompt": "sha256:p2",
+                "tool_schemas": "sha256:t2",
+                "corpus": "sha256:c1",
+            },
+        )
+
+        analyzer = ChangeAnalyzer()
+        first = analyzer.analyze(before, after)
+        second = analyzer.analyze(before, after)
+
+        assert first.changes == second.changes
+        assert [c.change_type for c in first.changes] == ["prompt", "tool"]

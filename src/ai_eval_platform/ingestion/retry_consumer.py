@@ -53,6 +53,8 @@ class RetryRecordSource(Protocol):
 
     def commit(self, positions: list[TopicPosition]) -> None: ...
 
+    def seek(self, topic: str, partition: int, offset: int) -> None: ...
+
     def pause(self, topic: str, partition: int) -> None: ...
 
     def resume(self, topic: str, partition: int) -> None: ...
@@ -118,6 +120,7 @@ class RetryConsumerLoop:
         *,
         max_records: int | None = None,
         idle_poll_limit: int | None = None,
+        should_stop: Callable[[], bool] | None = None,
     ) -> list[DispatchOutcome]:
         """Drain the retry topic until stopped or bounded."""
         outcomes: list[DispatchOutcome] = []
@@ -126,6 +129,9 @@ class RetryConsumerLoop:
         try:
             while max_records is None or len(outcomes) < max_records:
                 if self._stopped:
+                    break
+
+                if should_stop is not None and should_stop():
                     break
 
                 if (
@@ -146,6 +152,17 @@ class RetryConsumerLoop:
                 idle_polls = 0
 
                 for record in records:
+                    if should_stop is not None and should_stop():
+                        return outcomes
+
+                    if self._is_revoked(record):
+                        logger.info(
+                            "retry record left uncommitted for a revoked "
+                            "partition: %s",
+                            record.position,
+                        )
+                        continue
+
                     outcomes.append(self.handle(record))
 
                     if (
@@ -157,6 +174,14 @@ class RetryConsumerLoop:
             self._source.close()
 
         return outcomes
+
+    def _is_revoked(self, record: KafkaRecord) -> bool:
+        check = getattr(self._source, "is_revoked", None)
+
+        if check is None:
+            return False
+
+        return bool(check(record.topic, record.partition))
 
     def handle(self, record: KafkaRecord) -> DispatchOutcome:
         """Dispatch one retry record and act on the outcome."""
@@ -183,6 +208,8 @@ class RetryConsumerLoop:
     def _defer(self, record: KafkaRecord) -> None:
         key = (record.topic, record.partition)
         now = self._clock()
+
+        self._source.seek(record.topic, record.partition, record.offset)
 
         try:
             due_at = self._dispatcher.parse(record).due_at

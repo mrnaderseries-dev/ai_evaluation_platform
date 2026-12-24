@@ -1,19 +1,4 @@
-"""Pure, deterministic change analysis between two agent versions.
 
-The analyzer compares two snapshots of an agent version and reports *known*
-differences. It never executes the agent, never guesses semantics from
-arbitrary config keys, and never infers a behavioural change from a version
-label alone.
-
-Key behaviours:
-
-* Missing values are missing evidence, not removals. A field that is
-  ``None`` on both sides is "not recorded"; a field that is ``None`` on one
-  side and set on the other is an *addition*, not a removal.
-* Unknown config paths stay generic (``configuration``) or ``unknown``.
-* Secrets are redacted; only fingerprints are emitted.
-* Output ordering is deterministic.
-"""
 from __future__ import annotations
 
 import hashlib
@@ -27,9 +12,6 @@ from .domain import (
     ChangeDescription,
     ComponentChange,
 )
-
-#: Config paths with documented, agreed semantics. Only these are mapped to
-#: a specific change type; every other path stays generic.
 DOCUMENTED_CONFIG_PATHS: Mapping[str, str] = {
     "embedding_model": "embedding",
     "embedding.model": "embedding",
@@ -52,6 +34,92 @@ DOCUMENTED_CONFIG_PATHS: Mapping[str, str] = {
     "policy": "policy",
     "policy.version": "policy",
 }
+
+#: Documented artifact names and the change type each one represents.
+#:
+#: A version string is a label; an artifact fingerprint is the content behind
+#: it. Comparing the content is what lets a prompt rewrite, a tool-schema edit
+#: or a re-indexed corpus be detected *without* anyone bumping
+#: ``prompt_version`` first. Producers record fingerprints under these names
+#: (``AgentVersionSnapshot.artifact_fingerprints``).
+DOCUMENTED_ARTIFACT_TYPES: Mapping[str, str] = {
+    "code": "code",
+    "source_bundle": "code",
+    "prompt": "prompt",
+    "prompt_template": "prompt",
+    "system_prompt": "prompt",
+    "instructions": "prompt",
+    "tools": "tool",
+    "tool_schema": "tool",
+    "tool_schemas": "tool",
+    "retriever": "retriever",
+    "corpus": "retriever",
+    "documents": "retriever",
+    "knowledge_base": "retriever",
+    "chunks": "chunking",
+    "chunk_manifest": "chunking",
+    "index": "vector_store",
+    "vector_index": "vector_store",
+    "embedding_model": "embedding",
+    "embedder": "embedding",
+    "dependency_lock": "dependency",
+    "lock": "dependency",
+    "requirements": "dependency",
+    "model": "model",
+    "model_weights": "model",
+    "weights": "model",
+    "checkpoint": "model",
+    "adapter": "model",
+    "policy": "policy",
+    "context_manifest": "context",
+}
+
+#: Keyword tokens inferred for artifact names that are not documented.
+#:
+#: Order is part of the contract: ``embedding_index.faiss`` must classify as
+#: ``embedding`` before ``index`` claims it, and ``tool_schema`` must classify
+#: as ``tool`` before any code keyword matches.
+_ARTIFACT_KEYWORDS: tuple[tuple[frozenset[str], str], ...] = (
+    (
+        frozenset(
+            {
+                "prompt",
+                "prompts",
+                "prompting",
+                "instructions",
+            }
+        ),
+        "prompt",
+    ),
+    (
+        frozenset(
+            {"tool", "tools", "tool_schema", "tool_schemas", "function_schema"}
+        ),
+        "tool",
+    ),
+    (frozenset({"chunk", "chunks", "chunking", "manifest"}), "chunking"),
+    (
+        frozenset({"corpus", "documents", "docs", "knowledge_base"}),
+        "retriever",
+    ),
+    (frozenset({"embedding", "embeddings", "embedder", "embed"}), "embedding"),
+    (
+        frozenset({"index", "vector", "faiss", "hnsw", "chroma", "qdrant"}),
+        "vector_store",
+    ),
+    (
+        frozenset(
+            {"lock", "lockfile", "requirements", "deps", "dependencies", "pyproject"}
+        ),
+        "dependency",
+    ),
+    (
+        frozenset({"model", "weights", "checkpoint", "adapter", "lora"}),
+        "model",
+    ),
+    (frozenset({"code", "source", "bundle", "wheel"}), "code"),
+)
+
 
 #: Config paths whose values are secret-bearing and must never be emitted.
 SENSITIVE_CONFIG_PATHS: frozenset[str] = frozenset(
@@ -188,11 +256,7 @@ def contains_secret(value: Any) -> bool:
 
 
 def fingerprint(value: Any) -> str:
-    """Return a stable, non-reversible fingerprint for ``value``.
-
-    The fingerprint is safe to persist and log: it identifies *that* a value
-    changed without exposing the value itself.
-    """
+   
     if isinstance(value, str):
         payload: Any = value
     else:
@@ -233,12 +297,6 @@ def redact(value: Any) -> Any:
 
 @dataclass(frozen=True)
 class AgentVersionSnapshot:
-    """Minimal, framework-independent view of one agent version.
-
-    This mirrors the persisted ``AgentVersion`` storage model without
-    depending on SQLAlchemy, so the analyzer stays a pure function.
-    """
-
     agent_version_id: str
     agent_id: str
     version: str
@@ -268,13 +326,7 @@ def _compare_semantic_field(
     after: Any,
     source: str,
 ) -> ComponentChange | None:
-    """Compare one field with known semantics.
 
-    ``None`` on both sides means "not recorded", which is not a change.
-    ``None`` on one side means the field was *added*; it is never reported
-    as a removal because the snapshot cannot distinguish "absent" from
-    "unrecorded".
-    """
     before_present = before is not None
     after_present = after is not None
 
@@ -328,27 +380,79 @@ def _flatten_config(
     return flat
 
 
+def _artifact_tokens(name: str) -> tuple[str, ...]:
+    """Split an artifact name, path and extension included, into tokens.
+
+    ``prompts/system.j2``, ``System-Prompt.Jinja2`` and ``system_prompt.txt``
+    must all be recognisable, so separators are normalised rather than the name
+    being matched verbatim.
+    """
+    normalised = re.sub(r"[^a-z0-9]+", "_", name.strip().lower())
+    return tuple(token for token in normalised.split("_") if token)
+
+
+def classify_artifact(
+    name: str,
+    documented: Mapping[str, str] | None = None,
+) -> str:
+    """Return the change type an artifact name represents.
+
+    Documented names win, then an exact token-joined match, then keyword
+    inference. An unrecognised name returns ``"unknown"`` instead of guessing:
+    a wrong classification would select the wrong evaluation tests, which is
+    worse than stating that the artifact's meaning is not known.
+    """
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("artifact name must be a non-empty string.")
+
+    mapping = (
+        DOCUMENTED_ARTIFACT_TYPES if documented is None else documented
+    )
+    lowered = name.strip().lower()
+
+    if lowered in mapping:
+        return mapping[lowered]
+
+    tokens = _artifact_tokens(lowered)
+    joined = "_".join(tokens)
+
+    if joined in mapping:
+        return mapping[joined]
+
+    token_set = frozenset(tokens)
+
+    for keywords, change_type in _ARTIFACT_KEYWORDS:
+        if keywords.intersection(token_set):
+            return change_type
+
+    return "unknown"
+
+
 class ChangeAnalyzer:
-    """Deterministic analyzer for differences between two agent versions.
+    """Detect what actually changed between two agent version snapshots.
 
-    The analyzer is intentionally conservative:
-
-    * It reports only differences it can point at concrete evidence for.
-    * Declared (human-stated) changes are merged with detected diffs, and a
-      declared change without a matching detection is kept at a lower
-      confidence rather than being dropped or silently upgraded.
-    * When evidence is partial, ``completeness`` says so, and the plan built
-      on top of it inherits that uncertainty.
+    Three independent sources are compared: semantic version fields
+    (``code_hash``, ``prompt_version``, ``model_provider``, ``model_name``),
+    artifact fingerprints (prompt text, tool schemas, corpus/chunk manifests,
+    dependency locks, model weights), and configuration paths. Artifact
+    comparison is the only source that sees a content change which nobody
+    labelled with a new version string.
     """
 
     def __init__(
         self,
         documented_config_paths: Mapping[str, str] | None = None,
+        documented_artifact_types: Mapping[str, str] | None = None,
     ) -> None:
         self._config_paths: Mapping[str, str] = dict(
             DOCUMENTED_CONFIG_PATHS
             if documented_config_paths is None
             else documented_config_paths
+        )
+        self._artifact_types: Mapping[str, str] = dict(
+            DOCUMENTED_ARTIFACT_TYPES
+            if documented_artifact_types is None
+            else documented_artifact_types
         )
 
     def analyze(
@@ -358,13 +462,7 @@ class ChangeAnalyzer:
         *,
         change_id: str | None = None,
     ) -> ChangeDescription:
-        """Compare two versions of the same agent.
-
-        Raises:
-            CrossAgentComparisonError: when the snapshots belong to
-                different agents. Comparing across agents is never a
-                "change" of the same agent.
-        """
+       
         if before.agent_id != after.agent_id:
             raise CrossAgentComparisonError(
                 "cannot compare versions of different agents "
@@ -393,6 +491,11 @@ class ChangeAnalyzer:
                 "to_version": after.version,
                 "detected_change_count": len(detected),
                 "declared_change_count": len(declared),
+                "artifact_change_count": sum(
+                    1
+                    for change in detected
+                    if change.source == "artifact_diff"
+                ),
             },
         )
 
@@ -426,7 +529,14 @@ class ChangeAnalyzer:
         before: AgentVersionSnapshot,
         after: AgentVersionSnapshot,
     ) -> list[ComponentChange]:
-        """Compare recorded artifact fingerprints."""
+        """Compare recorded artifact fingerprints.
+
+        This is the source that does not depend on a version string: a
+        rewritten prompt, an edited tool schema or a re-indexed corpus is
+        detected even when ``prompt_version`` and ``code_hash`` are unchanged,
+        and each fingerprint is classified into the change type that selects
+        the right requirements.
+        """
         changes: list[ComponentChange] = []
 
         all_names = sorted(
@@ -450,7 +560,9 @@ class ChangeAnalyzer:
             changes.append(
                 ComponentChange(
                     component=name,
-                    change_type="code" if name == "code" else "unknown",
+                    change_type=classify_artifact(
+                        name, self._artifact_types
+                    ),
                     operation=operation,
                     source="artifact_diff",
                     evidence_refs=(f"artifact_diff:{name}",),
@@ -468,12 +580,7 @@ class ChangeAnalyzer:
         before: AgentVersionSnapshot,
         after: AgentVersionSnapshot,
     ) -> list[ComponentChange]:
-        """Compare configuration trees.
-
-        A key present on one side only is reported as ``added`` or
-        ``removed`` at *low* confidence, because an absent key may simply
-        mean the value was never recorded.
-        """
+       
         before_flat = _flatten_config(before.config)
         after_flat = _flatten_config(after.config)
         changes: list[ComponentChange] = []
@@ -528,12 +635,7 @@ class ChangeAnalyzer:
         self,
         after: AgentVersionSnapshot,
     ) -> list[ComponentChange]:
-        """Normalise human-declared changes into component changes.
-
-        Declared changes are statements of intent. They are trusted as
-        *evidence that something changed*, but not as proof of the exact
-        before/after values, so their confidence is capped.
-        """
+      
         changes: list[ComponentChange] = []
 
         for component, payload in sorted(after.declared_changes.items()):
@@ -587,14 +689,7 @@ class ChangeAnalyzer:
         detected: list[ComponentChange],
         declared: list[ComponentChange],
     ) -> tuple[ComponentChange, ...]:
-        """Merge detected and declared changes, keeping the result sorted.
-
-        A declared change that matches a detected change (same component and
-        change type) is folded into the detected entry: the detected entry
-        wins on evidence, while the declared entry contributes its detail.
-        A declared change with no detected counterpart is kept, since a
-        human may know about a change the diff cannot see.
-        """
+       
         merged: dict[tuple[str, str], ComponentChange] = {}
 
         for change in detected:
@@ -654,6 +749,13 @@ class ChangeAnalyzer:
                 "is recorded for either version."
             )
 
+        if not before.artifact_fingerprints and not after.artifact_fingerprints:
+            limitations.append(
+                "Artifact changes are not observable: no artifact fingerprints "
+                "(prompt, tool schemas, corpus/chunk manifest, dependency "
+                "lock, model weights) are recorded for either version."
+            )
+
         unclassified = [
             change.component
             for change in detected
@@ -664,6 +766,20 @@ class ChangeAnalyzer:
             limitations.append(
                 "Undocumented configuration paths were observed without a "
                 "documented semantic mapping: " + ", ".join(sorted(set(unclassified)))
+            )
+
+        unclassified_artifacts = [
+            change.component
+            for change in detected
+            if change.source == "artifact_diff"
+            and change.change_type == "unknown"
+        ]
+
+        if unclassified_artifacts:
+            limitations.append(
+                "Artifacts changed without a documented semantic mapping, so "
+                "the affected requirements are unknown: "
+                + ", ".join(sorted(set(unclassified_artifacts)))
             )
 
         declared_only = [
@@ -692,21 +808,31 @@ class ChangeAnalyzer:
         declared: list[ComponentChange],
         limitations: tuple[str, ...],
     ) -> ChangeCompleteness:
-        """Grade how complete the change picture is.
-
-        ``complete`` requires both versions to carry an observable code
-        identity and a configuration tree, and no unclassified or
-        uncorroborated findings.
-        """
-        observable = bool(before.code_hash or after.code_hash) and bool(
-            before.config or after.config
+        
+        code_observable = bool(before.code_hash or after.code_hash)
+        config_observable = bool(before.config or after.config)
+        artifact_observable = bool(
+            before.artifact_fingerprints or after.artifact_fingerprints
         )
+
+        # One source cannot describe a version: a change hash without the
+        # artifacts it hashes, or a config without the corpus it configures,
+        # still leaves work unobservable. Artifacts count as an independent
+        # source because they carry the content the version strings only label.
+        observable = sum(
+            (code_observable, config_observable, artifact_observable)
+        ) >= 2
 
         if not observable:
             return "unknown"
 
         has_unclassified = any(
-            change.change_type == "configuration" for change in detected
+            change.change_type == "configuration"
+            or (
+                change.source == "artifact_diff"
+                and change.change_type == "unknown"
+            )
+            for change in detected
         )
         has_declared_only = any(
             "Declared changes without a corroborating diff" in limitation

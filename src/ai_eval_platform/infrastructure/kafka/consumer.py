@@ -26,6 +26,8 @@ record to read is N", i.e. ``record.offset + 1``.
 from __future__ import annotations
 
 import logging
+import time
+from collections.abc import Callable
 from typing import Any
 
 from ai_eval_platform.ingestion.kafka_record import KafkaRecord
@@ -33,8 +35,13 @@ from ai_eval_platform.ingestion.producer import TopicPosition
 
 from .config import KafkaSettings
 from .errors import require_confluent_kafka
+from .topics import TopicAvailabilityMonitor
 
 logger = logging.getLogger(__name__)
+
+_TRANSIENT_METADATA_ERRORS = frozenset(
+    {"UNKNOWN_TOPIC_OR_PART", "UNKNOWN_TOPIC_ID"}
+)
 
 
 class KafkaConsumerClient:
@@ -45,6 +52,7 @@ class KafkaConsumerClient:
         settings: KafkaSettings,
         *,
         topics: list[str] | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         client = require_confluent_kafka()
 
@@ -53,14 +61,71 @@ class KafkaConsumerClient:
         self._consumer = client.Consumer(settings.consumer_config())
 
         self._topics = topics or [settings.input_topic]
-        self._pending: list[Any] = []
         self._closed = False
         self._subscribed = False
+        self._revoked: set[tuple[str, int]] = set()
+        self._availability = TopicAvailabilityMonitor(
+            unavailable_timeout_s=settings.topic_unavailable_timeout_seconds,
+            clock=clock,
+        )
 
-    def subscribe(self) -> None:
-        if not self._subscribed:
-            self._consumer.subscribe(self._topics)
-            self._subscribed = True
+    def subscribe(
+        self,
+        *,
+        on_assign: Any | None = None,
+        on_revoke: Any | None = None,
+    ) -> None:
+        """Subscribe, tracking assignment and revocation per partition.
+
+        ``on_assign``/``on_revoke`` are optional hooks called with the client's
+        ``TopicPartition`` list. Rebalance state is tracked here so both
+        consumer loops can leave a revoked partition's records uncommitted.
+        """
+        if self._subscribed:
+            return
+
+        def _assign(consumer: Any, partitions: Any) -> None:
+            self._revoked -= {
+                (item.topic, item.partition) for item in partitions
+            }
+            consumer.assign(partitions)
+            logger.debug("kafka assignment: %s", partitions)
+
+            if on_assign is not None:
+                on_assign(partitions)
+
+        def _revoke(consumer: Any, partitions: Any) -> None:
+            self._revoked |= {
+                (item.topic, item.partition) for item in partitions
+            }
+            logger.debug("kafka revocation: %s", partitions)
+
+            if on_revoke is not None:
+                on_revoke(partitions)
+
+        self._consumer.subscribe(
+            self._topics,
+            on_assign=_assign,
+            on_revoke=_revoke,
+        )
+        self._subscribed = True
+
+    def is_revoked(self, topic: str, partition: int) -> bool:
+        """Whether ``topic[partition]`` was revoked and not reassigned since."""
+        return (topic, partition) in self._revoked
+
+    def probe(self, timeout_s: float = 10.0) -> None:
+        """Raise unless the broker answers a metadata request."""
+        metadata = self._consumer.list_topics(timeout=timeout_s)
+
+        if metadata is None or not getattr(metadata, "brokers", None):
+            raise RuntimeError("Kafka metadata request returned no brokers.")
+
+    def topic_names(self, timeout_s: float = 10.0) -> frozenset[str]:
+        """The topic names in the broker's cluster metadata."""
+        metadata = self._consumer.list_topics(timeout=timeout_s)
+        topics = getattr(metadata, "topics", None) or {}
+        return frozenset(topics)
 
     def poll(self, timeout_s: float) -> list[KafkaRecord]:
         """Return records available within ``timeout_s`` (possibly empty)."""
@@ -77,11 +142,23 @@ class KafkaConsumerClient:
         error = message.error()
 
         if error is not None:
-            # A per-message error is surfaced, not swallowed: silently
-            # dropping it would skip the record without dead-lettering it.
+            if self._is_transient_metadata_error(error):
+                # The topic exists but this consumer's metadata does not carry
+                # it yet. No record was delivered, so nothing can be lost; the
+                # next poll re-reads metadata. Treating it as fatal would kill
+                # a consumer that starts a moment before its topic is visible.
+                # The wait is bounded, though: a permanently wrong topic name
+                # must end in a failing process, not an idle one.
+                logger.debug("Kafka topic metadata is not available yet: %s", error)
+                self._availability.record_unavailable(self._topics)
+                return []
+
+            # Any other per-message error is surfaced, not swallowed:
+            # silently dropping it would skip the record without
+            # dead-lettering it.
             raise self._map_poll_error(error)
 
-        self._pending.append(message)
+        self._availability.record_available()
 
         return [self._to_record(message)]
 
@@ -110,6 +187,18 @@ class KafkaConsumerClient:
         # synchronous=True: surface commit failure to the caller rather than
         # silently losing offsets.
         self._consumer.commit(offsets=offsets, asynchronous=False)
+
+    def seek(self, topic: str, partition: int, offset: int) -> None:
+        """Rewind one partition so a failed or deferred record is replayed."""
+        if self._closed:
+            raise RuntimeError("Cannot seek on a closed consumer")
+
+        if offset < 0:
+            raise ValueError("seek offset must not be negative")
+
+        self._consumer.seek(
+            self._client.TopicPartition(topic, partition, offset)
+        )
 
     def pause(self, topic: str, partition: int) -> None:
         """Stop fetching from a partition without revoking the assignment.
@@ -144,7 +233,6 @@ class KafkaConsumerClient:
             return
 
         self._closed = True
-        self._pending.clear()
 
         try:
             self._consumer.close()
@@ -173,6 +261,22 @@ class KafkaConsumerClient:
             timestamp_ms=timestamp_ms,
             headers=headers,
         )
+
+    @staticmethod
+    def _error_name(error: object) -> str:
+        name = getattr(error, "name", None)
+
+        if callable(name):
+            try:
+                return str(name())
+            except Exception:  # noqa: BLE001 - fall back to the text form
+                pass
+
+        return str(error)
+
+    @classmethod
+    def _is_transient_metadata_error(cls, error: object) -> bool:
+        return cls._error_name(error) in _TRANSIENT_METADATA_ERRORS
 
     @staticmethod
     def _map_poll_error(error: object) -> RuntimeError:

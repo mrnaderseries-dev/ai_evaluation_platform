@@ -7,6 +7,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from ai_eval_platform.datasets.lifecycle import finalize_dataset_version
 from ai_eval_platform.storage.models import (
     Agent,
     AgentVersion,
@@ -89,6 +90,8 @@ def seeded_evaluation_run(session) -> str:
             question="What is 2+2?",
         )
     )
+    session.flush()
+    finalize_dataset_version(session, "dsv-1")
     session.add(
         EvaluationRun(
             evaluation_run_id="erun-1",

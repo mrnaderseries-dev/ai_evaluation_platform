@@ -1,0 +1,2494 @@
+{
+  "0000": {
+    "checksum": "542e354b633032265868c809c10685ab6ceb2789bc6eca796acdafb0572b6bc4",
+    "objects": [
+      {
+        "kind": "table",
+        "name": "agent_behavior_events"
+      },
+      {
+        "kind": "table",
+        "name": "agent_policies"
+      },
+      {
+        "kind": "table",
+        "name": "agent_versions"
+      },
+      {
+        "kind": "table",
+        "name": "agents"
+      },
+      {
+        "kind": "table",
+        "name": "analyses"
+      },
+      {
+        "kind": "table",
+        "name": "artifacts"
+      },
+      {
+        "kind": "table",
+        "name": "context_events"
+      },
+      {
+        "kind": "table",
+        "name": "context_resources"
+      },
+      {
+        "kind": "table",
+        "name": "dataset_versions"
+      },
+      {
+        "kind": "table",
+        "name": "datasets"
+      },
+      {
+        "kind": "table",
+        "name": "differential_analyses"
+      },
+      {
+        "kind": "table",
+        "name": "drift_analyses"
+      },
+      {
+        "kind": "table",
+        "name": "evaluation_cases"
+      },
+      {
+        "kind": "table",
+        "name": "evaluation_results"
+      },
+      {
+        "kind": "table",
+        "name": "evaluation_runs"
+      },
+      {
+        "kind": "table",
+        "name": "event_observations"
+      },
+      {
+        "kind": "table",
+        "name": "events"
+      },
+      {
+        "kind": "table",
+        "name": "execution_events"
+      },
+      {
+        "kind": "table",
+        "name": "experiments"
+      },
+      {
+        "kind": "table",
+        "name": "lineage"
+      },
+      {
+        "kind": "table",
+        "name": "ml_models"
+      },
+      {
+        "kind": "table",
+        "name": "model_versions"
+      },
+      {
+        "kind": "table",
+        "name": "persisted_signals"
+      },
+      {
+        "kind": "table",
+        "name": "pipeline_components"
+      },
+      {
+        "kind": "table",
+        "name": "pipeline_versions"
+      },
+      {
+        "kind": "table",
+        "name": "policies"
+      },
+      {
+        "kind": "table",
+        "name": "policy_decisions"
+      },
+      {
+        "kind": "table",
+        "name": "policy_versions"
+      },
+      {
+        "kind": "table",
+        "name": "root_cause_analyses"
+      },
+      {
+        "kind": "table",
+        "name": "runs"
+      },
+      {
+        "kind": "table",
+        "name": "training_runs"
+      },
+      {
+        "kind": "index",
+        "name": "datasets_name_key"
+      },
+      {
+        "kind": "index",
+        "name": "differential_analyses_analysis_id_key"
+      },
+      {
+        "kind": "index",
+        "name": "drift_analyses_analysis_id_key"
+      },
+      {
+        "kind": "index",
+        "name": "ix_agent_behavior_events_behavior_type"
+      },
+      {
+        "kind": "index",
+        "name": "ix_agent_policies_effective"
+      },
+      {
+        "kind": "index",
+        "name": "ix_agent_versions_agent_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_agents_name"
+      },
+      {
+        "kind": "index",
+        "name": "ix_analyses_analysis_type"
+      },
+      {
+        "kind": "index",
+        "name": "ix_analyses_source_evaluation_run_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_artifacts_artifact_type"
+      },
+      {
+        "kind": "index",
+        "name": "ix_artifacts_content_hash"
+      },
+      {
+        "kind": "index",
+        "name": "ix_artifacts_created_by_run_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_artifacts_type_created"
+      },
+      {
+        "kind": "index",
+        "name": "ix_context_resource_identity"
+      },
+      {
+        "kind": "index",
+        "name": "ix_context_resources_context_event_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_context_resources_included_in_prompt"
+      },
+      {
+        "kind": "index",
+        "name": "ix_dataset_versions_dataset_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_evaluation_cases_dataset_version_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_evaluation_cases_task_type"
+      },
+      {
+        "kind": "index",
+        "name": "ix_evaluation_results_case_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_evaluation_results_evaluation_run_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_evaluation_results_failure_category"
+      },
+      {
+        "kind": "index",
+        "name": "ix_evaluation_results_metric_name"
+      },
+      {
+        "kind": "index",
+        "name": "ix_evaluation_results_passed"
+      },
+      {
+        "kind": "index",
+        "name": "ix_evaluation_results_run_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_evaluation_runs_agent_version_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_evaluation_runs_dataset_version_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_evaluation_runs_status"
+      },
+      {
+        "kind": "index",
+        "name": "ix_evaluation_runs_status_created"
+      },
+      {
+        "kind": "index",
+        "name": "ix_event_observations_agent_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_event_observations_run_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_event_observations_source_event_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_events_correlation"
+      },
+      {
+        "kind": "index",
+        "name": "ix_events_event_type"
+      },
+      {
+        "kind": "index",
+        "name": "ix_events_parent_event_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_events_run_time"
+      },
+      {
+        "kind": "index",
+        "name": "ix_events_step_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_events_type_time"
+      },
+      {
+        "kind": "index",
+        "name": "ix_execution_events_execution_type"
+      },
+      {
+        "kind": "index",
+        "name": "ix_execution_events_status"
+      },
+      {
+        "kind": "index",
+        "name": "ix_execution_events_tool_name"
+      },
+      {
+        "kind": "index",
+        "name": "ix_execution_tool_time"
+      },
+      {
+        "kind": "index",
+        "name": "ix_experiments_name"
+      },
+      {
+        "kind": "index",
+        "name": "ix_lineage_output"
+      },
+      {
+        "kind": "index",
+        "name": "ix_lineage_run_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_ml_models_model_type"
+      },
+      {
+        "kind": "index",
+        "name": "ix_model_versions_ml_model_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_model_versions_stage"
+      },
+      {
+        "kind": "index",
+        "name": "ix_observations_agent_time"
+      },
+      {
+        "kind": "index",
+        "name": "ix_observations_run_sequence"
+      },
+      {
+        "kind": "index",
+        "name": "ix_observations_type_time"
+      },
+      {
+        "kind": "index",
+        "name": "ix_persisted_signals_agent_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_persisted_signals_agent_time"
+      },
+      {
+        "kind": "index",
+        "name": "ix_persisted_signals_evaluation_run_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_persisted_signals_origin"
+      },
+      {
+        "kind": "index",
+        "name": "ix_persisted_signals_run_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_persisted_signals_scope"
+      },
+      {
+        "kind": "index",
+        "name": "ix_persisted_signals_signal_type"
+      },
+      {
+        "kind": "index",
+        "name": "ix_persisted_signals_source_event_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_persisted_signals_source_observation_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_persisted_signals_type_time"
+      },
+      {
+        "kind": "index",
+        "name": "ix_pipeline_components_pipeline_version_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_policies_policy_type"
+      },
+      {
+        "kind": "index",
+        "name": "ix_policy_decisions_event_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_policy_decisions_outcome"
+      },
+      {
+        "kind": "index",
+        "name": "ix_policy_decisions_outcome_time"
+      },
+      {
+        "kind": "index",
+        "name": "ix_policy_decisions_policy_time"
+      },
+      {
+        "kind": "index",
+        "name": "ix_policy_decisions_policy_version_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_policy_decisions_run_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_policy_versions_is_active"
+      },
+      {
+        "kind": "index",
+        "name": "ix_policy_versions_policy_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_root_cause_analyses_fingerprint"
+      },
+      {
+        "kind": "index",
+        "name": "ix_runs_agent_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_runs_agent_started"
+      },
+      {
+        "kind": "index",
+        "name": "ix_runs_agent_version_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_runs_external_run_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_runs_status"
+      },
+      {
+        "kind": "index",
+        "name": "ix_runs_status_started"
+      },
+      {
+        "kind": "index",
+        "name": "ix_runs_trace_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_training_runs_experiment_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_training_runs_model_version_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_training_runs_pipeline_version_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_training_runs_status"
+      },
+      {
+        "kind": "index",
+        "name": "ix_training_runs_status_started"
+      },
+      {
+        "kind": "index",
+        "name": "ml_models_name_key"
+      },
+      {
+        "kind": "index",
+        "name": "policies_name_key"
+      },
+      {
+        "kind": "index",
+        "name": "root_cause_analyses_analysis_id_key"
+      },
+      {
+        "kind": "index",
+        "name": "uq_agent_policy_binding"
+      },
+      {
+        "kind": "index",
+        "name": "uq_agent_version"
+      },
+      {
+        "kind": "index",
+        "name": "uq_case_external_id_per_version"
+      },
+      {
+        "kind": "index",
+        "name": "uq_dataset_version"
+      },
+      {
+        "kind": "index",
+        "name": "uq_evaluation_result_benchmark"
+      },
+      {
+        "kind": "index",
+        "name": "uq_evaluation_result_offline"
+      },
+      {
+        "kind": "index",
+        "name": "uq_evaluation_result_online"
+      },
+      {
+        "kind": "index",
+        "name": "uq_event_run_sequence"
+      },
+      {
+        "kind": "index",
+        "name": "uq_lineage_edge"
+      },
+      {
+        "kind": "index",
+        "name": "uq_ml_model_version"
+      },
+      {
+        "kind": "index",
+        "name": "uq_observation_source_projection"
+      },
+      {
+        "kind": "index",
+        "name": "uq_persisted_signal_source_projection"
+      },
+      {
+        "kind": "index",
+        "name": "uq_pipeline_component_key"
+      },
+      {
+        "kind": "index",
+        "name": "uq_pipeline_version"
+      },
+      {
+        "kind": "index",
+        "name": "uq_policy_version"
+      },
+      {
+        "kind": "index",
+        "name": "uq_root_cause_analyses_investigation"
+      },
+      {
+        "kind": "constraint",
+        "name": "agent_behavior_events_event_id_fkey",
+        "table": "agent_behavior_events"
+      },
+      {
+        "kind": "constraint",
+        "name": "agent_policies_agent_id_fkey",
+        "table": "agent_policies"
+      },
+      {
+        "kind": "constraint",
+        "name": "agent_policies_policy_version_id_fkey",
+        "table": "agent_policies"
+      },
+      {
+        "kind": "constraint",
+        "name": "uq_agent_policy_binding",
+        "table": "agent_policies"
+      },
+      {
+        "kind": "constraint",
+        "name": "agent_versions_agent_id_fkey",
+        "table": "agent_versions"
+      },
+      {
+        "kind": "constraint",
+        "name": "uq_agent_version",
+        "table": "agent_versions"
+      },
+      {
+        "kind": "constraint",
+        "name": "analyses_source_evaluation_run_id_fkey",
+        "table": "analyses"
+      },
+      {
+        "kind": "constraint",
+        "name": "artifacts_created_by_run_id_fkey",
+        "table": "artifacts"
+      },
+      {
+        "kind": "constraint",
+        "name": "context_events_event_id_fkey",
+        "table": "context_events"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_context_resource_rank_nonnegative",
+        "table": "context_resources"
+      },
+      {
+        "kind": "constraint",
+        "name": "context_resources_context_event_id_fkey",
+        "table": "context_resources"
+      },
+      {
+        "kind": "constraint",
+        "name": "dataset_versions_dataset_id_fkey",
+        "table": "dataset_versions"
+      },
+      {
+        "kind": "constraint",
+        "name": "uq_dataset_version",
+        "table": "dataset_versions"
+      },
+      {
+        "kind": "constraint",
+        "name": "datasets_name_key",
+        "table": "datasets"
+      },
+      {
+        "kind": "constraint",
+        "name": "differential_analyses_analysis_id_fkey",
+        "table": "differential_analyses"
+      },
+      {
+        "kind": "constraint",
+        "name": "differential_analyses_analysis_id_key",
+        "table": "differential_analyses"
+      },
+      {
+        "kind": "constraint",
+        "name": "differential_analyses_baseline_evaluation_run_id_fkey",
+        "table": "differential_analyses"
+      },
+      {
+        "kind": "constraint",
+        "name": "differential_analyses_candidate_evaluation_run_id_fkey",
+        "table": "differential_analyses"
+      },
+      {
+        "kind": "constraint",
+        "name": "drift_analyses_analysis_id_fkey",
+        "table": "drift_analyses"
+      },
+      {
+        "kind": "constraint",
+        "name": "drift_analyses_analysis_id_key",
+        "table": "drift_analyses"
+      },
+      {
+        "kind": "constraint",
+        "name": "evaluation_cases_dataset_version_id_fkey",
+        "table": "evaluation_cases"
+      },
+      {
+        "kind": "constraint",
+        "name": "uq_case_external_id_per_version",
+        "table": "evaluation_cases"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_evaluation_result_case_requires_run",
+        "table": "evaluation_results"
+      },
+      {
+        "kind": "constraint",
+        "name": "evaluation_results_case_id_fkey",
+        "table": "evaluation_results"
+      },
+      {
+        "kind": "constraint",
+        "name": "evaluation_results_evaluation_run_id_fkey",
+        "table": "evaluation_results"
+      },
+      {
+        "kind": "constraint",
+        "name": "evaluation_results_run_id_fkey",
+        "table": "evaluation_results"
+      },
+      {
+        "kind": "constraint",
+        "name": "evaluation_runs_agent_version_id_fkey",
+        "table": "evaluation_runs"
+      },
+      {
+        "kind": "constraint",
+        "name": "evaluation_runs_dataset_version_id_fkey",
+        "table": "evaluation_runs"
+      },
+      {
+        "kind": "constraint",
+        "name": "event_observations_agent_id_fkey",
+        "table": "event_observations"
+      },
+      {
+        "kind": "constraint",
+        "name": "event_observations_run_id_fkey",
+        "table": "event_observations"
+      },
+      {
+        "kind": "constraint",
+        "name": "event_observations_source_event_id_fkey",
+        "table": "event_observations"
+      },
+      {
+        "kind": "constraint",
+        "name": "uq_observation_source_projection",
+        "table": "event_observations"
+      },
+      {
+        "kind": "constraint",
+        "name": "events_parent_event_id_fkey",
+        "table": "events"
+      },
+      {
+        "kind": "constraint",
+        "name": "events_run_id_fkey",
+        "table": "events"
+      },
+      {
+        "kind": "constraint",
+        "name": "uq_event_run_sequence",
+        "table": "events"
+      },
+      {
+        "kind": "constraint",
+        "name": "execution_events_event_id_fkey",
+        "table": "execution_events"
+      },
+      {
+        "kind": "constraint",
+        "name": "lineage_input_artifact_id_fkey",
+        "table": "lineage"
+      },
+      {
+        "kind": "constraint",
+        "name": "lineage_output_artifact_id_fkey",
+        "table": "lineage"
+      },
+      {
+        "kind": "constraint",
+        "name": "lineage_run_id_fkey",
+        "table": "lineage"
+      },
+      {
+        "kind": "constraint",
+        "name": "uq_lineage_edge",
+        "table": "lineage"
+      },
+      {
+        "kind": "constraint",
+        "name": "ml_models_name_key",
+        "table": "ml_models"
+      },
+      {
+        "kind": "constraint",
+        "name": "model_versions_ml_model_id_fkey",
+        "table": "model_versions"
+      },
+      {
+        "kind": "constraint",
+        "name": "uq_ml_model_version",
+        "table": "model_versions"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_persisted_signal_scope",
+        "table": "persisted_signals"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_persisted_signal_shape",
+        "table": "persisted_signals"
+      },
+      {
+        "kind": "constraint",
+        "name": "persisted_signals_agent_id_fkey",
+        "table": "persisted_signals"
+      },
+      {
+        "kind": "constraint",
+        "name": "persisted_signals_evaluation_run_id_fkey",
+        "table": "persisted_signals"
+      },
+      {
+        "kind": "constraint",
+        "name": "persisted_signals_run_id_fkey",
+        "table": "persisted_signals"
+      },
+      {
+        "kind": "constraint",
+        "name": "persisted_signals_source_event_id_fkey",
+        "table": "persisted_signals"
+      },
+      {
+        "kind": "constraint",
+        "name": "persisted_signals_source_observation_id_fkey",
+        "table": "persisted_signals"
+      },
+      {
+        "kind": "constraint",
+        "name": "pipeline_components_pipeline_version_id_fkey",
+        "table": "pipeline_components"
+      },
+      {
+        "kind": "constraint",
+        "name": "uq_pipeline_component_key",
+        "table": "pipeline_components"
+      },
+      {
+        "kind": "constraint",
+        "name": "uq_pipeline_version",
+        "table": "pipeline_versions"
+      },
+      {
+        "kind": "constraint",
+        "name": "policies_name_key",
+        "table": "policies"
+      },
+      {
+        "kind": "constraint",
+        "name": "policy_decisions_event_id_fkey",
+        "table": "policy_decisions"
+      },
+      {
+        "kind": "constraint",
+        "name": "policy_decisions_policy_version_id_fkey",
+        "table": "policy_decisions"
+      },
+      {
+        "kind": "constraint",
+        "name": "policy_decisions_run_id_fkey",
+        "table": "policy_decisions"
+      },
+      {
+        "kind": "constraint",
+        "name": "policy_versions_policy_id_fkey",
+        "table": "policy_versions"
+      },
+      {
+        "kind": "constraint",
+        "name": "uq_policy_version",
+        "table": "policy_versions"
+      },
+      {
+        "kind": "constraint",
+        "name": "root_cause_analyses_analysis_id_fkey",
+        "table": "root_cause_analyses"
+      },
+      {
+        "kind": "constraint",
+        "name": "root_cause_analyses_analysis_id_key",
+        "table": "root_cause_analyses"
+      },
+      {
+        "kind": "constraint",
+        "name": "runs_agent_id_fkey",
+        "table": "runs"
+      },
+      {
+        "kind": "constraint",
+        "name": "runs_agent_version_id_fkey",
+        "table": "runs"
+      },
+      {
+        "kind": "constraint",
+        "name": "training_runs_experiment_id_fkey",
+        "table": "training_runs"
+      },
+      {
+        "kind": "constraint",
+        "name": "training_runs_model_version_id_fkey",
+        "table": "training_runs"
+      },
+      {
+        "kind": "constraint",
+        "name": "training_runs_pipeline_version_id_fkey",
+        "table": "training_runs"
+      }
+    ]
+  },
+  "0001": {
+    "checksum": "45062ad773de1fd796cf1fc1f416eeec0e71e3ee9346fd02859b08e3945c109c",
+    "objects": [
+      {
+        "kind": "column",
+        "name": "dedupe_key",
+        "table": "persisted_signals"
+      },
+      {
+        "kind": "column",
+        "name": "monitoring_claim_expires_at",
+        "table": "runs"
+      },
+      {
+        "kind": "column",
+        "name": "monitoring_claim_id",
+        "table": "runs"
+      },
+      {
+        "kind": "column",
+        "name": "monitoring_completed_at",
+        "table": "runs"
+      },
+      {
+        "kind": "index",
+        "name": "uq_persisted_signals_dedupe_key"
+      }
+    ]
+  },
+  "0002": {
+    "checksum": "1195d3991a3b9485b5e34bd3ba40f0a2323f8e040875480447bc3854f88b156f",
+    "objects": [
+      {
+        "kind": "table",
+        "name": "evidence_records"
+      },
+      {
+        "kind": "table",
+        "name": "persisted_relationships"
+      },
+      {
+        "kind": "table",
+        "name": "relationship_evidence"
+      },
+      {
+        "kind": "index",
+        "name": "ix_evidence_agent_observed"
+      },
+      {
+        "kind": "index",
+        "name": "ix_evidence_domain_observed"
+      },
+      {
+        "kind": "index",
+        "name": "ix_evidence_evaluation_run"
+      },
+      {
+        "kind": "index",
+        "name": "ix_evidence_run"
+      },
+      {
+        "kind": "index",
+        "name": "ix_evidence_subject_observed"
+      },
+      {
+        "kind": "index",
+        "name": "ix_evidence_system_observed"
+      },
+      {
+        "kind": "index",
+        "name": "ix_relationship_evidence_evidence"
+      },
+      {
+        "kind": "index",
+        "name": "ix_relationship_status_discovered"
+      },
+      {
+        "kind": "index",
+        "name": "ix_relationship_type_discovered"
+      },
+      {
+        "kind": "index",
+        "name": "uq_relationship_analysis_key"
+      },
+      {
+        "kind": "index",
+        "name": "uq_relationship_evidence_role"
+      },
+      {
+        "kind": "constraint",
+        "name": "persisted_relationships_analysis_id_fkey",
+        "table": "persisted_relationships"
+      },
+      {
+        "kind": "constraint",
+        "name": "persisted_relationships_status_check",
+        "table": "persisted_relationships"
+      },
+      {
+        "kind": "constraint",
+        "name": "uq_relationship_analysis_key",
+        "table": "persisted_relationships"
+      },
+      {
+        "kind": "constraint",
+        "name": "relationship_evidence_evidence_id_fkey",
+        "table": "relationship_evidence"
+      },
+      {
+        "kind": "constraint",
+        "name": "relationship_evidence_relationship_id_fkey",
+        "table": "relationship_evidence"
+      },
+      {
+        "kind": "constraint",
+        "name": "relationship_evidence_role_check",
+        "table": "relationship_evidence"
+      },
+      {
+        "kind": "constraint",
+        "name": "uq_relationship_evidence_role",
+        "table": "relationship_evidence"
+      }
+    ]
+  },
+  "0003": {
+    "checksum": "baeb76bf0519a5f16dfc855910baae3abcd295b29fd648a21b2a2c35aa7b4690",
+    "objects": [
+      {
+        "kind": "column",
+        "name": "algorithm_name",
+        "table": "root_cause_analyses"
+      },
+      {
+        "kind": "column",
+        "name": "algorithm_version",
+        "table": "root_cause_analyses"
+      },
+      {
+        "kind": "column",
+        "name": "conclusion_level",
+        "table": "root_cause_analyses"
+      },
+      {
+        "kind": "column",
+        "name": "conclusion_type",
+        "table": "root_cause_analyses"
+      },
+      {
+        "kind": "column",
+        "name": "report_json",
+        "table": "root_cause_analyses"
+      },
+      {
+        "kind": "column",
+        "name": "scope_json",
+        "table": "root_cause_analyses"
+      }
+    ]
+  },
+  "0004": {
+    "checksum": "c1c221ec28951bb28b452863d69cc04dc5d0a31e21f8b05e4632895b63c9efcd",
+    "objects": [
+      {
+        "kind": "table",
+        "name": "outbox_events"
+      },
+      {
+        "kind": "index",
+        "name": "ix_outbox_aggregate"
+      },
+      {
+        "kind": "index",
+        "name": "ix_outbox_status_created"
+      }
+    ]
+  },
+  "0005": {
+    "checksum": "9e0f6b177802f27d03149f54ba5a9cb36a110832d7f1e417eaaa302c37b3c376",
+    "objects": [
+      {
+        "kind": "table",
+        "name": "evaluation_plans"
+      },
+      {
+        "kind": "table",
+        "name": "evidence_bundles"
+      },
+      {
+        "kind": "table",
+        "name": "plan_executions"
+      },
+      {
+        "kind": "column",
+        "name": "evidence_bundle_id",
+        "table": "policy_decisions"
+      },
+      {
+        "kind": "column",
+        "name": "plan_id",
+        "table": "policy_decisions"
+      },
+      {
+        "kind": "index",
+        "name": "ix_evaluation_plans_agent_created"
+      },
+      {
+        "kind": "index",
+        "name": "ix_evaluation_plans_agent_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_evaluation_plans_change"
+      },
+      {
+        "kind": "index",
+        "name": "ix_evaluation_plans_status"
+      },
+      {
+        "kind": "index",
+        "name": "ix_evidence_bundles_execution_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_evidence_bundles_plan"
+      },
+      {
+        "kind": "index",
+        "name": "ix_evidence_bundles_plan_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_plan_executions_plan"
+      },
+      {
+        "kind": "index",
+        "name": "ix_plan_executions_plan_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_plan_executions_status"
+      },
+      {
+        "kind": "index",
+        "name": "ix_policy_decisions_bundle"
+      },
+      {
+        "kind": "index",
+        "name": "ix_policy_decisions_plan"
+      },
+      {
+        "kind": "index",
+        "name": "uq_plan_executions_idempotency_key"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_evaluation_plan_status",
+        "table": "evaluation_plans"
+      },
+      {
+        "kind": "constraint",
+        "name": "evidence_bundles_execution_id_fkey",
+        "table": "evidence_bundles"
+      },
+      {
+        "kind": "constraint",
+        "name": "evidence_bundles_plan_id_fkey",
+        "table": "evidence_bundles"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_plan_execution_status",
+        "table": "plan_executions"
+      },
+      {
+        "kind": "constraint",
+        "name": "plan_executions_plan_id_fkey",
+        "table": "plan_executions"
+      },
+      {
+        "kind": "constraint",
+        "name": "policy_decisions_evidence_bundle_id_fkey",
+        "table": "policy_decisions"
+      }
+    ]
+  },
+  "0006": {
+    "checksum": "d7af053d113b6974b76e575d7621aa9b922e969cd1645cbb5bccceda071a1203",
+    "objects": [
+      {
+        "kind": "table",
+        "name": "deployment_artifacts"
+      },
+      {
+        "kind": "table",
+        "name": "deployment_authorizations"
+      },
+      {
+        "kind": "table",
+        "name": "deployment_environments"
+      },
+      {
+        "kind": "table",
+        "name": "deployment_steps"
+      },
+      {
+        "kind": "table",
+        "name": "deployments"
+      },
+      {
+        "kind": "table",
+        "name": "evaluation_component_states"
+      },
+      {
+        "kind": "table",
+        "name": "expected_evaluation_matrices"
+      },
+      {
+        "kind": "index",
+        "name": "deployment_artifacts_agent_version_id_key"
+      },
+      {
+        "kind": "index",
+        "name": "deployment_environments_name_key"
+      },
+      {
+        "kind": "index",
+        "name": "ix_component_states_matrix"
+      },
+      {
+        "kind": "index",
+        "name": "ix_deployment_artifacts_agent_version_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_deployment_authorizations_plan_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_deployment_authorizations_policy_decision_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_deployment_steps_deployment_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_deployments_authorization"
+      },
+      {
+        "kind": "index",
+        "name": "ix_deployments_environment_time"
+      },
+      {
+        "kind": "index",
+        "name": "ix_evaluation_component_states_matrix_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_expected_evaluation_matrices_execution_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_expected_evaluation_matrices_plan_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_expected_matrices_execution"
+      },
+      {
+        "kind": "index",
+        "name": "ix_expected_matrices_plan"
+      },
+      {
+        "kind": "index",
+        "name": "uq_authorization_decision_environment"
+      },
+      {
+        "kind": "index",
+        "name": "uq_component_state_per_matrix"
+      },
+      {
+        "kind": "index",
+        "name": "uq_deployment_step_sequence"
+      },
+      {
+        "kind": "constraint",
+        "name": "deployment_artifacts_agent_version_id_fkey",
+        "table": "deployment_artifacts"
+      },
+      {
+        "kind": "constraint",
+        "name": "deployment_artifacts_agent_version_id_key",
+        "table": "deployment_artifacts"
+      },
+      {
+        "kind": "constraint",
+        "name": "deployment_authorizations_artifact_id_fkey",
+        "table": "deployment_authorizations"
+      },
+      {
+        "kind": "constraint",
+        "name": "deployment_authorizations_environment_id_fkey",
+        "table": "deployment_authorizations"
+      },
+      {
+        "kind": "constraint",
+        "name": "deployment_authorizations_evidence_bundle_id_fkey",
+        "table": "deployment_authorizations"
+      },
+      {
+        "kind": "constraint",
+        "name": "deployment_authorizations_policy_decision_id_fkey",
+        "table": "deployment_authorizations"
+      },
+      {
+        "kind": "constraint",
+        "name": "uq_authorization_decision_environment",
+        "table": "deployment_authorizations"
+      },
+      {
+        "kind": "constraint",
+        "name": "deployment_environments_current_artifact_id_fkey",
+        "table": "deployment_environments"
+      },
+      {
+        "kind": "constraint",
+        "name": "deployment_environments_name_key",
+        "table": "deployment_environments"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_deployment_step_percentage",
+        "table": "deployment_steps"
+      },
+      {
+        "kind": "constraint",
+        "name": "deployment_steps_artifact_id_fkey",
+        "table": "deployment_steps"
+      },
+      {
+        "kind": "constraint",
+        "name": "deployment_steps_deployment_id_fkey",
+        "table": "deployment_steps"
+      },
+      {
+        "kind": "constraint",
+        "name": "uq_deployment_step_sequence",
+        "table": "deployment_steps"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_deployment_status",
+        "table": "deployments"
+      },
+      {
+        "kind": "constraint",
+        "name": "deployments_artifact_id_fkey",
+        "table": "deployments"
+      },
+      {
+        "kind": "constraint",
+        "name": "deployments_authorization_id_fkey",
+        "table": "deployments"
+      },
+      {
+        "kind": "constraint",
+        "name": "deployments_environment_id_fkey",
+        "table": "deployments"
+      },
+      {
+        "kind": "constraint",
+        "name": "deployments_previous_artifact_id_fkey",
+        "table": "deployments"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_component_state_status",
+        "table": "evaluation_component_states"
+      },
+      {
+        "kind": "constraint",
+        "name": "evaluation_component_states_matrix_id_fkey",
+        "table": "evaluation_component_states"
+      },
+      {
+        "kind": "constraint",
+        "name": "uq_component_state_per_matrix",
+        "table": "evaluation_component_states"
+      },
+      {
+        "kind": "constraint",
+        "name": "expected_evaluation_matrices_execution_id_fkey",
+        "table": "expected_evaluation_matrices"
+      },
+      {
+        "kind": "constraint",
+        "name": "expected_evaluation_matrices_plan_id_fkey",
+        "table": "expected_evaluation_matrices"
+      }
+    ]
+  },
+  "0007": {
+    "checksum": "07eab2ae3f0d323b26fd92123141e9552a4c26b0eebd2b09891404cab36807a5",
+    "objects": [
+      {
+        "kind": "column",
+        "name": "policy_content_hash",
+        "table": "expected_evaluation_matrices"
+      },
+      {
+        "kind": "index",
+        "name": "uq_active_deployment_per_authorization"
+      },
+      {
+        "kind": "index",
+        "name": "uq_active_deployment_per_environment"
+      },
+      {
+        "kind": "index",
+        "name": "uq_plan_executions_running"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_deployment_step_status",
+        "table": "deployment_steps"
+      }
+    ]
+  },
+  "0008": {
+    "checksum": "e13e01080f312fa2c8e47035cf4abbc182419966d99f842401231b01c4fcf98a",
+    "objects": [
+      {
+        "kind": "column",
+        "name": "attempt_count",
+        "table": "evaluation_component_states"
+      },
+      {
+        "kind": "column",
+        "name": "error_category",
+        "table": "evaluation_component_states"
+      },
+      {
+        "kind": "column",
+        "name": "evidence_references",
+        "table": "evaluation_component_states"
+      },
+      {
+        "kind": "column",
+        "name": "input_fingerprint",
+        "table": "evaluation_component_states"
+      },
+      {
+        "kind": "column",
+        "name": "output_signal_ids",
+        "table": "evaluation_component_states"
+      }
+    ]
+  },
+  "0009": {
+    "checksum": "f5ce39ac886c5d6af0a1eb20ec77b9d6bca402df99b5a0f952f0aa629f00b64e",
+    "objects": [
+      {
+        "kind": "column",
+        "name": "lease_expires_at",
+        "table": "plan_executions"
+      },
+      {
+        "kind": "column",
+        "name": "lease_owner",
+        "table": "plan_executions"
+      },
+      {
+        "kind": "index",
+        "name": "ix_plan_executions_expired_lease"
+      }
+    ]
+  },
+  "0010": {
+    "checksum": "0dfe725df0f740d21b0ac0d575dee3344ded79472188f2bc356bc531258032a2",
+    "objects": [
+      {
+        "kind": "table",
+        "name": "agent_version_artifacts"
+      },
+      {
+        "kind": "index",
+        "name": "ix_agent_version_artifacts_agent_version_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_agent_version_artifacts_fingerprint"
+      },
+      {
+        "kind": "index",
+        "name": "uq_agent_version_artifact"
+      },
+      {
+        "kind": "constraint",
+        "name": "agent_version_artifacts_agent_version_id_fkey",
+        "table": "agent_version_artifacts"
+      },
+      {
+        "kind": "constraint",
+        "name": "uq_agent_version_artifact",
+        "table": "agent_version_artifacts"
+      }
+    ]
+  },
+  "0011": {
+    "checksum": "125f1339d1a1ea3e4c3b91ec2c9d64ec4e988a51f876c311552fe8620e17a378",
+    "objects": [
+      {
+        "kind": "column",
+        "name": "claim_owner",
+        "table": "outbox_events"
+      },
+      {
+        "kind": "column",
+        "name": "claim_expires_at",
+        "table": "outbox_events"
+      },
+      {
+        "kind": "index",
+        "name": "ix_outbox_claim_expiry"
+      }
+    ]
+  },
+  "0012": {
+    "checksum": "b37660774aff4779d192ba7e3657c03174ecaf4bdd50cebeb383a6a43f1b2e1c",
+    "objects": [
+      {
+        "kind": "column",
+        "name": "attempt_count",
+        "table": "plan_executions"
+      },
+      {
+        "kind": "column",
+        "name": "max_attempts",
+        "table": "plan_executions"
+      },
+      {
+        "kind": "column",
+        "name": "available_at",
+        "table": "plan_executions"
+      },
+      {
+        "kind": "index",
+        "name": "ix_plan_executions_claimable"
+      },
+      {
+        "kind": "index",
+        "name": "uq_plan_executions_active"
+      }
+    ]
+  },
+  "0013": {
+    "checksum": "1737f662f7a71b834b86281e2d4b21dd768b02e6214664dc40b32fc855b3095c",
+    "objects": [
+      {
+        "kind": "table",
+        "name": "tenants"
+      },
+      {
+        "kind": "table",
+        "name": "users"
+      },
+      {
+        "kind": "table",
+        "name": "oidc_identities"
+      },
+      {
+        "kind": "table",
+        "name": "memberships"
+      },
+      {
+        "kind": "table",
+        "name": "sessions"
+      },
+      {
+        "kind": "table",
+        "name": "invitations"
+      },
+      {
+        "kind": "table",
+        "name": "oidc_login_attempts"
+      },
+      {
+        "kind": "table",
+        "name": "security_audit_events"
+      },
+      {
+        "kind": "table",
+        "name": "ownership_attestations"
+      },
+      {
+        "kind": "column",
+        "table": "tenants",
+        "name": "tenant_id"
+      },
+      {
+        "kind": "column",
+        "table": "tenants",
+        "name": "slug"
+      },
+      {
+        "kind": "column",
+        "table": "tenants",
+        "name": "name"
+      },
+      {
+        "kind": "column",
+        "table": "tenants",
+        "name": "status"
+      },
+      {
+        "kind": "column",
+        "table": "tenants",
+        "name": "created_at"
+      },
+      {
+        "kind": "column",
+        "table": "tenants",
+        "name": "updated_at"
+      },
+      {
+        "kind": "column",
+        "table": "users",
+        "name": "user_id"
+      },
+      {
+        "kind": "column",
+        "table": "users",
+        "name": "display_name"
+      },
+      {
+        "kind": "column",
+        "table": "users",
+        "name": "status"
+      },
+      {
+        "kind": "column",
+        "table": "users",
+        "name": "last_seen_at"
+      },
+      {
+        "kind": "column",
+        "table": "oidc_identities",
+        "name": "identity_id"
+      },
+      {
+        "kind": "column",
+        "table": "oidc_identities",
+        "name": "user_id"
+      },
+      {
+        "kind": "column",
+        "table": "oidc_identities",
+        "name": "issuer"
+      },
+      {
+        "kind": "column",
+        "table": "oidc_identities",
+        "name": "subject"
+      },
+      {
+        "kind": "column",
+        "table": "oidc_identities",
+        "name": "email"
+      },
+      {
+        "kind": "column",
+        "table": "oidc_identities",
+        "name": "email_verified"
+      },
+      {
+        "kind": "column",
+        "table": "memberships",
+        "name": "membership_id"
+      },
+      {
+        "kind": "column",
+        "table": "memberships",
+        "name": "tenant_id"
+      },
+      {
+        "kind": "column",
+        "table": "memberships",
+        "name": "user_id"
+      },
+      {
+        "kind": "column",
+        "table": "memberships",
+        "name": "role"
+      },
+      {
+        "kind": "column",
+        "table": "memberships",
+        "name": "status"
+      },
+      {
+        "kind": "column",
+        "table": "sessions",
+        "name": "session_id"
+      },
+      {
+        "kind": "column",
+        "table": "sessions",
+        "name": "user_id"
+      },
+      {
+        "kind": "column",
+        "table": "sessions",
+        "name": "identity_id"
+      },
+      {
+        "kind": "column",
+        "table": "sessions",
+        "name": "token_hash"
+      },
+      {
+        "kind": "column",
+        "table": "sessions",
+        "name": "issued_at"
+      },
+      {
+        "kind": "column",
+        "table": "sessions",
+        "name": "expires_at"
+      },
+      {
+        "kind": "column",
+        "table": "sessions",
+        "name": "revoked_at"
+      },
+      {
+        "kind": "column",
+        "table": "invitations",
+        "name": "invitation_id"
+      },
+      {
+        "kind": "column",
+        "table": "invitations",
+        "name": "tenant_id"
+      },
+      {
+        "kind": "column",
+        "table": "invitations",
+        "name": "email"
+      },
+      {
+        "kind": "column",
+        "table": "invitations",
+        "name": "role"
+      },
+      {
+        "kind": "column",
+        "table": "invitations",
+        "name": "token_hash"
+      },
+      {
+        "kind": "column",
+        "table": "invitations",
+        "name": "expires_at"
+      },
+      {
+        "kind": "column",
+        "table": "invitations",
+        "name": "accepted_at"
+      },
+      {
+        "kind": "column",
+        "table": "oidc_login_attempts",
+        "name": "attempt_id"
+      },
+      {
+        "kind": "column",
+        "table": "oidc_login_attempts",
+        "name": "state_hash"
+      },
+      {
+        "kind": "column",
+        "table": "oidc_login_attempts",
+        "name": "nonce"
+      },
+      {
+        "kind": "column",
+        "table": "oidc_login_attempts",
+        "name": "code_verifier"
+      },
+      {
+        "kind": "column",
+        "table": "oidc_login_attempts",
+        "name": "redirect_uri"
+      },
+      {
+        "kind": "column",
+        "table": "oidc_login_attempts",
+        "name": "expires_at"
+      },
+      {
+        "kind": "column",
+        "table": "oidc_login_attempts",
+        "name": "consumed_at"
+      },
+      {
+        "kind": "column",
+        "table": "security_audit_events",
+        "name": "audit_id"
+      },
+      {
+        "kind": "column",
+        "table": "security_audit_events",
+        "name": "tenant_id"
+      },
+      {
+        "kind": "column",
+        "table": "security_audit_events",
+        "name": "actor_type"
+      },
+      {
+        "kind": "column",
+        "table": "security_audit_events",
+        "name": "actor_id"
+      },
+      {
+        "kind": "column",
+        "table": "security_audit_events",
+        "name": "actor_label"
+      },
+      {
+        "kind": "column",
+        "table": "security_audit_events",
+        "name": "action"
+      },
+      {
+        "kind": "column",
+        "table": "security_audit_events",
+        "name": "target_type"
+      },
+      {
+        "kind": "column",
+        "table": "security_audit_events",
+        "name": "target_id"
+      },
+      {
+        "kind": "column",
+        "table": "security_audit_events",
+        "name": "outcome"
+      },
+      {
+        "kind": "column",
+        "table": "security_audit_events",
+        "name": "detail"
+      },
+      {
+        "kind": "column",
+        "table": "security_audit_events",
+        "name": "created_at"
+      },
+      {
+        "kind": "column",
+        "table": "ownership_attestations",
+        "name": "attestation_id"
+      },
+      {
+        "kind": "column",
+        "table": "ownership_attestations",
+        "name": "tenant_id"
+      },
+      {
+        "kind": "column",
+        "table": "ownership_attestations",
+        "name": "entity_type"
+      },
+      {
+        "kind": "column",
+        "table": "ownership_attestations",
+        "name": "entity_id"
+      },
+      {
+        "kind": "column",
+        "table": "ownership_attestations",
+        "name": "approved_by"
+      },
+      {
+        "kind": "column",
+        "table": "ownership_attestations",
+        "name": "approved_at"
+      },
+      {
+        "kind": "column",
+        "table": "ownership_attestations",
+        "name": "evidence_reference"
+      },
+      {
+        "kind": "index",
+        "name": "ix_tenants_slug"
+      },
+      {
+        "kind": "index",
+        "name": "ix_oidc_identities_user_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_memberships_tenant_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_memberships_user_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_memberships_tenant_role_status"
+      },
+      {
+        "kind": "index",
+        "name": "ix_sessions_user_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_sessions_user_expires"
+      },
+      {
+        "kind": "index",
+        "name": "ix_invitations_tenant_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_invitations_tenant_email"
+      },
+      {
+        "kind": "index",
+        "name": "ix_security_audit_events_tenant_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_security_audit_tenant_created"
+      },
+      {
+        "kind": "index",
+        "name": "ix_security_audit_action_created"
+      },
+      {
+        "kind": "index",
+        "name": "ix_ownership_attestations_tenant_id"
+      },
+      {
+        "kind": "constraint",
+        "table": "tenants",
+        "name": "ck_tenants_status"
+      },
+      {
+        "kind": "constraint",
+        "table": "tenants",
+        "name": "ck_tenants_slug_length"
+      },
+      {
+        "kind": "constraint",
+        "table": "users",
+        "name": "ck_users_status"
+      },
+      {
+        "kind": "constraint",
+        "table": "oidc_identities",
+        "name": "uq_oidc_identity_subject"
+      },
+      {
+        "kind": "constraint",
+        "table": "memberships",
+        "name": "uq_membership_tenant_user"
+      },
+      {
+        "kind": "constraint",
+        "table": "memberships",
+        "name": "ck_memberships_role"
+      },
+      {
+        "kind": "constraint",
+        "table": "memberships",
+        "name": "ck_memberships_status"
+      },
+      {
+        "kind": "constraint",
+        "table": "sessions",
+        "name": "uq_sessions_token_hash"
+      },
+      {
+        "kind": "constraint",
+        "table": "invitations",
+        "name": "uq_invitations_token_hash"
+      },
+      {
+        "kind": "constraint",
+        "table": "invitations",
+        "name": "ck_invitations_role"
+      },
+      {
+        "kind": "constraint",
+        "table": "oidc_login_attempts",
+        "name": "uq_oidc_login_attempt_state"
+      },
+      {
+        "kind": "constraint",
+        "table": "security_audit_events",
+        "name": "ck_security_audit_actor_type"
+      },
+      {
+        "kind": "constraint",
+        "table": "security_audit_events",
+        "name": "ck_security_audit_outcome"
+      },
+      {
+        "kind": "constraint",
+        "table": "ownership_attestations",
+        "name": "uq_ownership_attestation_entity"
+      }
+    ]
+  },
+  "0014": {
+    "checksum": "eb0f522d2fdbb9622ef974cbb0ca8422953ec66b4cb5f3831806d4933724087f",
+    "objects": [
+      {
+        "kind": "column",
+        "table": "agents",
+        "name": "tenant_id"
+      },
+      {
+        "kind": "column",
+        "table": "agent_versions",
+        "name": "tenant_id"
+      },
+      {
+        "kind": "column",
+        "table": "runs",
+        "name": "tenant_id"
+      },
+      {
+        "kind": "column",
+        "table": "events",
+        "name": "tenant_id"
+      },
+      {
+        "kind": "column",
+        "table": "event_observations",
+        "name": "tenant_id"
+      },
+      {
+        "kind": "column",
+        "table": "persisted_signals",
+        "name": "tenant_id"
+      },
+      {
+        "kind": "column",
+        "table": "datasets",
+        "name": "tenant_id"
+      },
+      {
+        "kind": "column",
+        "table": "dataset_versions",
+        "name": "tenant_id"
+      },
+      {
+        "kind": "column",
+        "table": "evaluation_cases",
+        "name": "tenant_id"
+      },
+      {
+        "kind": "column",
+        "table": "evaluation_runs",
+        "name": "tenant_id"
+      },
+      {
+        "kind": "column",
+        "table": "evaluation_results",
+        "name": "tenant_id"
+      },
+      {
+        "kind": "column",
+        "table": "evaluation_plans",
+        "name": "tenant_id"
+      },
+      {
+        "kind": "column",
+        "table": "plan_executions",
+        "name": "tenant_id"
+      },
+      {
+        "kind": "column",
+        "table": "evidence_bundles",
+        "name": "tenant_id"
+      },
+      {
+        "kind": "column",
+        "table": "policy_decisions",
+        "name": "tenant_id"
+      },
+      {
+        "kind": "column",
+        "table": "differential_analyses",
+        "name": "tenant_id"
+      },
+      {
+        "kind": "column",
+        "table": "root_cause_analyses",
+        "name": "tenant_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_agents_tenant_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_agent_versions_tenant_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_runs_tenant_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_events_tenant_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_event_observations_tenant_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_persisted_signals_tenant_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_datasets_tenant_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_dataset_versions_tenant_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_evaluation_cases_tenant_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_evaluation_runs_tenant_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_evaluation_results_tenant_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_evaluation_plans_tenant_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_plan_executions_tenant_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_evidence_bundles_tenant_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_policy_decisions_tenant_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_differential_analyses_tenant_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_root_cause_analyses_tenant_id"
+      }
+    ]
+  },
+  "0015": {
+    "checksum": "031b11d106a57b03518c2df768850141e4473226e758b384e573839f3cf56ed8",
+    "objects": [
+      {
+        "kind": "index",
+        "name": "uq_policy_decision_bundle_version"
+      }
+    ]
+  },
+  "0016": {
+    "checksum": "f7d13576fb71e4e5843413841ed246f4aaf201c51c8f9686e6ded5d89cef1fd4",
+    "objects": [
+      {
+        "kind": "column",
+        "table": "plan_executions",
+        "name": "lease_token"
+      }
+    ]
+  },
+  "0017": {
+    "checksum": "0e5967b5a1e8fd421a7d84b005933b71bc3475922fcd4dc72d6c27d940367a4a",
+    "objects": [
+      {
+        "kind": "column",
+        "table": "agent_versions",
+        "name": "parent_version_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_agent_versions_parent_version_id"
+      }
+    ]
+  },
+  "0018": {
+    "checksum": "d750802ec2c2471de0af7a45e44162a6aa4adbfeb7de216a984081c844f4f221",
+    "objects": [
+      {
+        "kind": "table",
+        "name": "evaluator_manifests"
+      },
+      {
+        "kind": "index",
+        "name": "ix_evaluator_manifests_metric_name"
+      },
+      {
+        "kind": "column",
+        "table": "evaluation_runs",
+        "name": "evaluator_set_hash"
+      },
+      {
+        "kind": "index",
+        "name": "ix_evaluation_runs_evaluator_set_hash"
+      },
+      {
+        "kind": "column",
+        "table": "evaluation_results",
+        "name": "evaluator_manifest_hash"
+      },
+      {
+        "kind": "index",
+        "name": "ix_evaluation_results_evaluator_manifest_hash"
+      }
+    ]
+  },
+  "0019": {
+    "checksum": "35d5861664808318908a267019952d6ea2c59ea1f8b12b3df600364a44ba33cf",
+    "objects": [
+      {
+        "kind": "column",
+        "table": "policy_decisions",
+        "name": "decision_semantics_version"
+      }
+    ]
+  },
+  "0020": {
+    "checksum": "24708c691cae23eed2fe7bda027a67f59b15b2872c0ae4f2663e35580b04b220",
+    "objects": [
+      {
+        "kind": "table",
+        "name": "statistical_gate_evidence"
+      },
+      {
+        "kind": "index",
+        "name": "ix_statistical_gate_evidence_content_hash"
+      },
+      {
+        "kind": "index",
+        "name": "ix_statistical_gate_evidence_tenant_id"
+      }
+    ]
+  },
+  "0021": {
+    "checksum": "0e473b464606aa429e5c59a32152e952350dd5866146a678f0d10e4a3978b061",
+    "objects": [
+      {
+        "kind": "table",
+        "name": "case_outcomes"
+      },
+      {
+        "kind": "index",
+        "name": "ix_case_outcomes_tenant_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_case_outcomes_evidence_bundle_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_case_outcomes_run_case"
+      },
+      {
+        "kind": "index",
+        "name": "ix_case_outcomes_content_hash"
+      },
+      {
+        "kind": "constraint",
+        "name": "uq_case_outcomes_bundle_run_case_revision",
+        "table": "case_outcomes"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_case_outcomes_revision_positive",
+        "table": "case_outcomes"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_case_outcomes_risk",
+        "table": "case_outcomes"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_case_outcomes_outcome",
+        "table": "case_outcomes"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_case_outcomes_judge_risk_level",
+        "table": "case_outcomes"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_case_outcomes_validated_has_record",
+        "table": "case_outcomes"
+      }
+    ]
+  },
+  "0022": {
+    "checksum": "c3b455e78a78afb735703efe0ca2c13b12debbf71950e57861f70fa6b9b94204",
+    "objects": [
+      {
+        "kind": "table",
+        "name": "judge_validation_item_sets"
+      },
+      {
+        "kind": "table",
+        "name": "judge_validation_label_sets"
+      },
+      {
+        "kind": "table",
+        "name": "judge_validation_studies"
+      },
+      {
+        "kind": "table",
+        "name": "judge_validation_item_set_exposures"
+      },
+      {
+        "kind": "table",
+        "name": "judge_validation_records"
+      },
+      {
+        "kind": "index",
+        "name": "ix_judge_validation_item_sets_tenant_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_judge_validation_item_sets_content_hash"
+      },
+      {
+        "kind": "index",
+        "name": "ix_judge_validation_label_sets_tenant_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_judge_validation_label_sets_item_set_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_judge_validation_label_sets_label_content_hash"
+      },
+      {
+        "kind": "index",
+        "name": "ix_judge_validation_studies_tenant_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_judge_validation_studies_manifest_hash"
+      },
+      {
+        "kind": "index",
+        "name": "ix_judge_validation_item_set_exposures_tenant_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_judge_validation_exposures_item_set_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_judge_validation_records_tenant_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_judge_validation_records_identity"
+      },
+      {
+        "kind": "index",
+        "name": "ix_judge_validation_records_content_hash"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_judge_validation_item_sets_item_count",
+        "table": "judge_validation_item_sets"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_judge_validation_label_sets_human",
+        "table": "judge_validation_label_sets"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_judge_validation_label_sets_annotators",
+        "table": "judge_validation_label_sets"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_judge_validation_label_sets_isolation",
+        "table": "judge_validation_label_sets"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_judge_validation_label_sets_agreement",
+        "table": "judge_validation_label_sets"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_judge_validation_label_sets_kappa",
+        "table": "judge_validation_label_sets"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_judge_validation_label_sets_disagreements",
+        "table": "judge_validation_label_sets"
+      },
+      {
+        "kind": "constraint",
+        "name": "uq_judge_validation_studies_item_set_attempt",
+        "table": "judge_validation_studies"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_judge_validation_studies_kind",
+        "table": "judge_validation_studies"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_judge_validation_studies_planned",
+        "table": "judge_validation_studies"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_judge_validation_studies_confidence",
+        "table": "judge_validation_studies"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_judge_validation_studies_false_reject_limit",
+        "table": "judge_validation_studies"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_judge_validation_studies_attempts",
+        "table": "judge_validation_studies"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_judge_validation_studies_binding",
+        "table": "judge_validation_studies"
+      },
+      {
+        "kind": "constraint",
+        "name": "uq_judge_validation_exposures_study_outputs",
+        "table": "judge_validation_item_set_exposures"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_judge_validation_exposures_errors",
+        "table": "judge_validation_item_set_exposures"
+      },
+      {
+        "kind": "constraint",
+        "name": "uq_judge_validation_records_prior",
+        "table": "judge_validation_records"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_judge_validation_records_type",
+        "table": "judge_validation_records"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_judge_validation_records_status",
+        "table": "judge_validation_records"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_judge_validation_records_type_status",
+        "table": "judge_validation_records"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_judge_validation_records_revocation_shape",
+        "table": "judge_validation_records"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_judge_validation_records_risk_level",
+        "table": "judge_validation_records"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_judge_validation_records_binding",
+        "table": "judge_validation_records"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_judge_validation_records_validated",
+        "table": "judge_validation_records"
+      },
+      {
+        "kind": "constraint",
+        "name": "ck_judge_validation_records_unvalidated",
+        "table": "judge_validation_records"
+      }
+    ]
+  }
+}

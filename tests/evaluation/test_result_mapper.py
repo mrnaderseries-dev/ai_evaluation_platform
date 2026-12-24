@@ -1,5 +1,11 @@
 from __future__ import annotations
 
+from decimal import Decimal
+from fractions import Fraction
+
+import numpy as np
+import pytest
+
 from src.ai_eval_platform.evaluation.domain import (
     EvaluationContext,
     EvaluationCriteria,
@@ -129,3 +135,55 @@ def test_measurement_metadata_is_persisted_in_metrics():
     assert result.metrics["retrieved_count"] == 3
     assert result.metrics["status"] == "success"
     assert result.metrics["value"] == 0.5
+
+
+def _latency_result(value):
+    target = make_target()
+    target.context.latency_ms = value
+    return measurement_to_result(
+        EvaluationMeasurement(
+            metric_name="latency",
+            status=EvaluationStatus.SUCCESS,
+            value=1.0,
+        ),
+        target,
+    )
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        (820, 820),
+        (820.0, 820),
+        (0, 0),
+        (0.0, 0),
+    ],
+)
+def test_integral_latency_is_persisted_as_integer_milliseconds(value, expected):
+    result = _latency_result(value)
+
+    assert result.latency_ms == expected
+    assert type(result.latency_ms) is int
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        820.5,
+        True,
+        Decimal("820"),
+        Fraction(3, 2),
+        np.float64(820.0),
+        np.float32(820.0),
+        np.int64(820),
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+        -1,
+        10**400,
+    ],
+)
+def test_invalid_latency_is_not_persisted(value):
+    result = _latency_result(value)
+
+    assert result.latency_ms is None

@@ -10,6 +10,7 @@ from ai_eval_platform.statistics import (
     EvaluationRunComparisonService,
     MetricComparison,
     MetricRequest,
+    MultipleTestingFamily,
     RunComparison,
 )
 from ai_eval_platform.storage.models import (
@@ -144,6 +145,7 @@ def _seed_scores(
     id_prefix: str,
     *,
     passed: bool | None = None,
+    status: str | None = "success",
 ) -> None:
     session.add_all(
         EvaluationResult(
@@ -154,6 +156,7 @@ def _seed_scores(
             metric_name=metric_name,
             score=score,
             passed=passed,
+            metrics={"status": status} if status is not None else {},
         )
         for index, (case_id, score) in enumerate(scores.items(), start=1)
     )
@@ -458,6 +461,7 @@ def test_paired_design_rejects_run_level_observations(session):
             run_id="run-1",
             metric_name="quality",
             score=0.4,
+            metrics={"status": "success"},
         )
     )
     session.add(
@@ -468,6 +472,7 @@ def test_paired_design_rejects_run_level_observations(session):
             run_id="run-2",
             metric_name="quality",
             score=0.5,
+            metrics={"status": "success"},
         )
     )
     session.flush()
@@ -509,6 +514,7 @@ def test_paired_design_rejects_duplicate_pairing_keys(session, monkeypatch):
             run_id="run-1",
             metric_name="quality",
             score=0.5,
+            metrics={"status": "success"},
         )
         for index in (1, 2)
     ]
@@ -852,8 +858,209 @@ def test_null_scores_are_excluded_with_recorded_limitation(session):
     ).metrics[0]
 
     assert metric.excluded_missing_score_count == 1
+    assert metric.excluded_ineligible_result_count == 0
     assert metric.candidate_sample_size == 7
     assert any("without scores" in note for note in metric.limitations)
+
+
+def test_non_success_results_do_not_contribute_scores(session):
+    _seed_graph(session)
+    _seed_scores(
+        session,
+        "erun-base",
+        "run-1",
+        "quality",
+        _case_scores([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]),
+        "rb",
+    )
+    _seed_scores(
+        session,
+        "erun-cand",
+        "run-2",
+        "quality",
+        _case_scores([0.9, 0.91, 0.92, 0.93, 0.94, 0.95]),
+        "rc",
+    )
+    _seed_scores(
+        session,
+        "erun-cand",
+        "run-2",
+        "quality",
+        {"case-7": 100.0, "case-8": 101.0},
+        "rc-error",
+        status="error",
+    )
+
+    metric = EvaluationRunComparisonService(session).compare_runs(
+        "erun-base",
+        "erun-cand",
+        [_quality_request()],
+        config=_config(),
+    ).metrics[0]
+
+    assert metric.status == "improved"
+    assert metric.baseline_sample_size == 8
+    assert metric.candidate_sample_size == 6
+    assert metric.candidate_median == pytest.approx(0.925)
+    assert metric.excluded_missing_score_count == 0
+    assert metric.excluded_ineligible_result_count == 2
+    assert metric.candidate_source_result_ids == tuple(
+        f"rc-{index}" for index in range(1, 7)
+    )
+    assert any("not 'success'" in note for note in metric.limitations)
+
+
+def test_only_ineligible_scores_produce_insufficient_evidence(session):
+    _seed_graph(session)
+    _seed_scores(
+        session,
+        "erun-base",
+        "run-1",
+        "quality",
+        _case_scores([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]),
+        "rb",
+    )
+    _seed_scores(
+        session,
+        "erun-cand",
+        "run-2",
+        "quality",
+        _case_scores([0.99] * 8),
+        "rc-error",
+        status="error",
+    )
+
+    metric = EvaluationRunComparisonService(session).compare_runs(
+        "erun-base",
+        "erun-cand",
+        [_quality_request()],
+        config=_config(),
+    ).metrics[0]
+
+    assert metric.status == "insufficient_evidence"
+    assert metric.baseline_sample_size == 8
+    assert metric.candidate_sample_size == 0
+    assert metric.candidate_median is None
+    assert metric.excluded_ineligible_result_count == 8
+    assert metric.raw_p_value is None
+    assert metric.adjusted_p_value is None
+    assert metric.candidate_source_result_ids == ()
+    assert any(
+        "score observations are required" in reason
+        for reason in metric.insufficient_evidence_reasons
+    )
+
+
+def test_legacy_missing_or_unknown_status_scores_are_excluded(session):
+    _seed_graph(session)
+    _seed_scores(
+        session,
+        "erun-base",
+        "run-1",
+        "quality",
+        _case_scores([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]),
+        "rb",
+    )
+    _seed_scores(
+        session,
+        "erun-cand",
+        "run-2",
+        "quality",
+        _case_scores([0.9, 0.91, 0.92, 0.93, 0.94]),
+        "rc",
+    )
+    _seed_scores(
+        session,
+        "erun-cand",
+        "run-2",
+        "quality",
+        {"case-6": 100.0, "case-7": 101.0},
+        "rc-legacy",
+        status=None,
+    )
+    _seed_scores(
+        session,
+        "erun-cand",
+        "run-2",
+        "quality",
+        {"case-8": 102.0},
+        "rc-unknown",
+        status="mystery",
+    )
+
+    metric = EvaluationRunComparisonService(session).compare_runs(
+        "erun-base",
+        "erun-cand",
+        [_quality_request()],
+        config=_config(),
+    ).metrics[0]
+
+    assert metric.status == "improved"
+    assert metric.candidate_sample_size == 5
+    assert metric.candidate_median == pytest.approx(0.92)
+    assert metric.excluded_missing_score_count == 0
+    assert metric.excluded_ineligible_result_count == 3
+    assert metric.candidate_source_result_ids == tuple(
+        f"rc-{index}" for index in range(1, 6)
+    )
+
+
+def test_paired_design_excludes_ineligible_pairs_before_testing(session):
+    _seed_graph(session)
+    _seed_scores(
+        session,
+        "erun-base",
+        "run-1",
+        "quality",
+        _case_scores([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]),
+        "rb",
+    )
+    _seed_scores(
+        session,
+        "erun-cand",
+        "run-2",
+        "quality",
+        _case_scores([2.0, 3.0, 4.0, 5.0, 6.0, 7.0]),
+        "rc",
+    )
+    _seed_scores(
+        session,
+        "erun-base",
+        "run-1",
+        "quality",
+        {"case-7": 100.0, "case-8": 101.0},
+        "rb-error",
+        status="error",
+    )
+    _seed_scores(
+        session,
+        "erun-cand",
+        "run-2",
+        "quality",
+        {"case-7": 200.0, "case-8": 201.0},
+        "rc-unavailable",
+        status="unavailable",
+    )
+
+    metric = EvaluationRunComparisonService(session).compare_runs(
+        "erun-base",
+        "erun-cand",
+        [_quality_request()],
+        config=_config(design="paired"),
+    ).metrics[0]
+
+    assert metric.status == "improved"
+    assert metric.compared_pair_count == 6
+    assert metric.baseline_sample_size == 6
+    assert metric.candidate_sample_size == 6
+    assert metric.excluded_ineligible_result_count == 4
+    assert metric.baseline_source_result_ids == tuple(
+        f"rb-{index}" for index in range(1, 7)
+    )
+    assert metric.candidate_source_result_ids == tuple(
+        f"rc-{index}" for index in range(1, 7)
+    )
+    assert any("not 'success'" in note for note in metric.limitations)
 
 
 def test_metric_without_any_scores_reports_insufficient_evidence(session):
@@ -1134,6 +1341,302 @@ def test_saved_comparison_round_trips_through_persistence(session):
     assert stored_differentials[0].statistical_tests["quality"] == json.loads(
         json.dumps(comparison.model_dump(mode="json")["metrics"][0])
     )
+
+
+def test_comparison_exclusion_counter_serializes_and_old_payloads_default(session):
+    import json
+
+    _seed_graph(session)
+    metric = MetricComparison(
+        metric_name="quality",
+        observation_unit="case",
+        design="independent",
+        method="mann_whitney_u",
+        metric_direction="higher_is_better",
+        direction="no_clear_direction",
+        status="insufficient_evidence",
+        excluded_ineligible_result_count=4,
+        difference_convention="candidate_minus_baseline",
+        effect_size_definition="kerby_rank_biserial_candidate_oriented",
+        insufficient_evidence_reasons=("only four observations",),
+    )
+    comparison = RunComparison(
+        baseline_evaluation_run_id="erun-base",
+        candidate_evaluation_run_id="erun-cand",
+        baseline_agent_version_id="av-1",
+        candidate_agent_version_id="av-2",
+        baseline_dataset_version_id="dsv-1",
+        candidate_dataset_version_id="dsv-1",
+        dataset_lineage_status="matched",
+        config=_config(),
+        family=MultipleTestingFamily(
+            family_id="quality-family",
+            metrics=("quality",),
+            correction="holm",
+            alpha=0.05,
+            metrics_with_p_value=0,
+        ),
+        metrics=(metric,),
+    )
+
+    analysis, differential = EvaluationRunComparisonService(session).save(
+        comparison
+    )
+
+    assert analysis.metrics["comparison"]["metrics"][0][
+        "excluded_ineligible_result_count"
+    ] == 4
+    assert differential.statistical_tests["quality"][
+        "excluded_ineligible_result_count"
+    ] == 4
+
+    old_metric_payload = json.loads(
+        json.dumps(comparison.metrics[0].model_dump(mode="json"))
+    )
+    old_metric_payload.pop("excluded_ineligible_result_count")
+    old_metric = MetricComparison.model_validate(old_metric_payload)
+
+    old_payload = json.loads(json.dumps(analysis.metrics["comparison"]))
+    old_payload["metrics"][0].pop("excluded_ineligible_result_count")
+    old_comparison = RunComparison.model_validate(old_payload)
+
+    assert old_metric.excluded_ineligible_result_count == 0
+    assert old_comparison.metrics[0].excluded_ineligible_result_count == 0
+
+
+def test_paired_design_rejects_candidate_one_sided_ineligible_case(session):
+    _seed_graph(session)
+    _seed_scores(
+        session,
+        "erun-base",
+        "run-1",
+        "quality",
+        _case_scores([0.1, 0.2, 0.3, 0.4, 0.5, 0.6]),
+        "rb",
+    )
+    _seed_scores(
+        session,
+        "erun-cand",
+        "run-2",
+        "quality",
+        _case_scores([0.2, 0.3, 0.4, 0.5, 0.6]),
+        "rc",
+    )
+    _seed_scores(
+        session,
+        "erun-cand",
+        "run-2",
+        "quality",
+        {"case-6": 0.7},
+        "rc-error",
+        status="error",
+    )
+
+    with pytest.raises(ValueError) as exc_info:
+        EvaluationRunComparisonService(session).compare_runs(
+            "erun-base",
+            "erun-cand",
+            [_quality_request()],
+            config=_config(design="paired"),
+        )
+
+    message = str(exc_info.value)
+    assert "pairing keys do not match" in message
+    assert "case-6" in message
+    assert "candidate=1" in message
+    assert "baseline=0" in message
+
+
+def test_paired_design_rejects_baseline_one_sided_ineligible_case(session):
+    _seed_graph(session)
+    _seed_scores(
+        session,
+        "erun-base",
+        "run-1",
+        "quality",
+        _case_scores([0.1, 0.2, 0.3, 0.4, 0.5]),
+        "rb",
+    )
+    _seed_scores(
+        session,
+        "erun-base",
+        "run-1",
+        "quality",
+        {"case-6": 0.6},
+        "rb-error",
+        status="error",
+    )
+    _seed_scores(
+        session,
+        "erun-cand",
+        "run-2",
+        "quality",
+        _case_scores([0.2, 0.3, 0.4, 0.5, 0.6, 0.7]),
+        "rc",
+    )
+
+    with pytest.raises(ValueError) as exc_info:
+        EvaluationRunComparisonService(session).compare_runs(
+            "erun-base",
+            "erun-cand",
+            [_quality_request()],
+            config=_config(design="paired"),
+        )
+
+    message = str(exc_info.value)
+    assert "case-6" in message
+    assert "candidate=0" in message
+    assert "baseline=1" in message
+
+
+def test_paired_design_returns_insufficient_when_both_sides_are_ineligible(session):
+    _seed_graph(session)
+    _seed_scores(
+        session,
+        "erun-base",
+        "run-1",
+        "quality",
+        _case_scores([0.1, 0.2, 0.3, 0.4, 0.5, 0.6]),
+        "rb-error",
+        status="error",
+    )
+    _seed_scores(
+        session,
+        "erun-cand",
+        "run-2",
+        "quality",
+        _case_scores([0.2, 0.3, 0.4, 0.5, 0.6, 0.7]),
+        "rc-error",
+        status="error",
+    )
+
+    metric = EvaluationRunComparisonService(session).compare_runs(
+        "erun-base",
+        "erun-cand",
+        [_quality_request()],
+        config=_config(design="paired"),
+    ).metrics[0]
+
+    assert metric.status == "insufficient_evidence"
+    assert metric.compared_pair_count is None
+    assert metric.baseline_sample_size == 0
+    assert metric.candidate_sample_size == 0
+    assert metric.excluded_ineligible_result_count == 12
+    assert metric.raw_p_value is None
+    assert metric.adjusted_p_value is None
+    assert any(
+        "no eligible successful paired observations" in reason
+        for reason in metric.insufficient_evidence_reasons
+    )
+
+
+def test_paired_design_rejects_valid_unmatched_case_after_pairing(session):
+    _seed_graph(session)
+    _seed_scores(
+        session,
+        "erun-base",
+        "run-1",
+        "quality",
+        _case_scores([0.1, 0.2, 0.3, 0.4, 0.5, 0.6]),
+        "rb",
+    )
+    _seed_scores(
+        session,
+        "erun-cand",
+        "run-2",
+        "quality",
+        _case_scores([0.2, 0.3, 0.4, 0.5, 0.6, 0.7]),
+        "rc",
+    )
+    _seed_scores(
+        session,
+        "erun-cand",
+        "run-2",
+        "quality",
+        {"case-99": 0.8},
+        "rc-extra",
+    )
+
+    with pytest.raises(ValueError) as exc_info:
+        EvaluationRunComparisonService(session).compare_runs(
+            "erun-base",
+            "erun-cand",
+            [_quality_request()],
+            config=_config(design="paired"),
+        )
+
+    message = str(exc_info.value)
+    assert "case-99" in message
+    assert "candidate=0" in message
+    assert "baseline=0" in message
+
+
+def test_paired_design_filters_invalid_duplicate_before_duplicate_check(
+    session,
+    monkeypatch,
+):
+    _seed_graph(session)
+    baseline_rows = [
+        EvaluationResult(
+            evaluation_result_id=f"base-{index}",
+            evaluation_run_id="erun-base",
+            case_id=f"case-{index}",
+            run_id="run-1",
+            metric_name="quality",
+            score=score,
+            metrics={"status": "success"},
+        )
+        for index, score in enumerate([0.1, 0.2, 0.3, 0.4, 0.5], start=1)
+    ]
+    candidate_rows = [
+        EvaluationResult(
+            evaluation_result_id="cand-1",
+            evaluation_run_id="erun-cand",
+            case_id="case-1",
+            run_id="run-2",
+            metric_name="quality",
+            score=0.2,
+            metrics={"status": "success"},
+        ),
+        EvaluationResult(
+            evaluation_result_id="cand-1-error",
+            evaluation_run_id="erun-cand",
+            case_id="case-1",
+            run_id="run-2",
+            metric_name="quality",
+            score=0.9,
+            metrics={"status": "error"},
+        ),
+        *[
+            EvaluationResult(
+                evaluation_result_id=f"cand-{index}",
+                evaluation_run_id="erun-cand",
+                case_id=f"case-{index}",
+                run_id="run-2",
+                metric_name="quality",
+                score=score,
+                metrics={"status": "success"},
+            )
+            for index, score in enumerate([0.3, 0.4, 0.5, 0.6], start=2)
+        ],
+    ]
+    monkeypatch.setattr(
+        EvaluationResultRepository,
+        "list_for_run",
+        lambda self, evaluation_run_id: list(
+            baseline_rows if evaluation_run_id == "erun-base" else candidate_rows
+        ),
+    )
+
+    metric = EvaluationRunComparisonService(session).compare_runs(
+        "erun-base",
+        "erun-cand",
+        [_quality_request()],
+        config=_config(design="paired"),
+    ).metrics[0]
+
+    assert metric.compared_pair_count == 5
+    assert metric.excluded_ineligible_result_count == 1
 
 
 def test_metric_comparison_contract_rejects_incoherent_direction():

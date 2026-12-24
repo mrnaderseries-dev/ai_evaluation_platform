@@ -114,6 +114,19 @@ class ConfluentProducer:
         if error is not None:
             raise self._map_delivery_error(error, topic)
 
+    def probe(self, timeout_s: float = 10.0) -> None:
+        """Raise unless the broker answers a metadata request."""
+        metadata = self._producer.list_topics(timeout=timeout_s)
+
+        if metadata is None or not getattr(metadata, "brokers", None):
+            raise RuntimeError("Kafka metadata request returned no brokers.")
+
+    def topic_names(self, timeout_s: float = 10.0) -> frozenset[str]:
+        """The topic names in the broker's cluster metadata."""
+        metadata = self._producer.list_topics(timeout=timeout_s)
+        topics = getattr(metadata, "topics", None) or {}
+        return frozenset(topics)
+
     def close(self) -> None:
         """Flush any outstanding records on shutdown."""
         self._producer.flush(10.0)

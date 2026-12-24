@@ -18,6 +18,7 @@ from ai_eval_platform.planning.domain import (
 )
 from ai_eval_platform.planning.planner import EvaluationPlanner, PlanRequest
 from ai_eval_platform.planning.strategies import (
+    AGENTIC_RAG_REQUIREMENT_METRICS,
     AgenticRAGStrategy,
     StrategyRegistry,
 )
@@ -93,6 +94,11 @@ def make_full_dataset(dataset_version_id: str, **kwargs) -> DatasetDescriptor:
         ),
         "quality_status": "validated",
         "validation_evidence_refs": ("evidence-1",),
+        "metrics_covered": frozenset(
+            metric
+            for req_type in FULL_COVERAGE_REQUIREMENT_TYPES
+            for metric in AGENTIC_RAG_REQUIREMENT_METRICS.get(req_type, ())
+        ),
     }
     defaults.update(kwargs)
 
@@ -129,6 +135,11 @@ def make_dataset(
         validation_evidence_refs=validation_evidence_refs,
         is_active=is_active,
         estimated_cost=estimated_cost,
+        metrics_covered=frozenset(
+            metric
+            for req_type in requirement_types
+            for metric in AGENTIC_RAG_REQUIREMENT_METRICS.get(req_type, ())
+        ),
     )
 
 

@@ -18,6 +18,8 @@ from typing import Any, Callable
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from ai_eval_platform.observability.tracing import inject_headers
+
 from .kafka_record import KafkaRecord
 from .producer import (
     ConfirmedProducer,
@@ -134,18 +136,20 @@ class RetryPublisher:
         # partition as the source record, preserving per-run ordering when it
         # is forwarded back to the main topic.
         key_value = source.key
+        headers = {
+            "retry_schema_version": envelope.retry_schema_version,
+            "retry_id": envelope.retry_id,
+            "attempt": str(envelope.attempt),
+            "source_topic": envelope.source_topic,
+        }
+        inject_headers(headers)
 
         try:
             self._producer.publish(
                 topic=self._topic,
                 value=payload,
                 key=key_value.encode("utf-8") if key_value else None,
-                headers={
-                    "retry_schema_version": envelope.retry_schema_version,
-                    "retry_id": envelope.retry_id,
-                    "attempt": str(envelope.attempt),
-                    "source_topic": envelope.source_topic,
-                },
+                headers=headers,
             )
         except MessageTooLargeError as exc:
             raise RetryPublishError(
