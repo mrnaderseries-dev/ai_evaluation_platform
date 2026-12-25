@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Generator
+from dataclasses import dataclass
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import select
@@ -8,7 +9,8 @@ from sqlalchemy.orm import Session
 
 from ai_eval_platform.api.models import ObservationResponse, SignalResponse
 from ai_eval_platform.api.tenant_access import tenant_principal
-from ai_eval_platform.storage.models import EventObservation, PersistedSignal
+from ai_eval_platform.storage.event_order import order_events
+from ai_eval_platform.storage.models import Event, EventObservation, PersistedSignal
 from ai_eval_platform.storage.postgres import get_session
 from ai_eval_platform.storage.repositories import RunRepository
 
@@ -40,14 +42,50 @@ def list_run_observations(
         raise HTTPException(status_code=404, detail="Run not found")
 
     statement = (
-        select(EventObservation)
+        select(EventObservation, Event.producer_id)
+        .outerjoin(Event, Event.event_id == EventObservation.source_event_id)
         .where(EventObservation.run_id == run_id)
         .where(principal.filter_for(EventObservation.tenant_id))
-        .order_by(EventObservation.sequence_number, EventObservation.observation_id)
-        .limit(limit)
-        .offset(offset)
     )
-    return list(session.scalars(statement))
+    return ordered_observations(session.execute(statement).all())[
+        offset : offset + limit
+    ]
+
+
+@dataclass(frozen=True)
+class _ObservedEvent:
+    event_id: str
+    producer_id: str | None
+    sequence_number: int
+    parent_event_id: str | None
+
+
+def ordered_observations(rows) -> list[EventObservation]:
+    by_source: dict[str, list[EventObservation]] = {}
+    sources: dict[str, _ObservedEvent] = {}
+
+    for observation, producer_id in rows:
+        source = str(observation.source_event_id)
+        by_source.setdefault(source, []).append(observation)
+        sources.setdefault(
+            source,
+            _ObservedEvent(
+                event_id=source,
+                producer_id=producer_id,
+                sequence_number=int(observation.sequence_number),
+                parent_event_id=observation.parent_event_id,
+            ),
+        )
+
+    ordered = order_events(sources.values()).events
+
+    return [
+        observation
+        for source in ordered
+        for observation in sorted(
+            by_source[source.event_id], key=lambda item: str(item.observation_id)
+        )
+    ]
 
 
 @router.get("/{run_id}/signals", response_model=list[SignalResponse])

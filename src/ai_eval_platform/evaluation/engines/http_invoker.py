@@ -59,6 +59,8 @@ import urllib.request
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from ai_eval_platform.schemas.events.lifecycle_events import StopReason
+
 from ..errors import EvaluationConfigurationError, EvaluationExecutionError
 from ..plan_executor import AgentAnswer, AgentToolCall
 
@@ -152,7 +154,8 @@ def _string_tuple(
 
     if not isinstance(raw, list):
         raise EvaluationExecutionError(
-            f"Agent endpoint returned '{key}' that is not a list."
+            f"Agent endpoint returned '{key}' that is not a list.",
+            stop_reason=StopReason.INVALID_OUTPUT,
         )
 
     values: list[str] = []
@@ -161,12 +164,14 @@ def _string_tuple(
         if not isinstance(entry, str):
             raise EvaluationExecutionError(
                 f"Agent endpoint returned {key} entry #{index} that is not a "
-                "string."
+                "string.",
+                stop_reason=StopReason.INVALID_OUTPUT,
             )
 
         if not allow_empty and not entry.strip():
             raise EvaluationExecutionError(
-                f"Agent endpoint returned {key} entry #{index} that is empty."
+                f"Agent endpoint returned {key} entry #{index} that is empty.",
+                stop_reason=StopReason.INVALID_OUTPUT,
             )
 
         values.append(entry)
@@ -190,7 +195,8 @@ def _tool_calls(document: Mapping[str, Any]) -> tuple[AgentToolCall, ...]:
 
     if not isinstance(raw, list):
         raise EvaluationExecutionError(
-            "Agent endpoint returned 'tool_calls' that is not a list."
+            "Agent endpoint returned 'tool_calls' that is not a list.",
+            stop_reason=StopReason.INVALID_OUTPUT,
         )
 
     calls: list[AgentToolCall] = []
@@ -199,7 +205,8 @@ def _tool_calls(document: Mapping[str, Any]) -> tuple[AgentToolCall, ...]:
         if not isinstance(entry, Mapping):
             raise EvaluationExecutionError(
                 f"Agent endpoint returned tool call #{index} that is not an "
-                "object."
+                "object.",
+                stop_reason=StopReason.INVALID_OUTPUT,
             )
 
         function = entry.get("function")
@@ -213,12 +220,35 @@ def _tool_calls(document: Mapping[str, Any]) -> tuple[AgentToolCall, ...]:
         if not isinstance(name, str) or not name.strip():
             raise EvaluationExecutionError(
                 f"Agent endpoint returned tool call #{index} with no name in "
-                "'name' or 'function.name'."
+                "'name' or 'function.name'.",
+                stop_reason=StopReason.INVALID_OUTPUT,
+            )
+
+        success = entry.get("success")
+
+        if success is not None and not isinstance(success, bool):
+            raise EvaluationExecutionError(
+                f"Agent endpoint returned tool call #{index} whose 'success' "
+                "is not a boolean.",
+                stop_reason=StopReason.INVALID_OUTPUT,
+            )
+
+        error_code = entry.get("error_code")
+
+        if error_code is not None and (
+            not isinstance(error_code, str) or not error_code.strip()
+        ):
+            raise EvaluationExecutionError(
+                f"Agent endpoint returned tool call #{index} whose "
+                "'error_code' is not a non-empty string.",
+                stop_reason=StopReason.INVALID_OUTPUT,
             )
 
         calls.append(
             AgentToolCall(
                 name=name.strip(),
+                success=success,
+                error_code=error_code.strip() if error_code is not None else None,
                 arguments=_arguments(
                     entry.get("arguments", nested.get("arguments"))
                 ),
@@ -367,7 +397,8 @@ class HttpAgentInvoker:
 
                 raise EvaluationExecutionError(
                     f"Agent endpoint answered HTTP {exc.code} on attempt "
-                    f"{attempt} of {self._max_attempts}: {_detail(body)}"
+                    f"{attempt} of {self._max_attempts}: {_detail(body)}",
+                    stop_reason=StopReason.AGENT_ERROR,
                 ) from None
             except urllib.error.URLError as exc:
                 reason = exc.reason
@@ -376,7 +407,8 @@ class HttpAgentInvoker:
                     raise EvaluationExecutionError(
                         "Agent endpoint timed out after "
                         f"{self._timeout:g}s; the request was not retried "
-                        "because the agent may already be working on it."
+                        "because the agent may already be working on it.",
+                        stop_reason=StopReason.TIMEOUT,
                     ) from None
 
                 if attempt < self._max_attempts:
@@ -385,13 +417,15 @@ class HttpAgentInvoker:
 
                 raise EvaluationExecutionError(
                     "Agent endpoint is unreachable after "
-                    f"{attempt} attempt(s): {type(reason).__name__}."
+                    f"{attempt} attempt(s): {type(reason).__name__}.",
+                    stop_reason=StopReason.AGENT_ERROR,
                 ) from None
             except (TimeoutError, socket.timeout):
                 raise EvaluationExecutionError(
                     "Agent endpoint timed out after "
                     f"{self._timeout:g}s; the request was not retried because "
-                    "the agent may already be working on it."
+                    "the agent may already be working on it.",
+                    stop_reason=StopReason.TIMEOUT,
                 ) from None
 
             return self._decode(body)
@@ -401,13 +435,15 @@ class HttpAgentInvoker:
             document = json.loads(body.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
             raise EvaluationExecutionError(
-                "Agent endpoint returned a non-JSON body: " + _detail(body)
+                "Agent endpoint returned a non-JSON body: " + _detail(body),
+                stop_reason=StopReason.INVALID_OUTPUT,
             ) from None
 
         if not isinstance(document, Mapping):
             raise EvaluationExecutionError(
                 "Agent endpoint returned JSON that is not an object: "
-                + _detail(body)
+                + _detail(body),
+                stop_reason=StopReason.INVALID_OUTPUT,
             )
 
         return document

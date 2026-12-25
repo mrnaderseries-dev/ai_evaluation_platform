@@ -58,6 +58,9 @@ EXPECTED_ROUTES: dict[EventType, RouteKind] = {
     EventType.ERROR: RouteKind.EXECUTION,
     EventType.RECOVERY_ATTEMPTED: RouteKind.EXECUTION,
     EventType.RECOVERY_COMPLETED: RouteKind.EXECUTION,
+    EventType.RUN_STARTED: RouteKind.EXECUTION,
+    EventType.RUN_COMPLETED: RouteKind.EXECUTION,
+    EventType.RUN_FAILED: RouteKind.EXECUTION,
 
     EventType.CONTEXT_ASSEMBLED: RouteKind.CONTEXT,
     EventType.CONTEXT_RESOURCE_USED: RouteKind.CONTEXT,

@@ -7,12 +7,19 @@ not merely at assignment time.
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
-from .common import AIEvent, EventType
+from .common import (
+    AIEvent,
+    EventPayload,
+    contract_error,
+    EventType,
+    require_known_or_declared_unknown,
+    require_unknown_fields_are_null,
+)
 
 
-class ModelCalledPayload(BaseModel):
+class ModelCalledPayload(EventPayload):
     model_id: str = Field(..., min_length=1)
     model_version: str | None = Field(default=None, min_length=1)
     provider: str | None = Field(default=None, min_length=1)
@@ -25,7 +32,7 @@ class ModelCalledPayload(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
-class ModelOutputPayload(BaseModel):
+class ModelOutputPayload(EventPayload):
     model_id: str = Field(..., min_length=1)
     model_version: str | None = Field(default=None, min_length=1)
     provider: str | None = Field(default=None, min_length=1)
@@ -49,7 +56,7 @@ class ModelOutputPayload(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
-class ToolCalledPayload(BaseModel):
+class ToolCalledPayload(EventPayload):
     tool_id: str = Field(..., min_length=1)
     tool_name: str = Field(..., min_length=1)
     tool_version: str | None = Field(default=None, min_length=1)
@@ -61,17 +68,18 @@ class ToolCalledPayload(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
-class ToolCompletedPayload(BaseModel):
+class ToolCompletedPayload(EventPayload):
     tool_id: str = Field(..., min_length=1)
     tool_name: str = Field(..., min_length=1)
     tool_version: str | None = Field(default=None, min_length=1)
 
     call_id: str = Field(..., min_length=1)
 
-    success: bool
+    success: bool | None
 
     result: Any | None = None
     error_message: str | None = None
+    error_code: str | None = Field(default=None, min_length=1, max_length=128)
 
     latency_ms: float | None = Field(
         default=None,
@@ -79,10 +87,12 @@ class ToolCompletedPayload(BaseModel):
         allow_inf_nan=False,
     )
 
+    unknown_fields: list[str] = Field(default_factory=list)
+
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
-class RetrievalStartedPayload(BaseModel):
+class RetrievalStartedPayload(EventPayload):
     retrieval_id: str = Field(..., min_length=1)
     retriever_id: str = Field(..., min_length=1)
     retriever_version: str | None = Field(default=None, min_length=1)
@@ -94,7 +104,7 @@ class RetrievalStartedPayload(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
-class RetrievalCompletedPayload(BaseModel):
+class RetrievalCompletedPayload(EventPayload):
     retrieval_id: str = Field(..., min_length=1)
     retriever_id: str = Field(..., min_length=1)
     retriever_version: str | None = Field(default=None, min_length=1)
@@ -112,7 +122,7 @@ class RetrievalCompletedPayload(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
-class AnswerGeneratedPayload(BaseModel):
+class AnswerGeneratedPayload(EventPayload):
     answer_id: str = Field(..., min_length=1)
 
     answer_type: str = Field(..., min_length=1)
@@ -124,7 +134,7 @@ class AnswerGeneratedPayload(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
-class ErrorPayload(BaseModel):
+class ErrorPayload(EventPayload):
     error_id: str = Field(..., min_length=1)
 
     error_type: str = Field(..., min_length=1)
@@ -141,7 +151,7 @@ class ErrorPayload(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
-class RecoveryAttemptedPayload(BaseModel):
+class RecoveryAttemptedPayload(EventPayload):
     recovery_id: str = Field(..., min_length=1)
 
     strategy: str = Field(..., min_length=1)
@@ -158,7 +168,7 @@ class RecoveryAttemptedPayload(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
-class RecoveryCompletedPayload(BaseModel):
+class RecoveryCompletedPayload(EventPayload):
     recovery_id: str = Field(..., min_length=1)
 
     strategy: str = Field(..., min_length=1)
@@ -192,6 +202,27 @@ class ToolCalledEvent(AIEvent):
 class ToolCompletedEvent(AIEvent):
     event_type: Literal[EventType.TOOL_COMPLETED] = EventType.TOOL_COMPLETED
     payload: ToolCompletedPayload
+
+    @model_validator(mode="after")
+    def success_error_code_and_latency_are_real(self) -> "ToolCompletedEvent":
+        payload = self.payload
+
+        if not self.declares_producer:
+            if payload.success is None:
+                raise contract_error("payload.success must be a boolean")
+            return self
+
+        require_unknown_fields_are_null(
+            payload, payload.unknown_fields, context="payload"
+        )
+        require_known_or_declared_unknown(
+            payload,
+            ("success", "error_code", "latency_ms"),
+            unknown_fields=payload.unknown_fields,
+            context="payload",
+            may_be_null=("error_code",) if payload.success is True else (),
+        )
+        return self
 
 
 class RetrievalStartedEvent(AIEvent):

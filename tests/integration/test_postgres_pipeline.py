@@ -3,7 +3,8 @@
 These validate what the SQLite unit tests structurally cannot:
 
 * the real PostgreSQL dialect for ``ON CONFLICT (event_id) DO NOTHING``
-* the ``uq_event_run_sequence`` constraint under concurrent inserts
+* per-run sequence allocation in arrival order (the concurrent allocation
+  race under the run lock is in ``test_postgres_event_producers.py``)
 * the ``session_scope()`` commit / rollback boundary against a real server
 
 Skipped when ``DATABASE_URL`` is not set. Run with::

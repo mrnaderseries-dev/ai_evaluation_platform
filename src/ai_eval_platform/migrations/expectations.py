@@ -83,9 +83,20 @@ class ExpectationSet:
     version: str
     checksum: str
     objects: tuple[SchemaExpectation, ...] = ()
+    retires: tuple[SchemaExpectation, ...] = ()
 
     def of_kind(self, kind: str) -> tuple[SchemaExpectation, ...]:
         return tuple(item for item in self.objects if item.kind == kind)
+
+    def without(self, retired: Iterable[SchemaExpectation]) -> "ExpectationSet":
+        removed = frozenset(retired)
+
+        return ExpectationSet(
+            version=self.version,
+            checksum=self.checksum,
+            objects=tuple(item for item in self.objects if item not in removed),
+            retires=self.retires,
+        )
 
 
 @dataclass(frozen=True)
@@ -94,8 +105,15 @@ class ExpectationMismatch:
 
     version: str
     expectation: SchemaExpectation
+    retired: bool = False
 
     def __str__(self) -> str:
+        if self.retired:
+            return (
+                f"{self.expectation.describe()} still present "
+                f"(retired by {self.version})"
+            )
+
         return f"{self.expectation.describe()} (declared by {self.version})"
 
 
@@ -135,12 +153,31 @@ def parse_manifest(payload: Any, *, source: str = "<manifest>") -> dict[str, Exp
                 f"{source}: 'objects' for {version} must be a list."
             )
 
+        raw_retires = entry.get("retires", [])
+
+        if not isinstance(raw_retires, list):
+            raise MigrationManifestError(
+                f"{source}: 'retires' for {version} must be a list."
+            )
+
+        unknown_keys = set(entry) - {"checksum", "objects", "retires"}
+
+        if unknown_keys:
+            raise MigrationManifestError(
+                f"{source}: entry for {version} has unknown keys "
+                f"{sorted(unknown_keys)}."
+            )
+
         manifest[version] = ExpectationSet(
             version=version,
             checksum=checksum.strip(),
             objects=tuple(
                 _parse_object(item, version=version, source=source)
                 for item in raw_objects
+            ),
+            retires=tuple(
+                _parse_object(item, version=version, source=source)
+                for item in raw_retires
             ),
         )
 
@@ -208,8 +245,8 @@ def check_expectations(
     connection: Connection,
     expectations: ExpectationSet,
 ) -> tuple[ExpectationMismatch, ...]:
-    """Return every declared object that is missing from the database."""
-    if not expectations.objects:
+    """Return every declared object that is missing and every retired one still present."""
+    if not expectations.objects and not expectations.retires:
         return ()
 
     inspector = inspect(connection)
@@ -281,6 +318,24 @@ def check_expectations(
             mismatches.append(
                 ExpectationMismatch(
                     version=expectations.version, expectation=expectation
+                )
+            )
+
+    for expectation in expectations.retires:
+        present = _is_present(
+            expectation,
+            tables=tables,
+            columns_of=columns_of,
+            indexes=indexes,
+            constraints_of=constraints_of,
+        )
+
+        if present:
+            mismatches.append(
+                ExpectationMismatch(
+                    version=expectations.version,
+                    expectation=expectation,
+                    retired=True,
                 )
             )
 

@@ -122,15 +122,24 @@ def test_event_has_no_surrogate_primary_key():
     assert primary_key == ["event_id"]
 
 
-def test_event_run_sequence_unique_constraint_exists():
+def test_event_run_sequence_is_indexed_per_producer_and_not_unique():
     names = _unique_constraint_names(Event.__table__)
-    assert "uq_event_run_sequence" in names
-    constraint = next(
+    assert "uq_event_run_sequence" not in names
+    assert not [
         c
         for c in Event.__table__.constraints
-        if isinstance(c, UniqueConstraint) and c.name == "uq_event_run_sequence"
+        if isinstance(c, UniqueConstraint)
+        and set(c.columns.keys()) == {"run_id", "sequence_number"}
+    ]
+    index = next(
+        i for i in Event.__table__.indexes if i.name == "ix_events_run_producer_sequence"
     )
-    assert set(constraint.columns.keys()) == {"run_id", "sequence_number"}
+    assert [column.name for column in index.columns] == [
+        "run_id",
+        "producer_id",
+        "sequence_number",
+    ]
+    assert index.unique is False
 
 
 def test_event_parent_and_correlation_columns_exist():

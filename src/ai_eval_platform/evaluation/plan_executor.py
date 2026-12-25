@@ -32,6 +32,7 @@ error, not a silent omission — an unmeasured requirement must fail, not pass.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -39,11 +40,17 @@ from typing import Any, Protocol
 
 from ai_eval_platform.datasets.lifecycle import verify_finalized
 from ai_eval_platform.datasets.status import DatasetLifecycleError
-from ai_eval_platform.schemas.events.common import EventType
+from ai_eval_platform.observability.logging import log_event
+from ai_eval_platform.observability.tracing import current_trace_headers
+from ai_eval_platform.schemas.events.common import (
+    EventType,
+    EvidenceBasis,
+    TimeBasis,
+)
+from ai_eval_platform.schemas.events.lifecycle_events import StopReason
 
 from ai_eval_platform.storage.models import (
     EvaluationRun,
-    Event,
     Run,
     new_id,
 )
@@ -57,6 +64,24 @@ from ai_eval_platform.storage.repositories import (
 
 from .domain import EvaluationStatus
 from .errors import EvaluationConfigurationError, EvaluationExecutionError
+from .run_lifecycle import (
+    RUN_STATUS_COMPLETED,
+    RUN_STATUS_RUNNING,
+    WORKER_PRODUCER,
+    EventContractViolation,
+    agent_producer,
+    envelope,
+    fail_open_run,
+    final_event_id,
+    locked_run,
+    next_worker_sequence,
+    run_closed_elsewhere,
+    started_event_id,
+    stop_reason_for,
+    store,
+    trace_id_from,
+    validated_event,
+)
 from .engines.embedding_similarity import EmbeddingSimilarityEngine
 from .engines.groundedness_judge import GroundednessJudge
 from .engines.openai_compatible import (
@@ -84,6 +109,8 @@ from .evaluators.retrieval import RetrievalEvaluator
 from .evaluators.tool_usage import ToolUsageEvaluator
 from .service import EvaluationService, ensure_manifests
 
+logger = logging.getLogger(__name__)
+
 
 @dataclass(frozen=True)
 class AgentToolCall:
@@ -94,6 +121,8 @@ class AgentToolCall:
     result: Any = None
     latency_ms: int | None = None
     error: str | None = None
+    success: bool | None = None
+    error_code: str | None = None
 
 
 @dataclass(frozen=True)
@@ -653,18 +682,11 @@ class EvaluationPlanExecutor:
 
         try:
             for case_id, question in case_specs:
-                answer = self._invoker.invoke(
-                    agent_id=plan.agent_id,
-                    agent_version_id=version_id,
-                    agent_version=_version_label(plan, version_id),
-                    question=question,
-                )
-                run_id = self._record_run(
+                run_id = self._invoke_and_record(
                     plan=plan,
                     execution_id=execution_id,
                     version_id=version_id,
                     question=question,
-                    answer=answer,
                     session_factory=session_factory,
                 )
                 service.evaluate_run(
@@ -682,19 +704,78 @@ class EvaluationPlanExecutor:
 
         return evaluation_run_id
 
-    def _record_run(
+    def _invoke_and_record(
         self,
         *,
         plan,
         execution_id: str,
         version_id: str,
         question: str,
-        answer: AgentAnswer,
         session_factory,
     ) -> str:
-        """Persist the run and its events, exactly as ingestion would."""
-        now = self._clock()
+        trace_id = trace_id_from(current_trace_headers().get("traceparent"))
+        run_id, started_at = self._start_run(
+            plan=plan,
+            execution_id=execution_id,
+            version_id=version_id,
+            question=question,
+            session_factory=session_factory,
+            trace_id=trace_id,
+        )
+        answered = False
+
+        try:
+            answer = self._invoker.invoke(
+                agent_id=plan.agent_id,
+                agent_version_id=version_id,
+                agent_version=_version_label(plan, version_id),
+                question=question,
+            )
+            answered_at = self._clock()
+            answered = True
+            self._finish_run(
+                plan=plan,
+                run_id=run_id,
+                version_id=version_id,
+                question=question,
+                answer=answer,
+                started_at=started_at,
+                answered_at=answered_at,
+                session_factory=session_factory,
+                trace_id=trace_id,
+            )
+        except BaseException as error:
+            reason = stop_reason_for(error)
+
+            if answered and getattr(error, "stop_reason", None) is None and (
+                isinstance(error, Exception)
+            ):
+                reason = StopReason.WORKER_LOST
+
+            self._fail_run(
+                run_id=run_id,
+                version_id=version_id,
+                error=error,
+                stop_reason=reason,
+                session_factory=session_factory,
+                trace_id=trace_id,
+            )
+            raise
+
+        return run_id
+
+    def _start_run(
+        self,
+        *,
+        plan,
+        execution_id: str,
+        version_id: str,
+        question: str,
+        session_factory,
+        trace_id: str | None,
+    ) -> tuple[str, datetime]:
         run_id = new_id()
+        started_at = self._clock()
 
         with session_factory() as session:
             from ai_eval_platform.storage.models import PersistedPlanExecution
@@ -707,11 +788,10 @@ class EvaluationPlanExecutor:
                     run_id=run_id,
                     agent_id=plan.agent_id,
                     agent_version_id=version_id,
-                    status="running",
+                    status=RUN_STATUS_RUNNING,
                     tenant_id=tenant_id,
                     input_text=question,
-                    started_at=now,
-                    duration_ms=answer.latency_ms,
+                    started_at=started_at,
                     metadata_json={
                         "source": "change_trigger_evaluation",
                         "evaluation_execution_id": execution_id,
@@ -719,114 +799,191 @@ class EvaluationPlanExecutor:
                     },
                 )
             )
-
-            EventRepository(session).create_many(
-                self._events(
+            store(
+                session,
+                envelope(
+                    event_id=started_event_id(run_id),
                     run_id=run_id,
-                    version_id=version_id,
-                    question=question,
-                    answer=answer,
-                    occurred_at=now,
-                )
+                    event_type=EventType.RUN_STARTED.value,
+                    occurred_at=started_at,
+                    payload={
+                        "agent_id": plan.agent_id,
+                        "agent_version_id": version_id,
+                    },
+                    producer_id=WORKER_PRODUCER,
+                    evidence_basis=EvidenceBasis.OBSERVED,
+                    system_id=self._system_id,
+                    system_version=version_id,
+                    sequence_number=next_worker_sequence(session, run_id),
+                    trace_id=trace_id,
+                ),
             )
 
-            run = RunRepository(session).get_required(run_id)
-            run.final_answer = answer.content
-            run.status = "completed"
-            run.completed_at = self._clock()
+        return run_id, started_at
 
-        return run_id
-
-    def _events(
+    def _finish_run(
         self,
         *,
+        plan,
         run_id: str,
         version_id: str,
         question: str,
         answer: AgentAnswer,
-        occurred_at: datetime,
-    ) -> list[Event]:
-        payloads: list[tuple[str, dict[str, Any]]] = []
+        started_at: datetime,
+        answered_at: datetime,
+        session_factory,
+        trace_id: str | None,
+    ) -> None:
+        producer = agent_producer(plan.agent_id)
 
-        if answer.model_name is not None:
-            payloads.append(
-                (
-                    EventType.MODEL_OUTPUT.value,
+        with session_factory() as session:
+            run = locked_run(session, run_id)
+
+            if run is None or run.status != RUN_STATUS_RUNNING:
+                raise run_closed_elsewhere(run_id)
+
+            repository = EventRepository(session)
+            first_agent = repository.next_sequence_number(run_id, producer)
+            worker_sequence = next_worker_sequence(session, run_id)
+
+            def document(
+                event_type: str,
+                payload: Mapping[str, Any],
+                *,
+                event_id: str,
+                producer_id: str,
+                basis: EvidenceBasis,
+                occurred_at: datetime,
+                sequence: int,
+                parent: str | None,
+            ) -> dict[str, Any]:
+                return envelope(
+                    event_id=event_id,
+                    run_id=run_id,
+                    event_type=event_type,
+                    occurred_at=occurred_at,
+                    payload=payload,
+                    producer_id=producer_id,
+                    evidence_basis=basis,
+                    system_id=self._system_id,
+                    system_version=version_id,
+                    sequence_number=sequence,
+                    parent_event_id=parent,
+                    trace_id=trace_id,
+                )
+
+            agent_documents = [
+                document(
+                    event_type,
+                    payload,
+                    event_id=new_id(),
+                    producer_id=producer,
+                    basis=EvidenceBasis.CLAIMED,
+                    occurred_at=started_at,
+                    sequence=first_agent + offset,
+                    parent=started_event_id(run_id) if offset == 0 else None,
+                )
+                for offset, (event_type, payload) in enumerate(
+                    _agent_steps(run_id=run_id, question=question, answer=answer)
+                )
+            ]
+
+            for item in agent_documents:
+                try:
+                    validated_event(item)
+                except EventContractViolation as exc:
+                    raise EvaluationExecutionError(
+                        "The agent's reported steps break the event contract: "
+                        f"{exc}",
+                        stop_reason=StopReason.INVALID_OUTPUT,
+                    ) from None
+
+            for item in agent_documents:
+                store(session, item, keep_payload=True)
+
+            answer_id = new_id()
+            store(
+                session,
+                document(
+                    EventType.ANSWER_GENERATED.value,
                     {
-                        "model_id": answer.model_name,
-                        "model_version": answer.model_version,
-                        "provider": answer.model_provider,
-                        "input_tokens": answer.input_tokens,
-                        "output_tokens": answer.output_tokens,
+                        "answer_id": f"{run_id}:answer",
+                        "answer_type": "final",
+                        "content": answer.content,
                         "latency_ms": answer.latency_ms,
                     },
-                )
+                    event_id=answer_id,
+                    producer_id=WORKER_PRODUCER,
+                    basis=EvidenceBasis.OBSERVED,
+                    occurred_at=answered_at,
+                    sequence=worker_sequence,
+                    parent=(
+                        agent_documents[-1]["event_id"]
+                        if agent_documents
+                        else started_event_id(run_id)
+                    ),
+                ),
+                keep_payload=True,
             )
 
-        if answer.context_resources:
-            payloads.append(
-                (
-                    EventType.CONTEXT_ASSEMBLED.value,
+            completed_at = self._clock()
+            run.final_answer = answer.content
+            run.duration_ms = answer.latency_ms
+            run.status = RUN_STATUS_COMPLETED
+            run.completed_at = completed_at
+            session.flush()
+
+            store(
+                session,
+                document(
+                    EventType.RUN_COMPLETED.value,
                     {
-                        "context_id": f"context:{run_id}",
-                        "query_text": question,
-                        "resources": _context_resource_payloads(answer),
-                        "citations": [
-                            {"source": source}
-                            for source in answer.citations
-                        ],
+                        "stop_reason": StopReason.COMPLETED.value,
+                        "last_sequence": {
+                            WORKER_PRODUCER: worker_sequence + 1,
+                            producer: first_agent + len(agent_documents) - 1,
+                        },
                     },
-                )
+                    event_id=final_event_id(run_id),
+                    producer_id=WORKER_PRODUCER,
+                    basis=EvidenceBasis.OBSERVED,
+                    occurred_at=completed_at,
+                    sequence=worker_sequence + 1,
+                    parent=answer_id,
+                ),
             )
 
-        for index, call in enumerate(answer.tool_calls, start=1):
-            call_id = f"{run_id}:tool:{index}"
-            payloads.append(
-                (
-                    EventType.TOOL_CALLED.value,
-                    {
-                        "call_id": call_id,
-                        "tool_name": call.name,
-                        "arguments": dict(call.arguments),
-                    },
+    def _fail_run(
+        self,
+        *,
+        run_id: str,
+        version_id: str,
+        error: BaseException,
+        stop_reason: StopReason,
+        session_factory,
+        trace_id: str | None,
+    ) -> None:
+        try:
+            with session_factory() as session:
+                fail_open_run(
+                    session,
+                    run_id,
+                    stop_reason=stop_reason,
+                    ended_at=self._clock(),
+                    error=error,
+                    system_id=self._system_id,
+                    system_version=version_id,
+                    trace_id=trace_id,
                 )
-            )
-            payloads.append(
-                (
-                    EventType.TOOL_COMPLETED.value,
-                    {
-                        "call_id": call_id,
-                        "tool_name": call.name,
-                        "result": call.result,
-                        "latency_ms": call.latency_ms,
-                        "error_message": call.error,
-                    },
-                )
-            )
-
-        payloads.append(
-            (
-                EventType.ANSWER_GENERATED.value,
-                {
-                    "content": answer.content,
-                    "latency_ms": answer.latency_ms,
-                },
-            )
-        )
-
-        return [
-            Event(
-                event_id=new_id(),
-                system_id=self._system_id,
-                system_version=version_id,
+        except Exception as exc:
+            log_event(
+                logger,
+                logging.WARNING,
+                "run failure could not be recorded",
                 run_id=run_id,
-                sequence_number=index,
-                event_type=event_type,
-                occurred_at=occurred_at,
-                payload=payload,
+                error_type=type(exc).__name__,
+                component="evaluation",
             )
-            for index, (event_type, payload) in enumerate(payloads, start=1)
-        ]
 
     def _completed_run(
         self,
@@ -872,6 +1029,104 @@ class _EvaluatorSetIdentity:
     @property
     def reusable(self) -> bool:
         return all(manifest.is_declared for manifest in self.manifests.values())
+
+
+def _agent_steps(
+    *, run_id: str, question: str, answer: "AgentAnswer"
+) -> list[tuple[str, dict[str, Any]]]:
+    steps: list[tuple[str, dict[str, Any]]] = []
+
+    if answer.model_name is not None:
+        steps.append(
+            (
+                EventType.MODEL_OUTPUT.value,
+                {
+                    "model_id": answer.model_name,
+                    "model_version": answer.model_version,
+                    "provider": answer.model_provider,
+                    "input_tokens": answer.input_tokens,
+                    "output_tokens": answer.output_tokens,
+                    "latency_ms": answer.latency_ms,
+                    "output_id": f"{run_id}:model_output",
+                    "time_basis": TimeBasis.UNKNOWN.value,
+                },
+            )
+        )
+
+    if answer.context_resources:
+        resources = _context_resource_payloads(answer)
+        steps.append(
+            (
+                EventType.CONTEXT_ASSEMBLED.value,
+                {
+                    "context_id": f"context:{run_id}",
+                    "query_text": question,
+                    "resources": [
+                        {
+                            **resource,
+                            "resource_type": None,
+                            "unknown_fields": ["resource_type"],
+                        }
+                        for resource in resources
+                    ],
+                    "citations": [
+                        {"source": source} for source in answer.citations
+                    ],
+                    "resource_count": len(resources),
+                    "token_count": None,
+                    "unknown_fields": ["token_count"],
+                    "time_basis": TimeBasis.UNKNOWN.value,
+                },
+            )
+        )
+
+    for index, call in enumerate(answer.tool_calls, start=1):
+        call_id = f"{run_id}:tool:{index}"
+        steps.append(
+            (
+                EventType.TOOL_CALLED.value,
+                {
+                    "call_id": call_id,
+                    "tool_id": call.name,
+                    "tool_name": call.name,
+                    "arguments": dict(call.arguments),
+                    "time_basis": TimeBasis.UNKNOWN.value,
+                },
+            )
+        )
+        steps.append(
+            (
+                EventType.TOOL_COMPLETED.value,
+                _tool_completed_payload(call_id, call),
+            )
+        )
+
+    return steps
+
+
+def _tool_completed_payload(call_id: str, call: "AgentToolCall") -> dict[str, Any]:
+    unknown = [
+        name
+        for name, missing in (
+            ("success", call.success is None),
+            ("error_code", call.error_code is None and call.success is not True),
+            ("latency_ms", call.latency_ms is None),
+        )
+        if missing
+    ]
+
+    return {
+        "call_id": call_id,
+        "tool_id": call.name,
+        "tool_name": call.name,
+        "result": call.result,
+        "latency_ms": call.latency_ms,
+        "error_message": call.error,
+        "success": call.success,
+        "error_code": call.error_code,
+        "unknown_fields": unknown,
+        "time_basis": TimeBasis.UNKNOWN.value,
+    }
 
 
 def _resource_payload(resource_id: str, content: str | None) -> dict[str, Any]:

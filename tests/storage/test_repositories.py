@@ -27,8 +27,10 @@ from ai_eval_platform.storage.models import (
     OutboxEvent,
     PolicyDecision,
     PolicyVersion,
+    Run,
     Tenant,
 )
+from ai_eval_platform.storage.event_identity import EventIdentityConflictError
 from ai_eval_platform.storage.repositories import (
     AgentBehaviorEventRepository,
     AgentRepository,
@@ -402,17 +404,14 @@ def test_events_are_retrieved_in_sequence_order(session, seeded_run):
     ]
 
 
-def test_sequence_collision_is_rejected(session, seeded_run):
-    """A distinct event_id reusing (run_id, sequence_number) must raise."""
+def test_sequence_collision_keeps_both_events_and_marks_the_run(session, seeded_run):
+    """A distinct event_id reusing one producer's number is kept and contradicts."""
     repo = EventRepository(session)
-    repo.insert_ignore_duplicates([_event("seq-a", sequence_number=1)])
+    repo.insert_from_envelope(_envelope("seq-a", sequence_number=1))
+    repo.insert_from_envelope(_envelope("seq-b", sequence_number=1))
 
-    with pytest.raises(IntegrityError):
-        repo.insert_ignore_duplicates([_event("seq-b", sequence_number=1)])
-
-    session.rollback()
-
-    assert session.scalar(select(func.count()).select_from(Event)) == 0
+    assert session.scalar(select(func.count()).select_from(Event)) == 2
+    assert session.get(Run, "run-1").completeness == "CONTRADICTORY"
 
 
 def test_next_sequence_number(session, seeded_run):
@@ -841,7 +840,10 @@ def test_envelope_ingestion_roundtrip(session, seeded_run):
     )
 
     # Redelivery of the same envelope is a successful no-op.
-    assert repo.insert_from_envelope(_envelope("env-1")) == 0
+    assert repo.insert_from_envelope(envelope) == 0
+
+    with pytest.raises(EventIdentityConflictError):
+        repo.insert_from_envelope(_envelope("env-1"))
 
     # An explicit sequence on the envelope wins over auto-allocation.
     assert repo.insert_from_envelope(_envelope("env-2", sequence_number=7)) == 1

@@ -45,6 +45,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Callable
 
+from ai_eval_platform.evaluation.run_lifecycle import close_lost_runs
 from ai_eval_platform.observability.logging import correlation_scope, log_event
 from ai_eval_platform.observability.metrics import (
     record_job_claimed,
@@ -195,6 +196,9 @@ class EvaluationWorker:
             tokens = dict(repository.last_claim_tokens)
             traceparents = dict(repository.last_claim_traceparents)
             reclaimed = int(repository.last_claim_reclaimed)
+            closed = close_lost_runs(
+                session, repository.last_claim_reclaimed_ids, now=now
+            )
 
         self._claim_tokens.update(tokens)
         self._claim_traceparents.update(traceparents)
@@ -208,6 +212,15 @@ class EvaluationWorker:
                 logging.INFO,
                 "reclaimed evaluation jobs with a lapsed lease",
                 pending=reclaimed,
+                component="worker",
+            )
+
+        if closed:
+            log_event(
+                logger,
+                logging.WARNING,
+                "closed runs of a lost worker",
+                pending=len(closed),
                 component="worker",
             )
 

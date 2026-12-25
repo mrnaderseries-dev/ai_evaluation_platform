@@ -1,19 +1,17 @@
 """Sequence conflicts on ingestion are never silently accepted.
 
-Two different ``event_id`` values that share one ``(run_id, sequence_number)``
-violate ``uq_event_run_sequence``. Every ``IntegrityError`` here comes from a
-real insert into in-memory SQLite through the real ``EventRepository``; the
-consumer, the router, the handlers and the retry dispatcher are the real ones.
-
-Interim contract, until the stage plan keeps both events:
+Phase 2 introduced these cases with an interim contract. Migration 0024
+(phase 3A) removed ``uq_event_run_sequence``, so on a migrated database:
 
 1. same ``event_id`` again: ACCEPT, stored once;
 2. different ``event_id``, producer-supplied ``sequence_number`` already used:
-   DLQ with code ``EVENT_SEQUENCE_CONFLICT``;
-3. different ``event_id``, no ``sequence_number`` (the platform allocated
-   ``max()+1`` and lost a race): RETRY, and the retry gets a new number;
+   both stored, the run is ``CONTRADICTORY``;
+3. a platform-allocated number is taken under the run lock; a stale number
+   forced past that lock is stored and the run is ``CONTRADICTORY``;
 4. any other integrity violation: DLQ.
 
+The classifier tests use a database that still holds the retired
+constraint, so the classifier's reading of that driver error stays proved.
 Every event ends stored, scheduled for retry, or dead-lettered.
 """
 
@@ -73,7 +71,16 @@ def _store(engine, **overrides) -> None:
         session.commit()
 
 
+def _restore_retired_constraint(engine) -> None:
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            "CREATE UNIQUE INDEX uq_event_run_sequence "
+            "ON events (run_id, sequence_number)"
+        )
+
+
 def _sequence_conflict(engine) -> IntegrityError:
+    _restore_retired_constraint(engine)
     _store(engine, event_id="evt-a", sequence_number=7)
 
     with Session(engine) as session:
@@ -185,13 +192,13 @@ class StaleAllocation:
         original = EventRepository.next_sequence_number
         tracker = self
 
-        def allocate(repository, run_id):
+        def allocate(repository, run_id, producer_id=None):
             tracker.calls += 1
 
             if tracker.calls == 1:
                 return stale_value
 
-            return original(repository, run_id)
+            return original(repository, run_id, producer_id)
 
         monkeypatch.setattr(EventRepository, "next_sequence_number", allocate)
 
@@ -330,7 +337,14 @@ def test_consumer_redelivered_event_id_is_accepted_and_stored_once(engine, seede
     assert _fates(engine, producer, "evt-1") == {"stored"}
 
 
-def test_consumer_supplied_sequence_conflict_is_dead_lettered(engine, seeded):
+def _completeness(engine):
+    with Session(engine) as session:
+        return session.get(Run, "run-1").completeness
+
+
+def test_consumer_supplied_sequence_conflict_keeps_both_and_contradicts(
+    engine, seeded
+):
     producer = RecordingProducer()
     consumer = FakeConsumer()
     sut = db_support.build_db_consumer(engine, consumer, producer)
@@ -340,16 +354,16 @@ def test_consumer_supplied_sequence_conflict_is_dead_lettered(engine, seeded):
         make_record(valid_event_bytes(event_id="evt-2", sequence_number=5), offset=1)
     )
 
-    assert outcome.action is DeliveryAction.DLQ
+    assert outcome.action is DeliveryAction.ACCEPT
     assert outcome.committed is True
-    (failure,) = _dlq_failures(producer)
-    assert failure["code"] == SEQUENCE_CONFLICT_CODE
-    assert failure["stage"] == "persistence"
+    assert _dlq_failures(producer) == []
     assert _fates(engine, producer, "evt-1") == {"stored"}
-    assert _fates(engine, producer, "evt-2") == {"dlq"}
+    assert _fates(engine, producer, "evt-2") == {"stored"}
+    assert _stored(engine, "evt-2").sequence_number == 5
+    assert _completeness(engine) == "CONTRADICTORY"
 
 
-def test_consumer_allocated_sequence_conflict_is_retried_with_a_new_number(
+def test_consumer_allocation_gives_a_new_number_and_a_stale_one_is_marked(
     engine, seeded, monkeypatch
 ):
     producer = RecordingProducer()
@@ -358,23 +372,21 @@ def test_consumer_allocated_sequence_conflict_is_retried_with_a_new_number(
     assert sut.process(make_record(valid_event_bytes(event_id="evt-1"))).action is (
         DeliveryAction.ACCEPT
     )
+    assert sut.process(
+        make_record(valid_event_bytes(event_id="evt-2"), offset=1)
+    ).action is DeliveryAction.ACCEPT
     assert _stored(engine, "evt-1").sequence_number == 1
+    assert _stored(engine, "evt-2").sequence_number == 2
+    assert _completeness(engine) is None
 
     StaleAllocation(monkeypatch, stale_value=1)
-    outcome = sut.process(make_record(valid_event_bytes(event_id="evt-2"), offset=1))
+    outcome = sut.process(make_record(valid_event_bytes(event_id="evt-3"), offset=2))
 
-    assert outcome.action is DeliveryAction.RETRY
+    assert outcome.action is DeliveryAction.ACCEPT
     assert outcome.committed is True
-    assert _fates(engine, producer, "evt-2") == {"retry"}
-
-    (forwarded,) = _forward_retries(producer)
-    after_retry = db_support.build_db_consumer(
-        engine, FakeConsumer(), RecordingProducer()
-    ).process(forwarded)
-
-    assert after_retry.action is DeliveryAction.ACCEPT
-    assert _stored(engine, "evt-2").sequence_number == 2
-    assert _stored(engine, "evt-1").sequence_number == 1
+    assert _fates(engine, producer, "evt-3") == {"stored"}
+    assert _stored(engine, "evt-3").sequence_number == 1
+    assert _completeness(engine) == "CONTRADICTORY"
 
 
 def test_consumer_other_integrity_violation_is_dead_lettered(engine, seeded):
@@ -406,7 +418,7 @@ def test_consumer_other_integrity_violation_is_dead_lettered(engine, seeded):
     assert _fates(engine, producer, "evt-9") == {"dlq"}
 
 
-def test_retry_consumer_supplied_conflict_on_a_retried_record_is_dead_lettered(
+def test_retry_consumer_supplied_conflict_on_a_retried_record_is_kept(
     engine, seeded
 ):
     _store(engine, event_id="evt-1", sequence_number=4)
@@ -419,44 +431,47 @@ def test_retry_consumer_supplied_conflict_on_a_retried_record_is_dead_lettered(
 
     outcome = sut.process(record)
 
-    assert outcome.action is DeliveryAction.DLQ
-    assert _dlq_failures(producer)[0]["code"] == SEQUENCE_CONFLICT_CODE
-    assert _fates(engine, producer, "evt-2") == {"dlq"}
+    assert outcome.action is DeliveryAction.ACCEPT
+    assert _dlq_failures(producer) == []
+    assert _fates(engine, producer, "evt-2") == {"stored"}
+    assert _completeness(engine) == "CONTRADICTORY"
 
 
-def test_retry_consumer_second_lost_race_is_retried_again(
+def test_retry_consumer_retried_record_is_allocated_a_new_number(
     engine, seeded, monkeypatch
 ):
+    from sqlalchemy.exc import OperationalError
+
     _store(engine, event_id="evt-1")
-    _store(engine, event_id="evt-2")
     producer = RecordingProducer()
     sut = db_support.build_db_consumer(engine, FakeConsumer(), producer)
+    original = EventRepository.insert_from_envelope
+    failures = {"left": 1}
 
-    StaleAllocation(monkeypatch, stale_value=2)
+    def fail_once(repository, envelope, **kwargs):
+        if failures["left"]:
+            failures["left"] -= 1
+            raise OperationalError("INSERT", {}, Exception("database is locked"))
+        return original(repository, envelope, **kwargs)
+
+    monkeypatch.setattr(EventRepository, "insert_from_envelope", fail_once)
     first = sut.process(make_record(valid_event_bytes(event_id="evt-3"), offset=2))
     assert first.action is DeliveryAction.RETRY
+    assert _fates(engine, producer, "evt-3") == {"retry"}
 
+    _store(engine, event_id="evt-2")
     (forwarded,) = _forward_retries(producer)
     assert forwarded.headers["attempt"] == "1"
 
-    monkeypatch.undo()
-    StaleAllocation(monkeypatch, stale_value=1)
-    retried_producer = RecordingProducer()
     second = db_support.build_db_consumer(
-        engine, FakeConsumer(), retried_producer
+        engine, FakeConsumer(), RecordingProducer()
     ).process(forwarded)
 
-    assert second.action is DeliveryAction.RETRY
-    assert second.attempt == 2
-    assert _fates(engine, retried_producer, "evt-3") == {"retry"}
-
-    (forwarded_again,) = _forward_retries(retried_producer)
-    third = db_support.build_db_consumer(
-        engine, FakeConsumer(), RecordingProducer()
-    ).process(forwarded_again)
-
-    assert third.action is DeliveryAction.ACCEPT
+    assert second.action is DeliveryAction.ACCEPT
+    assert _stored(engine, "evt-1").sequence_number == 1
+    assert _stored(engine, "evt-2").sequence_number == 2
     assert _stored(engine, "evt-3").sequence_number == 3
+    assert _completeness(engine) is None
 
 
 @pytest.mark.parametrize(

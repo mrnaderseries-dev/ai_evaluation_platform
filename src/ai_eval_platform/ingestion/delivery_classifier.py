@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy.exc import IntegrityError
 
+from ai_eval_platform.storage.event_identity import EventIdentityConflictError
+
 if TYPE_CHECKING:
     from .event_validator import ValidationFailure
 
@@ -25,6 +27,7 @@ class DeliveryDecision:
 
 
 SEQUENCE_CONFLICT_CODE = "EVENT_SEQUENCE_CONFLICT"
+EVENT_ID_CONFLICT_CODE = "EVENT_ID_CONFLICT"
 EVENT_PRIMARY_KEY = "events_pkey"
 EVENT_SEQUENCE_CONSTRAINT = "uq_event_run_sequence"
 
@@ -90,6 +93,16 @@ class DeliveryClassifier:
             return DeliveryDecision(
                 DeliveryAction.ACCEPT,
                 "Event processed successfully.",
+            )
+
+        if isinstance(error, EventIdentityConflictError):
+            return DeliveryDecision(
+                DeliveryAction.DLQ,
+                (
+                    "Event id conflict: the same event_id was delivered with "
+                    "different content."
+                ),
+                code=EVENT_ID_CONFLICT_CODE,
             )
 
         if isinstance(error, IntegrityError):

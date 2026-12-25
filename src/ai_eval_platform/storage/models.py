@@ -138,6 +138,11 @@ class Run(TenantOwnedMixin, Base, TimestampMixin):
     __table_args__ = (
         Index("ix_runs_agent_started", "agent_id", "started_at"),
         Index("ix_runs_status_started", "status", "started_at"),
+        CheckConstraint(
+            "completeness IS NULL OR completeness IN "
+            "('COMPLETE', 'INCOMPLETE', 'CONTRADICTORY', 'UNKNOWN')",
+            name="ck_runs_completeness",
+        ),
     )
 
     run_id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
@@ -157,10 +162,19 @@ class Run(TenantOwnedMixin, Base, TimestampMixin):
     error_message: Mapped[str | None] = mapped_column(Text)
     trace_id: Mapped[str | None] = mapped_column(String(128), index=True)
     metadata_json: Mapped[dict[str, Any]] = mapped_column("metadata", JSON, nullable=False, default=dict)
+    completeness: Mapped[str | None] = mapped_column(String(16))
 
     agent: Mapped[Agent] = relationship(back_populates="runs")
     agent_version: Mapped[AgentVersion | None] = relationship(back_populates="runs")
-    events: Mapped[list[Event]] = relationship(back_populates="run", cascade="all, delete-orphan", order_by="Event.sequence_number")
+    events: Mapped[list[Event]] = relationship(
+        back_populates="run",
+        cascade="all, delete-orphan",
+        order_by=lambda: (
+            func.coalesce(Event.producer_id, ""),
+            Event.sequence_number,
+            Event.event_id,
+        ),
+    )
     evaluation_results: Mapped[list[EvaluationResult]] = relationship(back_populates="run")
 
 class Policy(Base, TimestampMixin):
@@ -216,7 +230,11 @@ class AgentPolicy(Base, TimestampMixin):
 class Event(TenantOwnedMixin, Base):
     __tablename__ = "events"
     __table_args__ = (
-        UniqueConstraint("run_id", "sequence_number", name="uq_event_run_sequence"),
+        Index("ix_events_run_producer_sequence", "run_id", "producer_id", "sequence_number"),
+        CheckConstraint(
+            "evidence_basis IS NULL OR evidence_basis IN ('OBSERVED', 'CLAIMED')",
+            name="ck_events_evidence_basis",
+        ),
         Index("ix_events_run_time", "run_id", "occurred_at"),
         Index("ix_events_type_time", "event_type", "occurred_at"),
         Index("ix_events_correlation", "correlation_id"),
@@ -236,6 +254,10 @@ class Event(TenantOwnedMixin, Base):
     causation_id: Mapped[str | None] = mapped_column(String(64))
     step_id: Mapped[str | None] = mapped_column(String(128), index=True)
     payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    producer_id: Mapped[str | None] = mapped_column(String(128))
+    evidence_basis: Mapped[str | None] = mapped_column(String(16))
+    trace_id: Mapped[str | None] = mapped_column(String(128))
+    session_id: Mapped[str | None] = mapped_column(String(128))
 
     run: Mapped[Run] = relationship(back_populates="events")
     parent_event: Mapped[Event | None] = relationship(remote_side=[event_id], back_populates="child_events")

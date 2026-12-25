@@ -1,8 +1,12 @@
 """Sequence conflicts on real PostgreSQL: constraint name, classification, race.
 
-The ``IntegrityError`` objects come from real inserts into a freshly migrated
-database. Case 3 runs two real consumers in two threads, each with its own
-session, that both allocate ``max()+1`` before either inserts.
+Migration 0024 retired ``uq_event_run_sequence``. The classifier tests restore
+that unique index on a freshly migrated database, so their ``IntegrityError``
+objects still come from real inserts and prove how a pre-0024 database is
+classified. The consumer tests run on the 0024 schema: a reused number keeps
+both events and marks the run ``CONTRADICTORY``. The race runs two real
+consumers in two threads, each with its own session, released together just
+before the run lock; the lock gives them distinct numbers.
 """
 
 from __future__ import annotations
@@ -86,7 +90,21 @@ def _store(engine, **overrides) -> None:
         session.commit()
 
 
+def _restore_retired_constraint(engine) -> None:
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            f"CREATE UNIQUE INDEX {EVENT_SEQUENCE_CONSTRAINT} "
+            "ON events (run_id, sequence_number)"
+        )
+
+
+def _completeness(engine):
+    with Session(engine) as session:
+        return session.get(Run, "run-1").completeness
+
+
 def _sequence_conflict(engine) -> IntegrityError:
+    _restore_retired_constraint(engine)
     _store(engine, event_id="evt-a", sequence_number=7)
 
     with Session(engine) as session:
@@ -163,7 +181,7 @@ def test_the_consumer_stores_a_redelivered_event_once(engine):
     assert producer.published == []
 
 
-def test_the_consumer_dead_letters_a_supplied_sequence_conflict(engine):
+def test_the_consumer_keeps_both_events_of_a_supplied_sequence_conflict(engine):
     producer = RecordingProducer()
     sut = db_support.build_db_consumer(engine, FakeConsumer(), producer)
 
@@ -172,23 +190,24 @@ def test_the_consumer_dead_letters_a_supplied_sequence_conflict(engine):
         make_record(valid_event_bytes(event_id="evt-2", sequence_number=5), offset=1)
     )
 
-    assert outcome.action is DeliveryAction.DLQ
-    assert sqlite_cases._dlq_failures(producer)[0]["code"] == SEQUENCE_CONFLICT_CODE
-    assert sqlite_cases._fates(engine, producer, "evt-2") == {"dlq"}
+    assert outcome.action is DeliveryAction.ACCEPT
+    assert sqlite_cases._dlq_failures(producer) == []
+    assert sqlite_cases._fates(engine, producer, "evt-1") == {"stored"}
+    assert sqlite_cases._fates(engine, producer, "evt-2") == {"stored"}
+    assert _completeness(engine) == "CONTRADICTORY"
 
 
-def test_two_concurrent_sessions_one_wins_the_other_retries_with_a_new_number(
+def test_two_concurrent_sessions_are_both_stored_with_distinct_numbers(
     engine, monkeypatch
 ):
     barrier = threading.Barrier(2, timeout=30)
-    original = EventRepository.next_sequence_number
+    original = EventRepository.lock_run
 
-    def allocate_then_wait(repository, run_id):
-        value = original(repository, run_id)
+    def wait_then_lock(repository, run_id):
         barrier.wait()
-        return value
+        return original(repository, run_id)
 
-    monkeypatch.setattr(EventRepository, "next_sequence_number", allocate_then_wait)
+    monkeypatch.setattr(EventRepository, "lock_run", wait_then_lock)
 
     producers = {"evt-x": RecordingProducer(), "evt-y": RecordingProducer()}
     outcomes: dict[str, object] = {}
@@ -216,21 +235,15 @@ def test_two_concurrent_sessions_one_wins_the_other_retries_with_a_new_number(
 
     assert errors == []
     actions = sorted(outcome.action.value for outcome in outcomes.values())
-    assert actions == ["accept", "retry"]
+    assert actions == ["accept", "accept"]
 
-    winner = next(k for k, v in outcomes.items() if v.action is DeliveryAction.ACCEPT)
-    loser = next(k for k, v in outcomes.items() if v.action is DeliveryAction.RETRY)
-    assert sqlite_cases._fates(engine, producers[winner], winner) == {"stored"}
-    assert sqlite_cases._fates(engine, producers[loser], loser) == {"retry"}
+    for event_id, producer in producers.items():
+        assert sqlite_cases._fates(engine, producer, event_id) == {"stored"}
 
-    monkeypatch.undo()
-    (forwarded,) = sqlite_cases._forward_retries(producers[loser])
-    retried = db_support.build_db_consumer(
-        engine, FakeConsumer(), RecordingProducer()
-    ).process(forwarded)
-
-    assert retried.action is DeliveryAction.ACCEPT
     with Session(engine) as session:
-        assert session.get(Event, winner).sequence_number == 1
-        assert session.get(Event, loser).sequence_number == 2
+        numbers = sorted(
+            session.get(Event, event_id).sequence_number for event_id in producers
+        )
+    assert numbers == [1, 2]
+    assert _completeness(engine) is None
 
