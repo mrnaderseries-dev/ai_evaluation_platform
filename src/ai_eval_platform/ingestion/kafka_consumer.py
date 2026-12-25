@@ -329,7 +329,7 @@ class KafkaEventConsumer:
         error: BaseException,
         attempt: int,
     ) -> ProcessingOutcome:
-        decision = self._classifier.classify(error)
+        decision = self._classifier.classify(error, event=event)
 
         if decision.action is DeliveryAction.ACCEPT:
             # The classifier ACCEPTs a duplicate event_id: the row already
@@ -348,7 +348,7 @@ class KafkaEventConsumer:
                 record=record,
                 attempt=attempt,
                 stage=self._stage_for(error),
-                code=self._code_for(error),
+                code=decision.code or self._code_for(error),
                 error=error,
                 event=event,
             )

@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy.exc import IntegrityError
 
@@ -20,12 +21,70 @@ class DeliveryAction(str, Enum):
 class DeliveryDecision:
     action: DeliveryAction
     reason: str
+    code: str | None = None
+
+
+SEQUENCE_CONFLICT_CODE = "EVENT_SEQUENCE_CONFLICT"
+EVENT_PRIMARY_KEY = "events_pkey"
+EVENT_SEQUENCE_CONSTRAINT = "uq_event_run_sequence"
+
+_SQLITE_UNIQUE_COLUMNS: dict[tuple[str, ...], str] = {
+    ("events.event_id",): EVENT_PRIMARY_KEY,
+    ("events.run_id", "events.sequence_number"): EVENT_SEQUENCE_CONSTRAINT,
+}
+_QUOTED_CONSTRAINT = re.compile(r'constraint "([^"]+)"', re.IGNORECASE)
+_SQLITE_UNIQUE = re.compile(r"^UNIQUE constraint failed: (.+)$")
+_MISSING = object()
+
+
+def violated_constraint(error: BaseException) -> str | None:
+    if not isinstance(error, IntegrityError):
+        return None
+
+    driver_error = getattr(error, "orig", None)
+
+    if driver_error is None:
+        return None
+
+    diagnostics = getattr(driver_error, "diag", None)
+    name = getattr(diagnostics, "constraint_name", None)
+
+    if isinstance(name, str) and name:
+        return name
+
+    lines = str(driver_error).strip().splitlines()
+
+    if not lines:
+        return None
+
+    message = lines[0].strip()
+    quoted = _QUOTED_CONSTRAINT.search(message)
+
+    if quoted is not None:
+        return quoted.group(1)
+
+    unique = _SQLITE_UNIQUE.match(message)
+
+    if unique is not None:
+        columns = tuple(part.strip() for part in unique.group(1).split(","))
+        return _SQLITE_UNIQUE_COLUMNS.get(columns)
+
+    return None
+
+
+def _sequence_was_supplied(event: Any) -> bool:
+    if event is None:
+        return True
+
+    return getattr(event, "sequence_number", _MISSING) is not None
 
 
 class DeliveryClassifier:
     def classify(
         self,
         error: BaseException | None,
+        *,
+        event: Any = None,
     ) -> DeliveryDecision:
         if error is None:
             return DeliveryDecision(
@@ -33,17 +92,8 @@ class DeliveryClassifier:
                 "Event processed successfully.",
             )
 
-        if self._is_duplicate_event(error):
-            return DeliveryDecision(
-                DeliveryAction.ACCEPT,
-                "Duplicate event ignored safely.",
-            )
-
         if isinstance(error, IntegrityError):
-            return DeliveryDecision(
-                DeliveryAction.DLQ,
-                "Permanent constraint violation.",
-            )
+            return self._classify_integrity_error(error, event)
 
 
         if self._is_routing_error(error):
@@ -76,21 +126,40 @@ class DeliveryClassifier:
         )
 
     @staticmethod
-    def _is_duplicate_event(
-        error: BaseException,
-    ) -> bool:
-        if not isinstance(error, IntegrityError):
-            return False
+    def _classify_integrity_error(
+        error: IntegrityError,
+        event: Any,
+    ) -> DeliveryDecision:
+        constraint = violated_constraint(error)
 
-        message = str(error).lower()
-
-        return (
-            "event_id" in message
-            and (
-                "duplicate" in message
-                or "unique constraint" in message
-                or "unique violation" in message
+        if constraint == EVENT_PRIMARY_KEY:
+            return DeliveryDecision(
+                DeliveryAction.ACCEPT,
+                "Duplicate event ignored safely.",
             )
+
+        if constraint == EVENT_SEQUENCE_CONSTRAINT:
+            if not _sequence_was_supplied(event):
+                return DeliveryDecision(
+                    DeliveryAction.RETRY,
+                    (
+                        "Sequence number allocated by the platform lost a race "
+                        "in its run; the retry allocates a new number."
+                    ),
+                )
+
+            return DeliveryDecision(
+                DeliveryAction.DLQ,
+                (
+                    "Sequence conflict: a different event already holds this "
+                    "run's sequence_number."
+                ),
+                code=SEQUENCE_CONFLICT_CODE,
+            )
+
+        return DeliveryDecision(
+            DeliveryAction.DLQ,
+            "Permanent constraint violation.",
         )
 
     def classify_validation_failure(
