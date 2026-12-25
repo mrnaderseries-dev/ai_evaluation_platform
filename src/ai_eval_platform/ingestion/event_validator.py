@@ -19,7 +19,11 @@ from pydantic import ValidationError
 #: this constant's owner, not the reverse.
 DLQ_ENVELOPE_BUDGET = 900_000
 
-from ai_eval_platform.schemas.events.common import AIEvent, EventType
+from ai_eval_platform.schemas.events.common import (
+    CONTRACT_ERROR_TYPE,
+    AIEvent,
+    EventType,
+)
 
 from ai_eval_platform.schemas.events.execution_events import (
     AnswerGeneratedEvent,
@@ -51,6 +55,12 @@ from ai_eval_platform.schemas.events.policy_events import (
     PolicyAllowedEvent,
     PolicyBlockedEvent,
     PolicyCheckedEvent,
+)
+
+from ai_eval_platform.schemas.events.lifecycle_events import (
+    RunCompletedEvent,
+    RunFailedEvent,
+    RunStartedEvent,
 )
 
 from ai_eval_platform.schemas.events.agent_behavior_events import (
@@ -90,6 +100,9 @@ EVENT_MODELS: dict[EventType, type[AIEvent]] = {
     EventType.ANSWER_REVISED: AnswerRevisedEvent,
     EventType.ABSTENTION: AbstentionEvent,
     EventType.BEHAVIOR_PATTERN_DETECTED: BehaviorPatternDetectedEvent,
+    EventType.RUN_STARTED: RunStartedEvent,
+    EventType.RUN_COMPLETED: RunCompletedEvent,
+    EventType.RUN_FAILED: RunFailedEvent,
 }
 class ValidationStage(str, Enum):
     """Which step of validation rejected the record."""
@@ -291,6 +304,15 @@ class EventValidator:
         try:
             envelope = AIEvent.model_validate(data)
         except ValidationError as exc:
+            only_contract = all(
+                error["type"] == CONTRACT_ERROR_TYPE
+                for error in exc.errors(include_input=False)
+            )
+            version = data.get("schema_version")
+
+            if only_contract and self._unsupported(version):
+                return self._unsupported_failure(version, raw_bytes)
+
             return ValidationFailure(
                 code=ValidationCode.INVALID_ENVELOPE,
                 stage=ValidationStage.ENVELOPE,
@@ -298,19 +320,8 @@ class EventValidator:
                 raw_payload=raw_bytes,
             )
 
-        if (
-            self.supported_schema_versions is not None
-            and envelope.schema_version not in self.supported_schema_versions
-        ):
-            return ValidationFailure(
-                code=ValidationCode.UNSUPPORTED_SCHEMA_VERSION,
-                stage=ValidationStage.ENVELOPE,
-                message=(
-                    f"Schema version '{envelope.schema_version}' is not "
-                    "supported."
-                ),
-                raw_payload=raw_bytes,
-            )
+        if self._unsupported(envelope.schema_version):
+            return self._unsupported_failure(envelope.schema_version, raw_bytes)
 
         event_model = EVENT_MODELS.get(envelope.event_type)
 
@@ -337,6 +348,21 @@ class EventValidator:
 
         return ValidationSuccess(event=event, raw_payload=raw_bytes)
 
+    def _unsupported(self, version: Any) -> bool:
+        return (
+            self.supported_schema_versions is not None
+            and version not in self.supported_schema_versions
+        )
+
+    @staticmethod
+    def _unsupported_failure(version: Any, raw_bytes: bytes) -> ValidationFailure:
+        return ValidationFailure(
+            code=ValidationCode.UNSUPPORTED_SCHEMA_VERSION,
+            stage=ValidationStage.ENVELOPE,
+            message=f"Schema version '{version}' is not supported.",
+            raw_payload=raw_bytes,
+        )
+
     @staticmethod
     def _summarize_errors(exc: ValidationError) -> str:
         """Summarise Pydantic errors WITHOUT input values.
@@ -351,7 +377,9 @@ class EventValidator:
             location = ".".join(str(part) for part in error["loc"])
             error_type = str(error["type"])
 
-            if location:
+            if error_type == CONTRACT_ERROR_TYPE:
+                details.append(f"{error_type}: {error['msg']}")
+            elif location:
                 details.append(f"{location}: {error_type}")
             else:
                 details.append(error_type)

@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from ai_eval_platform.schemas.events.common import EventType
+from ai_eval_platform.storage.event_order import order_events
 
 from ai_eval_platform.storage.models import Event, EvaluationCase, Run
 
@@ -204,17 +205,7 @@ class EvaluationTargetBuilder:
         events: Sequence[Event],
         criteria: EvaluationCriteria | None = None,
     ) -> EvaluationTarget:
-        ordered_events = sorted(
-            events,
-            key=lambda event: (
-                event.sequence_number is None,
-                event.sequence_number
-                if event.sequence_number is not None
-                else 0,
-                event.occurred_at,
-                event.event_id,
-            ),
-        )
+        ordered_events = order_events(events).events
 
         model_output: dict[str, Any] | None = None
         model_called: dict[str, Any] | None = None

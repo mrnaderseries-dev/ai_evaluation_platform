@@ -146,13 +146,14 @@ def test_idempotent_event_ingestion_on_postgres(pg_session, pg_run):
     total = pg_session.scalar(select(func.count()).select_from(Event))
     assert total == 2
 
-    # a distinct event_id reusing (run_id, sequence_number) must raise
-    with pytest.raises(IntegrityError):
-        repo.insert_ignore_duplicates([_event("pg-evt-2", sequence_number=1)])
-
-    pg_session.rollback()
-
-    assert pg_session.scalar(select(func.count()).select_from(Event)) == 0
+    assert repo.insert_ignore_duplicates([_event("pg-evt-2", sequence_number=1)]) == 1
+    assert pg_session.scalar(select(func.count()).select_from(Event)) == 3
+    assert sorted(
+        pg_session.scalars(
+            select(Event.event_id).where(Event.sequence_number == 1)
+        )
+    ) == ["pg-evt-1", "pg-evt-2"]
+    assert repo.refresh_completeness(pg_run) == "CONTRADICTORY"
 
 
 def test_evaluation_result_upsert_on_postgres(pg_session, pg_run):

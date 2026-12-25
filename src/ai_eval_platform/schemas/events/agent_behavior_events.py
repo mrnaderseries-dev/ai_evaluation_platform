@@ -2,7 +2,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from .common import AIEvent, EventType
+from .common import AIEvent, EventPayload, EventType
 from .policy_events import (
     BehaviorRuleTriggeredEvent,
     HumanReviewCompletedEvent,
@@ -10,7 +10,7 @@ from .policy_events import (
 )
 
 
-class AgentActionPayload(BaseModel):
+class AgentActionPayload(EventPayload):
     action_id: str = Field(..., min_length=1)
     action_type: str = Field(..., min_length=1)
     target: str | None = None
@@ -19,34 +19,34 @@ class AgentActionPayload(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
-class VerificationAttemptedPayload(BaseModel):
+class VerificationAttemptedPayload(EventPayload):
     verification_id: str = Field(..., min_length=1)
     verification_method: str = Field(..., min_length=1)
     result: str | None = None
 
 
-class CounterEvidenceRequestedPayload(BaseModel):
+class CounterEvidenceRequestedPayload(EventPayload):
     verification_id: str = Field(..., min_length=1)
     query: str | None = None
     source_type: str | None = None
     reason_code: str | None = None
 
 
-class AnswerRevisedPayload(BaseModel):
+class AnswerRevisedPayload(EventPayload):
     answer_id: str = Field(..., min_length=1)
     previous_answer_id: str = Field(..., min_length=1)
     revision_type: str = Field(..., min_length=1)
     trigger_event_id: str | None = None
 
 
-class AbstentionPayload(BaseModel):
+class AbstentionPayload(EventPayload):
     reason_code: str = Field(..., min_length=1)
     confidence: float | None = Field(default=None, ge=0, le=1)
     target_type: str | None = None
     target_id: str | None = None
 
 
-class BehaviorPatternDetectedPayload(BaseModel):
+class BehaviorPatternDetectedPayload(EventPayload):
     pattern_id: str = Field(..., min_length=1)
     pattern_type: str = Field(..., min_length=1)
     window_size: int = Field(..., ge=1)

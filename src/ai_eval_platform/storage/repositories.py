@@ -620,7 +620,12 @@ class RunRepository:
 # ============================================================================
 
 
-def event_from_envelope(envelope: Any, *, sequence_number: int) -> Event:
+def event_from_envelope(
+    envelope: Any,
+    *,
+    sequence_number: int,
+    payload: dict[str, Any] | None = None,
+) -> Event:
     """
     Map an Event Layer envelope (``schemas.events.common.AIEvent``) onto a
     storage ``Event`` row.
@@ -646,9 +651,12 @@ def event_from_envelope(envelope: Any, *, sequence_number: int) -> Event:
     envelopes produced before the alignment still map (those columns stay
     NULL).
     """
+    stored_payload = payload
     payload = getattr(envelope, "payload", None)
 
-    if hasattr(payload, "model_dump"):
+    if stored_payload is not None:
+        payload = dict(stored_payload)
+    elif hasattr(payload, "model_dump"):
         # exclude_none: store only fields the producer actually provided;
         # unset optionals (provider=None, ...) are noise in the stored blob.
         payload = payload.model_dump(mode="json", exclude_none=True)
@@ -658,6 +666,8 @@ def event_from_envelope(envelope: Any, *, sequence_number: int) -> Event:
     event_type = getattr(envelope, "event_type")
     event_type = getattr(event_type, "value", event_type)
     timestamp = getattr(envelope, "timestamp", None) or utc_now()
+    evidence_basis = getattr(envelope, "evidence_basis", None)
+    evidence_basis = getattr(evidence_basis, "value", evidence_basis)
 
     return Event(
         event_id=envelope.event_id,
@@ -672,6 +682,10 @@ def event_from_envelope(envelope: Any, *, sequence_number: int) -> Event:
         correlation_id=getattr(envelope, "correlation_id", None),
         causation_id=getattr(envelope, "causation_id", None),
         step_id=getattr(envelope, "step_id", None),
+        producer_id=getattr(envelope, "producer_id", None),
+        evidence_basis=evidence_basis,
+        trace_id=getattr(envelope, "trace_id", None),
+        session_id=getattr(envelope, "session_id", None),
         payload=payload or {},
     )
 
@@ -706,12 +720,10 @@ class EventRepository:
         transaction. ``event_id`` remains the primary key; no surrogate id is
         introduced.
 
-        The conflict target is deliberately ``event_id``: a row conflicting
-        with an existing row on *both* ``event_id`` and
-        ``uq_event_run_sequence`` is skipped (verified on PostgreSQL 17 and
-        SQLite), while a *different* ``event_id`` reusing a run's
-        ``(run_id, sequence_number)`` still raises ``IntegrityError`` - a
-        genuine ordering violation must not be swallowed.
+        The conflict target is ``event_id``, the only identity of an event.
+        Since migration 0024 a number is never unique: two producers may share
+        one, and one producer reusing one for a different ``event_id`` is a
+        contradiction that ``insert_from_envelope`` keeps and marks.
 
         Returns the number of rows actually inserted.
         """
@@ -767,28 +779,184 @@ class EventRepository:
         envelope: Any,
         *,
         sequence_number: int | None = None,
+        payload: dict[str, Any] | None = None,
     ) -> int:
         """
         Idempotently persist an Event Layer envelope as an ordered event.
 
         ``sequence_number`` precedence: the envelope's own ``sequence_number``,
-        then the explicit argument, then ``next_sequence_number(run_id)``.
-        Allocating from ``max()+1`` is only safe with a single writer per run;
-        concurrent ingest should assign the sequence upstream - the
-        ``uq_event_run_sequence`` constraint is the final arbiter.
+        then the explicit argument, then ``next_sequence_number`` for the run
+        and the envelope's producer. The run row is locked first, so
+        allocation and the contradiction check see every committed event of
+        the run. ``payload``, when given, is stored instead of the validated
+        payload's dump.
 
-        Returns 1 when the event was inserted, 0 when the same ``event_id``
-        was already stored (successful no-op).
+        Returns 1 when the event was inserted and 0 when the same ``event_id``
+        with the same content was already stored. The same ``event_id`` with
+        different content raises ``EventIdentityConflictError``.
         """
-        sequence = getattr(envelope, "sequence_number", None)
+        from .event_identity import (
+            EventIdentityConflictError,
+            differing_fields,
+            timestamp_supplied,
+        )
+
+        self.lock_run(envelope.run_id)
+        supplied = getattr(envelope, "sequence_number", None)
+        sequence = supplied
 
         if sequence is None:
             sequence = sequence_number
         if sequence is None:
-            sequence = self.next_sequence_number(envelope.run_id)
+            sequence = self.next_sequence_number(
+                envelope.run_id, getattr(envelope, "producer_id", None)
+            )
 
-        event = event_from_envelope(envelope, sequence_number=sequence)
-        return self.insert_ignore_duplicates([event])
+        event = event_from_envelope(
+            envelope, sequence_number=sequence, payload=payload
+        )
+        inserted = self.insert_ignore_duplicates([event])
+
+        if inserted == 0:
+            stored = self.get(event.event_id)
+            fields = differing_fields(
+                stored,
+                event,
+                compare_sequence=supplied is not None,
+                compare_time=timestamp_supplied(envelope),
+            )
+            if fields:
+                raise EventIdentityConflictError(event.event_id, fields)
+            return 0
+
+        self.update_completeness(event)
+        return inserted
+
+    def lock_run(self, run_id: str) -> None:
+        self.session.execute(
+            select(Run.run_id)
+            .where(Run.run_id == run_id)
+            .with_for_update(key_share=True)
+        )
+
+    def refresh_completeness(self, run_id: str) -> str | None:
+        """
+        Recompute ``runs.completeness`` from every event of the run.
+
+        This reads the whole run. ``update_completeness`` calls it only when a
+        final event exists or has just arrived; before that it decides from
+        the inserted event alone.
+        """
+        from .completeness import compute_completeness
+
+        run = self._run_with_stored_completeness(run_id)
+
+        if run is None:
+            return None
+
+        events = self.session.scalars(select(Event).where(Event.run_id == run_id))
+        computed = compute_completeness(events)
+        return self._store_completeness(run, computed.value if computed else None)
+
+    def update_completeness(self, event: Event) -> str | None:
+        """
+        Keep ``runs.completeness`` equal to ``compute_completeness`` after one
+        insert, reading the whole run only when a final event exists or has
+        just arrived.
+
+        Before any final event the value is ``None`` or ``CONTRADICTORY`` and
+        the only possible contradiction is one producer using one number for
+        two event_ids. That is checked for the inserted event alone through
+        ``ix_events_run_producer_sequence``; an existing ``CONTRADICTORY`` is
+        kept. ``COMPLETE``, ``INCOMPLETE`` and ``UNKNOWN`` exist only once a
+        final event exists, so the inserted event triggers the full
+        recompute. ``CONTRADICTORY`` can only be lifted by a late
+        ``tool_called`` that matches an orphan ``tool_completed`` after a
+        final event, so only that case asks whether a final event exists.
+
+        The caller holds ``lock_run`` for the run, so the stored value read
+        here is the one every earlier insert left.
+        """
+        from ai_eval_platform.schemas.events.common import EventType
+        from ai_eval_platform.schemas.events.lifecycle_events import (
+            FINAL_EVENT_TYPES,
+        )
+
+        from .completeness import Completeness
+
+        run = self._run_with_stored_completeness(event.run_id)
+
+        if run is None:
+            return None
+
+        current = run.completeness
+        contradictory = Completeness.CONTRADICTORY.value
+
+        if event.event_type in FINAL_EVENT_TYPES:
+            return self.refresh_completeness(event.run_id)
+
+        if current is not None and current != contradictory:
+            return self.refresh_completeness(event.run_id)
+
+        if current == contradictory:
+            if event.event_type == EventType.TOOL_CALLED.value and self._has_final(
+                event.run_id, FINAL_EVENT_TYPES
+            ):
+                return self.refresh_completeness(event.run_id)
+            return current
+
+        if self._number_reused(event):
+            return self._store_completeness(run, contradictory)
+
+        return None
+
+    def _run_with_stored_completeness(self, run_id: str) -> Run | None:
+        run = self.session.get(Run, run_id)
+
+        if run is None:
+            return None
+
+        self.session.flush()
+        self.session.refresh(run, ["completeness"])
+        return run
+
+    def _store_completeness(self, run: Run, value: str | None) -> str | None:
+        if run.completeness != value:
+            run.completeness = value
+            self.session.flush()
+
+        return value
+
+    @staticmethod
+    def number_reused_statement(event: Event):
+        producer = (
+            Event.producer_id.is_(None)
+            if event.producer_id is None
+            else Event.producer_id == event.producer_id
+        )
+        return (
+            select(Event.event_id)
+            .where(
+                Event.run_id == event.run_id,
+                producer,
+                Event.sequence_number == event.sequence_number,
+                Event.event_id != event.event_id,
+            )
+            .limit(1)
+        )
+
+    def _number_reused(self, event: Event) -> bool:
+        statement = self.number_reused_statement(event)
+        return self.session.scalar(statement) is not None
+
+    def _has_final(self, run_id: str, final_types) -> bool:
+        statement = (
+            select(Event.event_id)
+            .where(Event.run_id == run_id, Event.event_type.in_(sorted(final_types)))
+            .limit(1)
+        )
+
+        return self.session.scalar(statement) is not None
 
     def _project_event_by_id(self, event_id: str) -> None:
         """Idempotently persist an event's Observation and base Signal."""
@@ -905,45 +1073,49 @@ class EventRepository:
         limit: int = 1000,
         offset: int = 0,
     ) -> list[Event]:
-        statement = (
-            select(Event)
-            .where(Event.run_id == run_id)
-            .order_by(Event.sequence_number.asc())
-            .limit(limit)
-            .offset(offset)
-        )
+        from .event_order import order_events
 
-        return list(self.session.scalars(statement))
+        events = self.session.scalars(select(Event).where(Event.run_id == run_id))
+        ordered = order_events(events).events
+
+        return list(ordered[offset : offset + limit])
 
     def list_children(self, parent_event_id: str) -> list[Event]:
-        statement = (
-            select(Event)
-            .where(Event.parent_event_id == parent_event_id)
-            .order_by(Event.sequence_number.asc())
+        from .event_order import order_events
+
+        events = self.session.scalars(
+            select(Event).where(Event.parent_event_id == parent_event_id)
         )
 
-        return list(self.session.scalars(statement))
+        return list(order_events(events).events)
 
     def list_by_correlation(self, correlation_id: str) -> list[Event]:
-        statement = (
-            select(Event)
-            .where(Event.correlation_id == correlation_id)
-            .order_by(Event.sequence_number.asc())
+        from .event_order import order_events
+
+        events = self.session.scalars(
+            select(Event).where(Event.correlation_id == correlation_id)
         )
 
-        return list(self.session.scalars(statement))
+        return list(order_events(events).events)
 
-    def next_sequence_number(self, run_id: str) -> int:
+    def next_sequence_number(
+        self, run_id: str, producer_id: str | None = None
+    ) -> int:
         """
-        Return the next per-run event sequence number.
+        Return the next sequence number of one producer in one run.
 
-        Event ordering is ``(run_id, sequence_number)``; assigning the sequence
-        per run keeps ordering deterministic and independent of wall-clock time,
-        which is required to preserve event ordering on ingestion.
+        ``producer_id=None`` is the legacy producer. The value is ``max()+1``
+        and is safe only while the caller holds ``lock_run(run_id)`` in the
+        same transaction, as ``insert_from_envelope`` does.
         """
+        producer = (
+            Event.producer_id.is_(None)
+            if producer_id is None
+            else Event.producer_id == producer_id
+        )
         statement = (
             select(func.coalesce(func.max(Event.sequence_number), 0))
-            .where(Event.run_id == run_id)
+            .where(Event.run_id == run_id, producer)
         )
 
         current = self.session.scalar(statement) or 0
@@ -3149,6 +3321,7 @@ class PersistedPlanExecutionRepository:
         self.last_claim_tokens: dict[str, int] = {}
         self.last_claim_traceparents: dict[str, str | None] = {}
         self.last_claim_reclaimed = 0
+        self.last_claim_reclaimed_ids: tuple[str, ...] = ()
 
     def create(self, execution: Any) -> Any:
         self.session.add(execution)
@@ -3296,6 +3469,7 @@ class PersistedPlanExecutionRepository:
         self.last_claim_tokens = {}
         self.last_claim_traceparents = {}
         self.last_claim_reclaimed = 0
+        self.last_claim_reclaimed_ids = ()
         resolved_owner = str(owner or "").strip()
 
         if not resolved_owner:
@@ -3349,10 +3523,12 @@ class PersistedPlanExecutionRepository:
         tokens: dict[str, int] = {}
         traceparents: dict[str, str | None] = {}
         reclaimed = 0
+        reclaimed_ids: list[str] = []
 
         for row in rows:
             if row.status == JOB_STATUS_RUNNING:
                 reclaimed += 1
+                reclaimed_ids.append(str(row.execution_id))
 
             token = int(row.lease_token or 0) + 1
             row.lease_owner = resolved_owner
@@ -3365,6 +3541,7 @@ class PersistedPlanExecutionRepository:
         self.last_claim_tokens = tokens
         self.last_claim_traceparents = traceparents
         self.last_claim_reclaimed = reclaimed
+        self.last_claim_reclaimed_ids = tuple(reclaimed_ids)
 
         return [str(row.execution_id) for row in rows]
 
@@ -4056,15 +4233,17 @@ class AgentBehaviorEventRepository:
         run_id: str,
         limit: int = 100,
     ) -> list[AgentBehaviorEvent]:
-        statement = (
-            select(AgentBehaviorEvent)
+        from .event_order import order_events
+
+        rows = self.session.execute(
+            select(AgentBehaviorEvent, Event)
             .join(Event, AgentBehaviorEvent.event_id == Event.event_id)
             .where(Event.run_id == run_id)
-            .order_by(Event.sequence_number.asc())
-            .limit(limit)
-        )
+        ).all()
+        details = {event.event_id: detail for detail, event in rows}
+        ordered = order_events(event for _, event in rows).events
 
-        return list(self.session.scalars(statement))
+        return [details[event.event_id] for event in ordered[:limit]]
 
     def list_by_type(
         self,
@@ -4109,15 +4288,17 @@ class ContextEventRepository:
         run_id: str,
         limit: int = 100,
     ) -> list[ContextEvent]:
-        statement = (
-            select(ContextEvent)
+        from .event_order import order_events
+
+        rows = self.session.execute(
+            select(ContextEvent, Event)
             .join(Event, ContextEvent.event_id == Event.event_id)
             .where(Event.run_id == run_id)
-            .order_by(Event.sequence_number.asc())
-            .limit(limit)
-        )
+        ).all()
+        details = {event.event_id: detail for detail, event in rows}
+        ordered = order_events(event for _, event in rows).events
 
-        return list(self.session.scalars(statement))
+        return [details[event.event_id] for event in ordered[:limit]]
 
     def list_by_type(
         self,
@@ -4179,15 +4360,17 @@ class ExecutionEventRepository:
         run_id: str,
         limit: int = 100,
     ) -> list[ExecutionEvent]:
-        statement = (
-            select(ExecutionEvent)
+        from .event_order import order_events
+
+        rows = self.session.execute(
+            select(ExecutionEvent, Event)
             .join(Event, ExecutionEvent.event_id == Event.event_id)
             .where(Event.run_id == run_id)
-            .order_by(Event.sequence_number.asc())
-            .limit(limit)
-        )
+        ).all()
+        details = {event.event_id: detail for detail, event in rows}
+        ordered = order_events(event for _, event in rows).events
 
-        return list(self.session.scalars(statement))
+        return [details[event.event_id] for event in ordered[:limit]]
 
     def list_by_tool(
         self,

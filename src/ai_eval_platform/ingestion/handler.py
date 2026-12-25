@@ -44,6 +44,9 @@ class ExecutionEventHandler:
                 | EventType.ERROR
                 | EventType.RECOVERY_ATTEMPTED
                 | EventType.RECOVERY_COMPLETED
+                | EventType.RUN_STARTED
+                | EventType.RUN_COMPLETED
+                | EventType.RUN_FAILED
             ):
                 self._repository.insert_from_envelope(event)
 
