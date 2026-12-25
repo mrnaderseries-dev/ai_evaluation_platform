@@ -24,8 +24,8 @@ from tests.monitoring.behavior.builders import (
 )
 
 
-def test_version_is_1_3_0():
-    assert RULE_VERSION == "1.3.0"
+def test_version_is_1_4_0():
+    assert RULE_VERSION == "1.4.0"
 
 
 def test_weak_source_signal_not_hidden_by_unresolved_source():

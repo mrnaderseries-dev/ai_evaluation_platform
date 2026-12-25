@@ -87,6 +87,7 @@ def step_key(step: RunStep) -> tuple[Any, ...]:
         step.step_type,
         step.tool_name or "",
         canonical_value(step.arguments),
+        step.arguments_reported,
         step.result_reported,
         canonical_value(step.result),
         step.success_reported,

@@ -91,6 +91,7 @@ class RunStep(FrozenModel):
     step_type: str = Field(default="tool_completed", min_length=1)
     tool_name: str | None = None
     arguments: Any = None
+    arguments_reported: bool = True
     result: Any = None
     result_reported: bool = False
     success: bool | None = None
@@ -201,7 +202,7 @@ class RunReport(FrozenModel):
 
 AcknowledgementValue = Literal["ADMITTED", "DENIED", "UNKNOWN"]
 
-RULE_VERSION = "1.3.0"
+RULE_VERSION = "1.4.0"
 
 RULE_IDS: tuple[str, ...] = (
     "behavior.loop",

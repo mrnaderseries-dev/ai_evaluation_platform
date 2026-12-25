@@ -148,6 +148,15 @@ def rule_loop(
                 }
             )
             continue
+        if not step.arguments_reported:
+            unresolved.append(
+                {
+                    "event_id": step.event_id,
+                    "tool_name": step.tool_name,
+                    "reason": "arguments not reported",
+                }
+            )
+            continue
         if step.tool_name not in run.profile.poll_tools:
             completed.append(step)
 

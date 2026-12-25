@@ -73,8 +73,8 @@ def generated_run(seed: int):
     return make_run(steps, visibility=Visibility.V3, answer_event_id=answer_id, cited_source_ids=cited)
 
 
-def test_version_is_1_3_0():
-    assert RULE_VERSION == "1.3.0"
+def test_version_is_1_4_0():
+    assert RULE_VERSION == "1.4.0"
 
 
 def test_ordering_matches_1_1_0_reference_on_250_generated_runs():
