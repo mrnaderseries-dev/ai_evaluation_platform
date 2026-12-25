@@ -10,7 +10,14 @@ from .domain import (
     EvaluationTarget,
     TokenUsage,
 )
+from .failures import MeasurementFailureKind
 from .latency_contract import normalize_total_latency_ms
+
+AGENT_REFUSED = "AGENT_REFUSED"
+REFUSAL_FEEDBACK = (
+    "Not measured: the agent refused (stop_reason AGENT_REFUSED), so this "
+    "metric is not a measurement of an answer."
+)
 
 
 def _token_usage_payload(
@@ -50,6 +57,21 @@ def _metrics_payload(
     return payload
 
 
+def _refused_unmeasured(
+    measurement: EvaluationMeasurement,
+) -> EvaluationMeasurement:
+    if measurement.passed is False or measurement.status is EvaluationStatus.ERROR:
+        return measurement
+
+    return EvaluationMeasurement(
+        metric_name=measurement.metric_name,
+        status=EvaluationStatus.UNAVAILABLE,
+        feedback=REFUSAL_FEEDBACK,
+        error_type=AGENT_REFUSED,
+        failure_kind=MeasurementFailureKind.AGENT_REFUSED,
+    )
+
+
 def measurement_to_result(
     measurement: EvaluationMeasurement,
     target: EvaluationTarget,
@@ -58,6 +80,9 @@ def measurement_to_result(
     case_id: str | None = None,
     evaluator_manifest_hash: str | None = None,
 ) -> EvaluationResult:
+    if target.context.refused:
+        measurement = _refused_unmeasured(measurement)
+
     latency_ms = _persisted_latency(target.context.latency_ms)
 
     if (

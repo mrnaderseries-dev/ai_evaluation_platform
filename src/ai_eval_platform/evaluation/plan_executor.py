@@ -64,6 +64,7 @@ from ai_eval_platform.storage.repositories import (
 
 from .domain import EvaluationStatus
 from .errors import EvaluationConfigurationError, EvaluationExecutionError
+from .run_inputs import RunInputs, run_started_payload
 from .run_lifecycle import (
     RUN_STATUS_COMPLETED,
     RUN_STATUS_RUNNING,
@@ -126,6 +127,16 @@ class AgentToolCall:
 
 
 @dataclass(frozen=True)
+class AgentModelCall:
+    model: str
+    version: str | None = None
+    provider: str | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    latency_ms: float | None = None
+
+
+@dataclass(frozen=True)
 class AgentAnswer:
     """One agent invocation's output, in the vocabulary the platform records."""
 
@@ -153,6 +164,8 @@ class AgentAnswer:
     #: platform records them so the ``citation`` metric is measurable instead
     #: of permanently unavailable.
     citations: tuple[str, ...] = ()
+    model_calls: tuple[AgentModelCall, ...] = ()
+    stop_reason: StopReason | None = None
 
 
 class AgentInvoker(Protocol):
@@ -616,6 +629,7 @@ class EvaluationPlanExecutor:
             except (DatasetLifecycleError, EntityNotFoundError) as exc:
                 raise EvaluationExecutionError(str(exc)) from exc
 
+            inputs = RunInputs.from_rows(agent_version, dataset_version)
             ensure_manifests(session, tuple(identity.manifests.values()))
             evaluation_run = EvaluationRunRepository(session).create(
                 EvaluationRun(
@@ -688,6 +702,8 @@ class EvaluationPlanExecutor:
                     version_id=version_id,
                     question=question,
                     session_factory=session_factory,
+                    case_id=case_id,
+                    inputs=inputs,
                 )
                 service.evaluate_run(
                     run_id,
@@ -712,6 +728,8 @@ class EvaluationPlanExecutor:
         version_id: str,
         question: str,
         session_factory,
+        case_id: str | None = None,
+        inputs: RunInputs | None = None,
     ) -> str:
         trace_id = trace_id_from(current_trace_headers().get("traceparent"))
         run_id, started_at = self._start_run(
@@ -721,6 +739,8 @@ class EvaluationPlanExecutor:
             question=question,
             session_factory=session_factory,
             trace_id=trace_id,
+            case_id=case_id,
+            inputs=inputs or RunInputs(),
         )
         answered = False
 
@@ -733,6 +753,7 @@ class EvaluationPlanExecutor:
             )
             answered_at = self._clock()
             answered = True
+            _refuse_unusable_stop_reason(answer)
             self._finish_run(
                 plan=plan,
                 run_id=run_id,
@@ -773,6 +794,8 @@ class EvaluationPlanExecutor:
         question: str,
         session_factory,
         trace_id: str | None,
+        case_id: str | None = None,
+        inputs: RunInputs | None = None,
     ) -> tuple[str, datetime]:
         run_id = new_id()
         started_at = self._clock()
@@ -806,10 +829,13 @@ class EvaluationPlanExecutor:
                     run_id=run_id,
                     event_type=EventType.RUN_STARTED.value,
                     occurred_at=started_at,
-                    payload={
-                        "agent_id": plan.agent_id,
-                        "agent_version_id": version_id,
-                    },
+                    payload=run_started_payload(
+                        inputs or RunInputs(),
+                        agent_id=plan.agent_id,
+                        agent_version_id=version_id,
+                        case_id=case_id,
+                        question=question,
+                    ),
                     producer_id=WORKER_PRODUCER,
                     evidence_basis=EvidenceBasis.OBSERVED,
                     system_id=self._system_id,
@@ -817,6 +843,7 @@ class EvaluationPlanExecutor:
                     sequence_number=next_worker_sequence(session, run_id),
                     trace_id=trace_id,
                 ),
+                keep_payload=True,
             )
 
         return run_id, started_at
@@ -938,11 +965,16 @@ class EvaluationPlanExecutor:
                 document(
                     EventType.RUN_COMPLETED.value,
                     {
-                        "stop_reason": StopReason.COMPLETED.value,
+                        "stop_reason": (
+                            StopReason.AGENT_REFUSED.value
+                            if answer.stop_reason == StopReason.AGENT_REFUSED
+                            else StopReason.COMPLETED.value
+                        ),
                         "last_sequence": {
                             WORKER_PRODUCER: worker_sequence + 1,
                             producer: first_agent + len(agent_documents) - 1,
                         },
+                        **_answering_model_marker(answer),
                     },
                     event_id=final_event_id(run_id),
                     producer_id=WORKER_PRODUCER,
@@ -951,6 +983,7 @@ class EvaluationPlanExecutor:
                     sequence=worker_sequence + 1,
                     parent=answer_id,
                 ),
+                keep_payload=True,
             )
 
     def _fail_run(
@@ -1036,7 +1069,24 @@ def _agent_steps(
 ) -> list[tuple[str, dict[str, Any]]]:
     steps: list[tuple[str, dict[str, Any]]] = []
 
-    if answer.model_name is not None:
+    for index, call in enumerate(answer.model_calls, start=1):
+        steps.append(
+            (
+                EventType.MODEL_OUTPUT.value,
+                {
+                    "model_id": call.model,
+                    "model_version": call.version,
+                    "provider": call.provider,
+                    "input_tokens": call.input_tokens,
+                    "output_tokens": call.output_tokens,
+                    "latency_ms": call.latency_ms,
+                    "output_id": f"{run_id}:model_output:{index}",
+                    "time_basis": TimeBasis.UNKNOWN.value,
+                },
+            )
+        )
+
+    if not answer.model_calls and answer.model_name is not None:
         steps.append(
             (
                 EventType.MODEL_OUTPUT.value,
@@ -1102,6 +1152,33 @@ def _agent_steps(
         )
 
     return steps
+
+
+def _refuse_unusable_stop_reason(answer: "AgentAnswer") -> None:
+    reported = answer.stop_reason
+
+    if reported is None or reported == StopReason.AGENT_REFUSED:
+        return
+
+    if reported == StopReason.STEP_LIMIT:
+        raise EvaluationExecutionError(
+            "The agent reported that it reached its step limit; the run has no "
+            "usable result.",
+            stop_reason=StopReason.STEP_LIMIT,
+        )
+
+    raise EvaluationExecutionError(
+        "The agent reported a stop reason an answer may not carry; only "
+        "AGENT_REFUSED and STEP_LIMIT are accepted.",
+        stop_reason=StopReason.INVALID_OUTPUT,
+    )
+
+
+def _answering_model_marker(answer: "AgentAnswer") -> dict[str, Any]:
+    if answer.model_calls or answer.model_name is not None:
+        return {}
+
+    return {"answering_models": None, "unknown_fields": ["answering_models"]}
 
 
 def _tool_completed_payload(call_id: str, call: "AgentToolCall") -> dict[str, Any]:
@@ -1183,6 +1260,7 @@ def _version_label(plan, agent_version_id: str) -> str:
 __all__ = [
     "AgentAnswer",
     "AgentInvoker",
+    "AgentModelCall",
     "AgentToolCall",
     "CapabilityReport",
     "MetricCapability",
