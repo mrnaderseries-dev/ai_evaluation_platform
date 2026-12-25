@@ -34,6 +34,7 @@ from ai_eval_platform.monitoring.persistence import (
     signal_to_record,
 )
 from ai_eval_platform.monitoring.signals.models import Signal
+from ai_eval_platform.storage.event_order import order_events
 from ai_eval_platform.storage.models import (
     Event,
     PersistedEvidenceRecord,
@@ -58,6 +59,7 @@ class ConfidenceMeasurement(BaseModel):
     event_id: str = Field(min_length=1)
     sequence_number: int = Field(ge=0)
     value: float = Field(ge=0, le=1)
+    position: int | None = Field(default=None, ge=0)
 
 
 class RunMonitoringContext(BaseModel):
@@ -107,19 +109,13 @@ def build_run_records(
     run: RunRecord,
     events: Sequence[Event],
 ) -> tuple[list[ToolCallRecord], list[ConfidenceMeasurement]]:
-    ordered_events = sorted(
-        events,
-        key=lambda event: (
-            event.sequence_number,
-            event.event_id,
-        ),
-    )
+    ordered_events = order_events(events).events
 
     call_entries: list[dict[str, Any]] = []
     call_index: dict[str, int] = {}
     measurements: list[ConfidenceMeasurement] = []
 
-    for event in ordered_events:
+    for position, event in enumerate(ordered_events):
         if event.run_id != run.run_id:
             raise AdapterUnavailable(
                 f"Event '{event.event_id}' belongs to run "
@@ -195,6 +191,7 @@ def build_run_records(
                     event_id=event.event_id,
                     sequence_number=event.sequence_number,
                     value=float(confidence),
+                    position=position,
                 )
             )
 
@@ -211,14 +208,18 @@ def build_run_records(
         for entry in call_entries
     ]
 
-    measurements.sort(
-        key=lambda measurement: (
-            measurement.sequence_number,
-            measurement.event_id,
-        )
-    )
+    measurements.sort(key=_measurement_order)
 
     return tool_calls, measurements
+
+
+def _measurement_order(measurement: ConfidenceMeasurement) -> tuple[bool, int, int, str]:
+    return (
+        measurement.position is None,
+        measurement.position if measurement.position is not None else 0,
+        measurement.sequence_number,
+        measurement.event_id,
+    )
 
 
 def load_run_monitoring_context(
@@ -253,10 +254,7 @@ def _confidence_input_for_run(
 ) -> ConfidenceDetectionInput:
     measurements = sorted(
         context.confidence_measurements,
-        key=lambda measurement: (
-            measurement.sequence_number,
-            measurement.event_id,
-        ),
+        key=_measurement_order,
     )
 
     if len(measurements) < 2:

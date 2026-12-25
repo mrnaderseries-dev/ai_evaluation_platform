@@ -28,14 +28,14 @@ def _statements():
     return " ".join(" ".join(lines).split())
 
 
-def test_0023_follows_0022_is_the_latest_and_its_checksum_matches():
+def test_0023_follows_0022_is_followed_by_0024_and_its_checksum_matches():
     migration = _migration()
     versions = sorted(m.version for m in discover(DEFAULT_MIGRATIONS_DIR))
     manifest = load_manifest(DEFAULT_MIGRATIONS_DIR / "expectations.json")
 
     assert migration.filename == "0023_job_trace_context.sql"
     assert versions[versions.index("0022") + 1] == MIGRATION
-    assert versions[-1] == MIGRATION
+    assert versions[versions.index(MIGRATION) + 1] == "0024"
     assert migration.is_transactional
     assert manifest[MIGRATION].checksum == read_migration(migration.path).checksum
 

@@ -33,6 +33,11 @@ from ai_eval_platform.schemas.events.execution_events import (
     ToolCalledEvent,
     ToolCompletedEvent,
 )
+from ai_eval_platform.schemas.events.lifecycle_events import (
+    RunCompletedEvent,
+    RunFailedEvent,
+    RunStartedEvent,
+)
 from ai_eval_platform.schemas.events.policy_events import (
     HumanReviewRequestedEvent,
     PolicyAllowedEvent,
@@ -69,10 +74,15 @@ LOCKED_EVENT_TYPES = frozenset(
         EventType.ANSWER_REVISED,
         EventType.ABSTENTION,
         EventType.BEHAVIOR_PATTERN_DETECTED,
+        EventType.RUN_STARTED,
+        EventType.RUN_COMPLETED,
+        EventType.RUN_FAILED,
     }
 )
 
-LOCKED_EVENT_TYPE_COUNT = 26
+LOCKED_EVENT_TYPE_COUNT = 29
+
+LIFECYCLE_CLASSES = (RunStartedEvent, RunCompletedEvent, RunFailedEvent)
 
 
 def test_the_locked_event_type_set_is_explicit_and_complete():
@@ -83,8 +93,8 @@ def test_the_locked_event_type_set_is_explicit_and_complete():
     assert len({expected for _, expected, _ in CASES}) == LOCKED_EVENT_TYPE_COUNT
 
 
-def base_fields() -> dict:
-    return {
+def base_fields(cls=None) -> dict:
+    fields = {
         "event_id": "event-001",
         "schema_version": "1.0",
         "system_id": "agent-001",
@@ -92,6 +102,11 @@ def base_fields() -> dict:
         "run_id": "run-001",
         "timestamp": datetime.now(timezone.utc),
     }
+    if cls in LIFECYCLE_CLASSES:
+        fields.update(
+            schema_version="1.1", producer_id="worker", evidence_basis="OBSERVED"
+        )
+    return fields
 
 
 CASES = [
@@ -121,12 +136,15 @@ CASES = [
     (AnswerRevisedEvent, EventType.ANSWER_REVISED, {"answer_id": "a", "previous_answer_id": "p", "revision_type": "r"}),
     (AbstentionEvent, EventType.ABSTENTION, {"reason_code": "r"}),
     (BehaviorPatternDetectedEvent, EventType.BEHAVIOR_PATTERN_DETECTED, {"pattern_id": "p", "pattern_type": "t", "window_size": 1, "occurrence_count": 1}),
+    (RunStartedEvent, EventType.RUN_STARTED, {}),
+    (RunCompletedEvent, EventType.RUN_COMPLETED, {"stop_reason": "COMPLETED"}),
+    (RunFailedEvent, EventType.RUN_FAILED, {"stop_reason": "AGENT_ERROR"}),
 ]
 
 
 @pytest.mark.parametrize("cls,expected,payload", CASES)
 def test_correct_event_type_is_accepted(cls, expected, payload):
-    event = cls(**base_fields(), payload=payload)
+    event = cls(**base_fields(cls), payload=payload)
     assert event.event_type == expected
 
 
@@ -134,4 +152,4 @@ def test_correct_event_type_is_accepted(cls, expected, payload):
 def test_wrong_event_type_is_rejected_for_all(cls, expected, payload):
     wrong = EventType.ERROR if expected != EventType.ERROR else EventType.MODEL_CALLED
     with pytest.raises(ValidationError):
-        cls(**base_fields(), event_type=wrong, payload=payload)
+        cls(**base_fields(cls), event_type=wrong, payload=payload)

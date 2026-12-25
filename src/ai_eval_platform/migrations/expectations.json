@@ -2500,5 +2500,60 @@
         "name": "traceparent"
       }
     ]
+  },
+  "0024": {
+    "checksum": "c0a8efad155d4ada6e9937bfca08f9d49956ae58fc3c0739e4f9baf4060427db",
+    "objects": [
+      {
+        "kind": "column",
+        "table": "events",
+        "name": "producer_id"
+      },
+      {
+        "kind": "column",
+        "table": "events",
+        "name": "evidence_basis"
+      },
+      {
+        "kind": "column",
+        "table": "events",
+        "name": "trace_id"
+      },
+      {
+        "kind": "column",
+        "table": "events",
+        "name": "session_id"
+      },
+      {
+        "kind": "column",
+        "table": "runs",
+        "name": "completeness"
+      },
+      {
+        "kind": "index",
+        "name": "ix_events_run_producer_sequence"
+      },
+      {
+        "kind": "constraint",
+        "table": "events",
+        "name": "ck_events_evidence_basis"
+      },
+      {
+        "kind": "constraint",
+        "table": "runs",
+        "name": "ck_runs_completeness"
+      }
+    ],
+    "retires": [
+      {
+        "kind": "index",
+        "name": "uq_event_run_sequence"
+      },
+      {
+        "kind": "constraint",
+        "table": "events",
+        "name": "uq_event_run_sequence"
+      }
+    ]
   }
 }

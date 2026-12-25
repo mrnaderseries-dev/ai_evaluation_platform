@@ -80,8 +80,10 @@ def test_naive_timestamp_is_rejected():
         ModelCalledEvent(**fields, payload={"model_id": "qwen2.5:3b"})
 
 
-def test_run_lifecycle_events_are_not_event_types():
-    assert not hasattr(EventType, "RUN_STARTED")
+def test_run_lifecycle_event_types_are_exactly_the_contract_three():
+    lifecycle = {item.value for item in EventType if item.value.startswith("run_")}
+
+    assert lifecycle == {"run_started", "run_completed", "run_failed"}
     assert not hasattr(EventType, "RUN_FINISHED")
 
 

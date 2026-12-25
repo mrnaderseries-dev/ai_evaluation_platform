@@ -1056,7 +1056,15 @@ class MigrationRunner:
                     continue
 
                 self._require_manifest_matches(migration, declared)
-                mismatches.extend(check_expectations(connection, declared))
+                retired_later = [
+                    item
+                    for version, entry in manifest.items()
+                    if version > migration.version and version in applied
+                    for item in entry.retires
+                ]
+                mismatches.extend(
+                    check_expectations(connection, declared.without(retired_later))
+                )
 
         return tuple(mismatches)
 

@@ -2,10 +2,10 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from .common import AIEvent, EventType
+from .common import AIEvent, EventPayload, EventType
 
 
-class EvaluationCompletedPayload(BaseModel):
+class EvaluationCompletedPayload(EventPayload):
     model_config = {"extra": "forbid"}
     evaluation_run_id: str = Field(..., min_length=1)
     evaluation_case_id: str = Field(..., min_length=1)

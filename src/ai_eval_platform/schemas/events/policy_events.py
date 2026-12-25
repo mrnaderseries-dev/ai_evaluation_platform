@@ -4,10 +4,10 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .common import AIEvent, EventType
+from .common import AIEvent, EventPayload, EventType
 
 
-class StrictPayload(BaseModel):
+class StrictPayload(EventPayload):
     model_config = ConfigDict(
         extra="forbid",
     )
