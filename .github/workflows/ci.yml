@@ -34,7 +34,7 @@ name: CI
 
 on:
   push:
-    branches: [upload-project, review/routing-planning-dataset-contract]
+    branches: [r10-release-decisions, upload-project, review/routing-planning-dataset-contract]
   pull_request:
     branches: [upload-project, review/routing-planning-dataset-contract]
 
