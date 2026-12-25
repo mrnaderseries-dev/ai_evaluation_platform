@@ -1380,6 +1380,7 @@ class PersistedPlanExecution(TenantOwnedMixin, Base, TimestampMixin):
     lease_token: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default="0"
     )
+    traceparent: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class PersistedEvidenceBundle(TenantOwnedMixin, Base, TimestampMixin):

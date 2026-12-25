@@ -39,6 +39,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from ai_eval_platform.evaluation.plan_executor import EvaluationPlanExecutor
+from ai_eval_platform.observability.tracing import current_trace_headers
 from ai_eval_platform.planning.change_analysis import (
     AgentVersionSnapshot,
     ChangeAnalyzer,
@@ -85,6 +86,7 @@ from ai_eval_platform.storage.repositories import (
 )
 
 EMPTY_BASELINE_PREFIX = "empty-baseline-"
+TRACEPARENT_MAX_LENGTH = 64
 
 #: Descriptor fields a dataset version declares in its ``metadata`` JSON. The
 #: storage tables have no coverage columns, so this JSON object is the only
@@ -136,6 +138,15 @@ def _snapshot(row: AgentVersion, artifacts: Mapping[str, str]) -> AgentVersionSn
         declared_changes={},
         artifact_fingerprints=dict(artifacts),
     )
+
+
+def _request_traceparent() -> str | None:
+    value = current_trace_headers().get("traceparent")
+
+    if not isinstance(value, str) or not value or len(value) > TRACEPARENT_MAX_LENGTH:
+        return None
+
+    return value
 
 
 def _empty_baseline(agent_id: str) -> AgentVersionSnapshot:
@@ -616,6 +627,7 @@ class ApiTriggerService:
                     lease_owner=None,
                     lease_expires_at=None,
                     tenant_id=tenant_id,
+                    traceparent=_request_traceparent(),
                 )
             )
             PersistedEvaluationMatrixRepository(session).create(

@@ -35,14 +35,14 @@ def _block(sql, table):
     return sql[start : sql.index("\n);", start)]
 
 
-def test_0022_follows_0021_is_the_latest_and_its_checksum_matches():
+def test_0022_follows_0021_is_followed_by_0023_and_its_checksum_matches():
     migration = _migration()
     versions = sorted(m.version for m in discover(DEFAULT_MIGRATIONS_DIR))
     manifest = load_manifest(DEFAULT_MIGRATIONS_DIR / "expectations.json")
 
     assert migration.filename == "0022_judge_validation_registry.sql"
     assert versions[versions.index("0021") + 1] == MIGRATION
-    assert versions[-1] == MIGRATION
+    assert versions[versions.index(MIGRATION) + 1] == "0023"
     assert manifest[MIGRATION].checksum == read_migration(migration.path).checksum
 
 

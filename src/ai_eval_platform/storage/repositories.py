@@ -3147,6 +3147,7 @@ class PersistedPlanExecutionRepository:
     def __init__(self, session: Session):
         self.session = session
         self.last_claim_tokens: dict[str, int] = {}
+        self.last_claim_traceparents: dict[str, str | None] = {}
         self.last_claim_reclaimed = 0
 
     def create(self, execution: Any) -> Any:
@@ -3293,6 +3294,7 @@ class PersistedPlanExecutionRepository:
         mutual exclusion. Its result proves the queue logic, not the claim.
         """
         self.last_claim_tokens = {}
+        self.last_claim_traceparents = {}
         self.last_claim_reclaimed = 0
         resolved_owner = str(owner or "").strip()
 
@@ -3345,6 +3347,7 @@ class PersistedPlanExecutionRepository:
             rows = self.list_claimable(now=claimed_at, limit=limit)
 
         tokens: dict[str, int] = {}
+        traceparents: dict[str, str | None] = {}
         reclaimed = 0
 
         for row in rows:
@@ -3356,9 +3359,11 @@ class PersistedPlanExecutionRepository:
             row.lease_expires_at = expires_at
             row.lease_token = token
             tokens[str(row.execution_id)] = token
+            traceparents[str(row.execution_id)] = row.traceparent
 
         self.session.flush()
         self.last_claim_tokens = tokens
+        self.last_claim_traceparents = traceparents
         self.last_claim_reclaimed = reclaimed
 
         return [str(row.execution_id) for row in rows]

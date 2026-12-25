@@ -198,3 +198,43 @@ def test_a_running_job_with_an_expired_lease_is_recoverable(engine):
         assert recovered == [f"{prefix}-exec-0"]
     finally:
         _cleanup(engine, prefix)
+
+
+def test_a_claim_returns_each_jobs_traceparent_and_resets_on_the_next_claim(engine):
+    prefix = f"trace-{uuid4().hex[:8]}"
+    _seed(engine, prefix, 2)
+    traceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+
+    try:
+        with Session(engine) as session:
+            session.get(PersistedPlanExecution, f"{prefix}-exec-0").traceparent = traceparent
+            session.commit()
+
+        with Session(engine) as session:
+            repository = PersistedPlanExecutionRepository(session)
+            claimed = repository.claim_jobs(
+                owner="worker-a", lease_seconds=60, limit=2, now=BASE
+            )
+            session.commit()
+
+            assert set(claimed) == {f"{prefix}-exec-0", f"{prefix}-exec-1"}
+            assert repository.last_claim_traceparents == {
+                f"{prefix}-exec-0": traceparent,
+                f"{prefix}-exec-1": None,
+            }
+            assert set(repository.last_claim_traceparents) == set(
+                repository.last_claim_tokens
+            )
+
+            assert repository.claim_jobs(
+                owner="worker-b", lease_seconds=60, limit=2, now=BASE
+            ) == []
+            session.commit()
+
+            assert repository.last_claim_traceparents == {}
+
+        with Session(engine) as session:
+            stored = session.get(PersistedPlanExecution, f"{prefix}-exec-0")
+            assert stored.traceparent == traceparent
+    finally:
+        _cleanup(engine, prefix)

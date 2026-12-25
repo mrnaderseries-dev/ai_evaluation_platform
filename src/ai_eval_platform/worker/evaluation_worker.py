@@ -162,6 +162,7 @@ class EvaluationWorker:
         self._clock = clock
         self._stop = threading.Event()
         self._claim_tokens: dict[str, int] = {}
+        self._claim_traceparents: dict[str, str | None] = {}
 
     @property
     def owner(self) -> str:
@@ -192,9 +193,11 @@ class EvaluationWorker:
                 now=now,
             )
             tokens = dict(repository.last_claim_tokens)
+            traceparents = dict(repository.last_claim_traceparents)
             reclaimed = int(repository.last_claim_reclaimed)
 
         self._claim_tokens.update(tokens)
+        self._claim_traceparents.update(traceparents)
         record_job_claimed(len(ids))
 
         if reclaimed:
@@ -274,6 +277,7 @@ class EvaluationWorker:
 
     def release_claim(self, execution_id: str) -> bool:
         """Return a job this worker claimed but did not start to the queue."""
+        self._claim_traceparents.pop(execution_id, None)
         expected = self._claim_tokens.get(execution_id)
 
         with self._session_factory() as session:
@@ -301,10 +305,13 @@ class EvaluationWorker:
 
     def _attempt(self, execution_id: str) -> str:
         started = time.perf_counter()
+        traceparent = self._claim_traceparents.pop(execution_id, None)
+        headers = {"traceparent": traceparent} if traceparent else None
 
         with correlation_scope(f"job-{execution_id}"), span(
             "evaluation.job",
             attributes={"execution_id": execution_id, "component": "worker"},
+            headers=headers,
         ):
             try:
                 outcome = self._attempt_job(execution_id)

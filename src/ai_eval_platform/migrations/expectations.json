@@ -2490,5 +2490,15 @@
         "table": "judge_validation_records"
       }
     ]
+  },
+  "0023": {
+    "checksum": "b9a12d1dee6d61c2cc7b8603bd7a46caf6fe3e8684bd0571676e18c160a36a1f",
+    "objects": [
+      {
+        "kind": "column",
+        "table": "plan_executions",
+        "name": "traceparent"
+      }
+    ]
   }
 }
