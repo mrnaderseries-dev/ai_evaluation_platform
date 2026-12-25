@@ -29,3 +29,9 @@ baseline_pytest.txt
 
 # Overnight broker/JDK staging (not tracked)
 .kafka-local/
+
+# Archived history, build output and stale build artifacts
+archive/
+build/
+_a3_tmp_wheel/
+__pycache__/

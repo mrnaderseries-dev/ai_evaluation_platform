@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Stable guidance for agents working in `ai-evaluation-platform`. Current status, test counts and open gaps live in `STATUS_REPORT.md`, not here.
+Stable guidance for agents working in `ai-evaluation-platform`. Current status, test counts and open gaps live in `docs/history/STATUS_REPORT.md` (historical ledger) and `docs/reports/`, not here.
 
 ## What this project is
 
@@ -100,4 +100,4 @@ Not implemented or not wired to runtime entrypoints:
 - drift detectors, RCA, memory gate and relationship analysis are wired only in `orchestration/stages.py` and tests, not invoked by API/worker runtime;
 - no evaluation worker or tenancy-admin service in `docker-compose.yml`.
 
-See `STATUS_REPORT.md` (dated Phase A4 ledger) and `deeepseeek1.md` / `deeepseeek2.md` for history and verification records.
+See `docs/history/STATUS_REPORT.md` (dated Phase A4 ledger) and `archive/reports/deeepseeek1.md` / `archive/reports/deeepseeek2.md` for history and verification records.

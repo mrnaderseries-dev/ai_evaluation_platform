@@ -1,0 +1,177 @@
+name: ai-eval-platform
+
+x-app: &app
+  build:
+    context: .
+    dockerfile: docker/Dockerfile
+  image: ai-eval-platform:0.1.0
+  env_file:
+    - path: .env
+      required: false
+  environment:
+    DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://app_user:app_password@postgres:5432/ai_eval_platform}
+    KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:29092}
+    KAFKA_GROUP_ID: ${KAFKA_GROUP_ID:-ai-eval-platform}
+    KAFKA_INPUT_TOPIC: ${KAFKA_INPUT_TOPIC:-ai.events}
+    KAFKA_DLQ_TOPIC: ${KAFKA_DLQ_TOPIC:-ai.events.dlq}
+    KAFKA_RETRY_TOPIC: ${KAFKA_RETRY_TOPIC:-ai.events.retry}
+  networks:
+    - platform
+  restart: on-failure:5
+  stop_grace_period: 30s
+  deploy:
+    resources:
+      limits:
+        cpus: "1.0"
+        memory: 512M
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    profiles: ["core", "messaging"]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-app_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-app_password}
+      POSTGRES_DB: ${POSTGRES_DB:-ai_eval_platform}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+    networks:
+      - platform
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 512M
+
+  kafka:
+    image: apache/kafka:3.7.0
+    profiles: ["messaging"]
+    environment:
+      CLUSTER_ID: x5IXFryt6WFCoJgd54ShZw
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:29092,CONTROLLER://0.0.0.0:29093,EXTERNAL://0.0.0.0:9092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,EXTERNAL://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:29093
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+    ports:
+      - "127.0.0.1:9092:9092"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:29092 --list >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+      start_period: 20s
+    restart: unless-stopped
+    networks:
+      - platform
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 1G
+
+  migrate:
+    <<: *app
+    profiles: ["tools"]
+    restart: "no"
+    command: ["ai-eval-platform-migrate"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+
+  api:
+    <<: *app
+    profiles: ["core"]
+    command: ["ai-eval-platform-api"]
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "ai-eval-platform-health", "--runtime", "api"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  kafka-consumer:
+    <<: *app
+    profiles: ["messaging"]
+    command: ["ai-eval-platform-kafka-consumer"]
+    healthcheck:
+      test: ["CMD", "ai-eval-platform-health", "--runtime", "kafka-consumer"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+
+  kafka-retry-consumer:
+    <<: *app
+    profiles: ["messaging"]
+    command: ["ai-eval-platform-kafka-retry-consumer"]
+    healthcheck:
+      test: ["CMD", "ai-eval-platform-health", "--runtime", "kafka-retry-consumer"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+
+  outbox-relay:
+    <<: *app
+    profiles: ["messaging"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://app_user:app_password@postgres:5432/ai_eval_platform}
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:29092}
+      AI_EVAL_OUTBOX_RELAY: "1"
+    command: ["ai-eval-platform-outbox-relay"]
+    healthcheck:
+      test: ["CMD", "ai-eval-platform-health", "--runtime", "outbox-relay"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  kafka-data:
+
+networks:
+  platform:
+    driver: bridge

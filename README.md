@@ -1,284 +1,90 @@
 # AI Evaluation Platform
 
-Agent-agnostic AI evaluation and observability platform.
+This platform decides whether a new version of an AI agent may replace the current one. It runs both versions on the same test cases and records a decision with the evidence behind it. The problem it addresses: a new version can look better by chance on a small test set, and an LLM used as a judge can be wrong.
 
-## Installation
+## How it works
 
-Python **3.11+** is required. From the repository root:
+```mermaid
+flowchart LR
+    subgraph eval["Evaluation path"]
+        API["API<br/>POST /evaluations/trigger"] --> JOB[("pending job")]
+        JOB --> W["evaluation worker"]
+        W --> AG["agent under test<br/>(HttpAgentInvoker)"]
+        AG --> EV["evaluators"]
+        EV --> PG["paired gate<br/>(3.0.0 and 4.0.0)"]
+        EV --> POL["policy engine"]
+        PG --> POL
+        POL --> DEC[("decision +<br/>evidence bundle")]
+        DEC --> OUT[("outbox row")]
+        OUT --> RELAY["outbox relay"] --> K1[["Kafka"]]
+        DEC -. built, not wired yet .-> DEP["deployer"]
+    end
+    subgraph ingest["Ingestion path"]
+        K2[["Kafka"]] --> CON["Kafka consumer"] --> EVT[("events")]
+        EVT --> OBS[("observations")]
+        EVT --> SIG[("base signals")]
+        SIG -. built, not wired yet .-> DET["drift detectors"]
+        DET -. built, not wired yet .-> REL["relationship analysis"]
+        REL -. built, not wired yet .-> MEM["memory gate"]
+        MEM -. built, not wired yet .-> RCA["root-cause analysis"]
+    end
+```
+
+Solid lines run in today's processes (`ai-eval-platform-api`, `-evaluation-worker`, `-outbox-relay`, `-kafka-consumer`). Dashed parts are implemented and tested but no runtime entrypoint calls them: the detectors, relationship analysis, memory gate and RCA run only inside `orchestration/stages.py`, and `DeploymentExecutor` (`deployment/deployer.py`) is called only from tests. The paired gate runs only when the policy configures it; under the default 2.0.0 the evaluators feed the policy directly.
+
+## Demo results
+
+`python -m tools.demo.run` runs fixed scenarios on 200 LOW and 200 MEDIUM risk arithmetic cases. **The agent is scripted** (a lookup table with a seeded set of wrong answers) and the judge is a FAKE in-process class, so no model is called. The baseline gets 12 of 400 answers wrong. Results from [`docs/reports/R10_demo.md`](docs/reports/R10_demo.md):
+
+| Scenario | 2.0.0 (default) | 3.0.0 (paired gate) | 4.0.0 (gate + per-case outcomes) |
+|---|---|---|---|
+| B. Candidate unchanged (same 12 wrong answers) | REVIEW `candidate_case_failures` | ALLOWED | ALLOWED |
+| C. Candidate regressed (60 more wrong answers) | BLOCKED `pass_rate_regression` | BLOCKED `metric_meaningful_regression` | BLOCKED `metric_meaningful_regression` |
+| D. One HIGH-risk case added, no reviewer | REVIEW `candidate_case_failures` | ALLOWED | INCONCLUSIVE `case_outcome_inconclusive` |
+| F. 40 of 400 cases unclassified | REVIEW `candidate_case_failures` | ALLOWED | BLOCKED `dataset_not_fully_classified` |
+
+2.0.0 sends any release with a failed case to review, even an unchanged one. 3.0.0 decides on the statistical gate and does not see risk levels. 4.0.0 adds the per-case view.
+
+## The judge result
+
+The frozen claim-support judge (prompt v3 on `gemini-3.5-flash-lite`) was run on 150 ContractNLI items, outside the repository. It accepted **26 of 100 bad claims** (Wilson 95% interval 0.184–0.354). Even the lower bound is above every false-accept limit the registry allows (0.05, 0.10 and 0.15 for HIGH, MEDIUM and LOW risk). Its verdicts therefore do not count toward a release: under 4.0.0 a judge counts only with a VALIDATED record in the judge validation registry, and this judge has none. Source: [`docs/reports/R10_writeup.md`](docs/reports/R10_writeup.md), section 6.
+
+## Design decisions
+
+- **Inconclusive is never a pass.** Missing, unmeasurable or underpowered evidence gives INCONCLUSIVE, and precedence is `blocked > review > inconclusive > allowed`. The deployer authorizes only an `allowed` decision ([`docs/policy/rules.md`](docs/policy/rules.md)).
+- **Paired non-inferiority, not "no significant difference".** Both versions answer the same cases, and the candidate must be shown no worse than a declared margin. A small test that finds "no difference" proves nothing ([`docs/analysis_remediation_design.md`](docs/analysis_remediation_design.md), section 4.4).
+- **Idempotent events and an outbox.** Delivery is at-least-once: a repeated event id is a no-op, and a Kafka offset is committed only after the database write. A decision and its event are written in one transaction, and the relay marks the event published only after the broker confirms it.
+- **Append-only evidence.** A decision points to an evidence bundle with a content hash, and a resumed run refuses to change evidence behind an existing bundle. Case outcome rows and the judge registry tables are append-only; PostgreSQL triggers refuse UPDATE and DELETE.
+
+## Quick start
+
+Python 3.11 or later. From the repository root:
 
 ```bash
 python -m venv .venv
-# Windows:     .venv\Scripts\activate
-# macOS/Linux: source .venv/bin/activate
-
-python -m pip install --upgrade pip
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
 python -m pip install -e ".[dev]"
-```
-
-Optional extras declared in `pyproject.toml` can be installed together with the
-development extra when those runtimes are used, for example
-`python -m pip install -e ".[dev,api,kafka,migrations]"`.
-
-Verify the installation:
-
-```bash
-python -c "import ai_eval_platform; print('ai_eval_platform import OK')"
-```
-
-## Running the tests
-
-```bash
 python -m pytest -q --tb=short -rs
+python -m tools.demo.run --output <a folder outside the repository>
 ```
 
-The suite runs against in-memory SQLite by default and needs no external
-services. The stateful suites skip themselves automatically unless their
-required environment is present:
+The tests use in-memory SQLite and need no services. PostgreSQL and Kafka tests skip unless `DATABASE_URL` and the `KAFKA_*` variables in `.env.example` are set, so a green run without them does not test PostgreSQL or Kafka. The full demo takes about 10 minutes; `--per-level 10` gives a quick smoke run. Runtimes, database engines, recovery and dependencies: [`docs/operations.md`](docs/operations.md).
 
-- PostgreSQL integration tests in `tests/storage/test_postgres_integration.py`
-  and `tests/integration/postgres_support.py` require `DATABASE_URL`.
-- Kafka end-to-end and integration tests in
-  `tests/e2e/test_kafka_to_postgres.py` and
-  `tests/integration/test_real_kafka_integration.py` require
-  `KAFKA_BOOTSTRAP_SERVERS` and the other `KAFKA_*` variables documented in
-  `.env.example`; the end-to-end persistence path also requires `DATABASE_URL`.
+## Not done yet
 
-For example, against a scratch PostgreSQL database and a running Kafka broker:
+- No judge is validated. A VALIDATED record needs a study with our own human labels (two annotators) and a pinned model; the frozen judge names a model alias, which can never be validated.
+- No human review step exists yet, so a HIGH-risk case that needs review stays INCONCLUSIVE.
+- Drift detectors, relationship analysis, the memory gate, RCA and the deployer are not called by any runtime. Relationship analysis has no null model: it reports co-occurrence, not cause.
+- Nothing schedules `reconcile`, and Docker Compose has no worker or tenancy-admin service.
+- The PostgreSQL suite was not rerun after the last policy change (the 4.0.0 selector), and no Kafka broker was available for the R10 work, so the Kafka tests did not run then.
+- The claim extractor's error rate on real answers is not measured. All judge work is English only.
 
-```bash
-DATABASE_URL=postgresql+psycopg://user:pass@localhost:5432/ai_eval_storage_test \
-KAFKA_BOOTSTRAP_SERVERS=localhost:9092 python -m pytest -q --tb=short -rs
-```
+## Documentation
 
-> The PostgreSQL tests drop and recreate the schema, so point them at a scratch database.
->
-> A green run without those variables does not validate PostgreSQL or Kafka
-> behaviour; CI fails when required tests skip. The recorded baseline without
-> external services is `2357 passed, 99 skipped`.
-
-## Database engines
-
-There are exactly two engine factories, and the choice is not left to the
-caller:
-
-| Factory | Used by | Pool policy |
-| --- | --- | --- |
-| `create_engine_for_postgres()` in `infrastructure/postgres.py` | every PostgreSQL engine: `storage.postgres.get_engine()` delegates to it, and the outbox relay and migration runner call it directly for a PostgreSQL URL | shared, described below |
-| `create_engine_for_sqlite()` in `infrastructure/sqlite.py` | the migration runner and outbox relay when `DATABASE_URL` starts with `sqlite` | SQLAlchemy defaults |
-
-`postgres_engine_options()` in `infrastructure/postgres.py` is the single
-PostgreSQL pool policy: `pool_pre_ping=True` (a dead connection is replaced
-before it is handed to a request), `pool_recycle=1800` seconds (connections are
-not kept forever behind a proxy or firewall), `pool_size` from `DB_POOL_SIZE`
-(default 10) and `max_overflow` from `DB_MAX_OVERFLOW` (default 20). Because it
-is the only builder, the API's storage layer, the evaluation worker, the Kafka
-consumers, the outbox relay and the migration runner contend for database
-connections under the same limits instead of the relay and migrations silently
-using different defaults. The two variables are read when an engine is created,
-so changing them requires restarting the process.
-
-`storage.postgres.get_engine()` rejects a SQLite `DATABASE_URL`: production
-runtimes must not fall back to a file database just because the URL has the
-wrong scheme. Runtimes that intentionally support SQLite (the migration runner
-and the outbox relay) choose the SQLite factory from the URL scheme
-explicitly.
-
-SQLite keeps its own factory because there is no server-side connection pool:
-sizing, pre-ping and recycling connections to a file do not address the failure
-modes the PostgreSQL policy targets, and applying those options would suggest
-tuning that does not exist. The test suite likewise builds its own in-memory
-SQLite engines rather than going through either production factory. This is a
-deliberate difference, not a second engine abstraction waiting to be unified.
-
-## Executing evaluations
-
-The API and evaluation worker form the durable job execution path. A call to
-`POST /evaluations/trigger` persists a durable `pending` job row through
-`ApiTriggerService` and returns the execution id. The separate
-`ai-eval-platform-evaluation-worker` process claims pending rows, executes the
-plan through the same continuation, renews the claim lease with a per-attempt
-background renewal helper, applies retry policy, and fences writes with the
-lease token so an attempt whose claim was superseded cannot overwrite newer
-state. The production HTTP agent transport is `HttpAgentInvoker`, configured by
-the `AI_EVAL_AGENT_*` variables in `.env.example`. The API never starts the
-worker, a Kafka consumer, the outbox relay or the change trigger.
-
-## Release decisions, the judge registry and the demo
-
-A release decision is recorded under one of three decision semantics versions. All policy variables are unset by default, which gives 2.0.0.
-- **2.0.0** is the default ruleset.
-- **3.0.0** adds a paired statistical gate (`AI_EVAL_POLICY_STATISTICAL_GATE`).
-- **4.0.0** adds per-case outcomes by risk level on top of the gate (`AI_EVAL_POLICY_CASE_OUTCOMES`). It needs the gate and an explicit `AI_EVAL_POLICY_VERSION`.
-
-The deployer authorizes only a catalog-consistent `allowed` decision of 2.0.0, 3.0.0 or 4.0.0. Rules and variables: [`docs/policy/rules.md`](docs/policy/rules.md); version history: [`docs/policy/semantics_changelog.md`](docs/policy/semantics_changelog.md); case outcomes: [`docs/cases/case_outcomes.md`](docs/cases/case_outcomes.md).
-
-Under 4.0.0, an LLM judge counts only if the judge validation registry holds a current VALIDATED record for its manifest, metric, risk level and tenant. External label sets are refused, so they can never validate a judge. Rules: [`docs/evaluation/judge_validation_registry.md`](docs/evaluation/judge_validation_registry.md). Operator CLI: `python -m tools.registry.cli`.
-
-To run the end-to-end demo (deterministic, in-memory SQLite, scripted agent, FAKE judge, no model calls):
-
-```bash
-python -m tools.demo.run --output <folder outside the repository>
-```
-
-It writes `results.md`, `results.json` and per-scenario decision details. Expected and actual results: [`docs/reports/R10_demo.md`](docs/reports/R10_demo.md). Write-up and close-out: [`docs/reports/R10_writeup.md`](docs/reports/R10_writeup.md), [`docs/reports/R10_closeout.md`](docs/reports/R10_closeout.md).
-
-## Recovering an interrupted execution
-
-A plan execution is durable at every stage, so an interrupted run does not have
-to be thrown away. Two orchestrator calls cover the recovery surface:
-
-```python
-from ai_eval_platform.orchestration import SignalDrivenOrchestrator
-
-# Continue one execution. Reuses the persisted matrix, the components that
-# already succeeded, and the evaluation runs that already completed.
-result = orchestrator.resume(execution_id)
-print(result.release.decision_id, result.release.outcome)
-
-# Continue everything that is abandoned, and report what was left behind.
-report = orchestrator.reconcile(limit=25)
-for item in report.results:
-    print(item.execution_id, item.action, item.reason or item.outcome)
-```
-
-`resume` is reconciliation, not replay: the Expected Evaluation Matrix that was
-written before the first attempt is reused, a component that reached an accepted
-success is replayed from its persisted state, and only failed, blocked, skipped
-or never-started work runs again. A retried component counts as a new attempt
-(`attempt_count`), so history stays visible.
-
-It refuses, rather than guesses, when continuing would corrupt a decision:
-
-| Refusal | Why |
-| --- | --- |
-| an evidence bundle already exists | that bundle is the immutable basis of a decision; changing the evidence behind it would rewrite the decision |
-| the lease on the attempt is still live | another worker may still be writing to it |
-| no matrix exists for the execution | there is nothing to reconcile against |
-| the matrix was pinned to a different policy content hash | resuming under new rules would mix two evidence bases behind one decision |
-| the executor has no `resume` hook | the release slice alone has no stage graph to continue |
-
-### Leases: telling a live attempt from a dead one
-
-Every running execution carries a claim — `lease_owner` and `lease_expires_at`
-on `plan_executions`. A `running` row whose lease has lapsed belongs to a worker
-that is gone and may be taken over; a live lease is never stolen. Terminal rows
-hold no claim, and a row from before leases existed has none, which makes it
-reclaimable once observed.
-
-For orchestrator executions the lease lasts `DEFAULT_LEASE_TTL` (5 minutes) and
-is renewed at every stage boundary of an orchestrated run, so a long stage does
-not make a healthy worker look dead. A single orchestrator stage that runs
-longer than the TTL can still be mistaken for an abandoned attempt because the
-orchestrator itself has no background heartbeat; the evaluation worker's
-per-attempt lease renewal is a separate mechanism for claimed jobs.
-
-### Scheduling reconciliation and retries
-
-Nothing in this repository schedules `reconcile` automatically: there is no
-scheduled sweep and no distributed lock, so `reconcile` is a call you make from
-whatever owns your cadence (a cron job, a queue consumer, an operator).
-Evaluation jobs are different: the evaluation worker polls and claims pending
-jobs itself, renews the claim lease and schedules retries according to
-`AI_EVAL_WORKER_*` and `AI_EVAL_AGENT_*` settings. A `reconcile` sweep
-
-* considers only `failed` executions and `running` ones with a lapsed lease;
-* resumes each one through the same executor, completion barrier and policy as a
-  first run — a sweep cannot produce a decision a normal run would refuse;
-* never aborts: an execution it cannot resume is reported as `skipped` with the
-  reason, so one broken row does not starve the backlog;
-* has no backoff, so an execution that fails permanently appears in every report
-  until someone fixes or abandons it. That is deliberate — silence would be the
-  bug.
-
-`reconcile` is idempotent: a resumed execution is no longer a candidate.
-
-Covered by `tests/orchestration/test_resume_path.py`,
-`tests/orchestration/test_lease_and_reconcile.py`, and the PostgreSQL tests in
-`tests/integration/test_postgres_release_deployment.py`. The separate
-API-to-worker execution path is covered by `tests/worker/`.
-
-## Layout
-
-| Path | Purpose |
-| --- | --- |
-| `src/ai_eval_platform/schemas/` | event envelope and typed events (`extra="forbid"`, locked event types) |
-| `src/ai_eval_platform/ingestion/` | Kafka consumer, retry consumer, DLQ, outbox relay, event router |
-| `src/ai_eval_platform/infrastructure/` | configuration, Kafka adapters, SQLite and PostgreSQL factories |
-| `src/ai_eval_platform/storage/` | SQLAlchemy models, repositories, sessions |
-| `src/ai_eval_platform/migrations/` | SQL migrations and runner, shipped as package data (23 SQL files `0000`–`0022` plus expectations; `0018` adds evaluator identity, see `docs/reports/R10_phase1.md`; `0019` adds the decision semantics version; `0020` adds statistical gate evidence, see `docs/reports/R10_phase2c_summary.md`; `0021` adds `case_outcomes` and `0022` the judge validation registry, see `docs/reports/R10_registry_postgres_verification.md`) |
-| `src/ai_eval_platform/evaluation/` | plans, plan executor and engines including `HttpAgentInvoker` |
-| `src/ai_eval_platform/statistics/` | statistical comparison and evaluation-result summaries |
-| `src/ai_eval_platform/planning/`, `routing/`, `policy/` | planning services, agent routing and policy gates |
-| `src/ai_eval_platform/release/`, `orchestration/` | release decisions, leases, reconcile, API trigger and change-trigger code |
-| `src/ai_eval_platform/worker/` | evaluation worker claim/lease/renewal/retry/fencing loop |
-| `src/ai_eval_platform/monitoring/`, `analysis/`, `memory/`, `root_cause/` | signals, detectors, relationship analysis, memory gate, RCA |
-| `src/ai_eval_platform/security/`, `tenancy/` | auth/security audit helpers and tenant ownership/attestation |
-| `src/ai_eval_platform/observability/` | metrics and tracing helpers |
-| `src/ai_eval_platform/contract/` | evidence contract models and validation helpers |
-| `src/ai_eval_platform/deployment/`, `features/` | deployment/rollback helpers and feature aggregation |
-| `src/ai_eval_platform/api/` | FastAPI app and routers |
-| `src/ai_eval_platform/entrypoints/` | one composition root per runtime |
-| `docker/`, `docker-compose.yml` | container layer and Compose profiles `core`, `messaging`, `tools` |
-| `tools/` | CI gates and packaging import check |
-| `tests/` | unit, contract, integration, e2e |
-
-The distributable package is discovered from `src/` (`where = ["src"]` in
-`pyproject.toml`). `pythonpath` is deliberately left empty in pytest configuration
-so tests import the installed package rather than hiding packaging problems.
-`schemas` is part of the package as `ai_eval_platform.schemas`, not a top-level
-package. One-off development scratchpad files are excluded from the wheel.
-
-## Runtimes
-
-| Console script | Role |
-| --- | --- |
-| `ai-eval-platform-api` | HTTP API |
-| `ai-eval-platform-kafka-consumer` | Kafka ingestion |
-| `ai-eval-platform-kafka-retry-consumer` | retry ingestion |
-| `ai-eval-platform-outbox-relay` | publishes outbox rows to Kafka |
-| `ai-eval-platform-evaluation-worker` | claims pending evaluation jobs, executes through `ApiTriggerService`, renews lease, retries and fences writes with the lease token |
-| `ai-eval-platform-migrate` | applies migrations; `--check` lists pending ones (requires `DATABASE_URL`) |
-| `ai-eval-platform-health` | configuration and import probe |
-| `ai-eval-platform-tenancy-admin` | tenant creation and legacy ownership attestation CLI |
-
-Exit codes: 0 clean shutdown, 2 invalid configuration, 1 runtime failure.
-
-Docker Compose defines seven services under profiles `core`, `messaging` and
-`tools`: `postgres`, `kafka`, `migrate`, `api`, `kafka-consumer`,
-`kafka-retry-consumer` and `outbox-relay`. There is no Compose service for the
-evaluation worker or tenancy admin. `docker/Dockerfile` installs
-`.[api,kafka,migrations]` and defaults to `ai-eval-platform-api`.
-
-The API never starts the relay, the change trigger, the worker or a consumer.
-No runtime entrypoint starts the signal-driven change-trigger scheduler; the
-API trigger → pending job → evaluation worker path is the implemented
-evaluation execution path. Drift detectors, RCA, the memory gate and
-relationship analysis are wired in the orchestration stage graph and tests but
-are not invoked by runtime entrypoints.
-
-## Dependencies
-
-Declared runtime dependencies in `pyproject.toml` are:
-
-| Package | Imported by / purpose |
-| --- | --- |
-| `pydantic>=2.0` | `src/ai_eval_platform/schemas/` event envelopes |
-| `SQLAlchemy>=2.0` | `src/ai_eval_platform/storage/` models and repositories |
-| `fastapi>=0.110` | API application and routers |
-| `psycopg[binary]>=3.1` | PostgreSQL DBAPI driver required by storage, migrations, worker and runtimes |
-| `numpy>=1.26` | numerical statistical primitives in `src/ai_eval_platform/statistics/` |
-| `scipy>=1.11` | hypothesis tests and intervals in `src/ai_eval_platform/statistics/` |
-| `prometheus-client>=0.20` | metrics exposition; `observability/` falls back to an internal registry if absent |
-
-Optional extras in `pyproject.toml`:
-
-- `dev`: `pytest>=8.0`, `httpx2>=2.0.0`, `pytest-xdist>=3.6`, `ruff>=0.6`
-- `kafka`: `confluent-kafka>=2.3`, `PyYAML>=6.0`
-- `migrations`: `SQLAlchemy>=2.0`, `psycopg[binary]>=3.1`
-- `oidc`: `PyJWT[crypto]>=2.8`, `httpx>=0.27`
-- `api`: `uvicorn>=0.30`, `uvicorn[standard]>=0.30`
-- `otel`: `opentelemetry-api>=1.25`, `opentelemetry-sdk>=1.25`, `opentelemetry-exporter-otlp-proto-grpc>=1.25`
-
-Please add a dependency to `pyproject.toml` only together with code that
-imports it. The implemented modules are listed in the Layout section above and
-are not placeholders.
+- [`docs/what_failed.md`](docs/what_failed.md): what did not work, and what changed because of it.
+- [`docs/reports/R10_writeup.md`](docs/reports/R10_writeup.md) and [`docs/reports/R10_closeout.md`](docs/reports/R10_closeout.md): release decisions and the judge registry, with status per item.
+- [`docs/policy/rules.md`](docs/policy/rules.md), [`docs/policy/semantics_changelog.md`](docs/policy/semantics_changelog.md): policy rules and decision versions.
+- [`docs/evaluation/judge_validation_registry.md`](docs/evaluation/judge_validation_registry.md): when a judge may be trusted.
+- [`docs/analysis_remediation_design.md`](docs/analysis_remediation_design.md): target design for the statistics and analysis layers.
+- [`docs/operations.md`](docs/operations.md): installation details, runtimes, engines, recovery, layout and dependencies.
+- [`docs/history/`](docs/history/): older reports still named in source docstrings. `archive/` holds the rest of the project history (local only).
