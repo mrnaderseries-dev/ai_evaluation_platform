@@ -8,6 +8,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import create_engine, text
@@ -200,3 +201,27 @@ def test_twenty_concurrent_scrapes_refresh_the_database_at_most_once():
 
     assert first == 1
     assert calls == 1
+
+
+def test_first_refresh_runs_at_once_on_a_low_monotonic_clock(monkeypatch):
+    now = 10.0
+    runs: list[float] = []
+
+    monkeypatch.setattr(metrics, "_refreshers", [])
+    monkeypatch.setattr(
+        metrics, "time", SimpleNamespace(monotonic=lambda: now)
+    )
+    metrics.register_refresher(
+        lambda: runs.append(now), interval_seconds=3600.0
+    )
+
+    metrics.render()
+    assert runs == [10.0]
+
+    now = 3609.0
+    metrics.render()
+    assert runs == [10.0]
+
+    now = 3610.0
+    metrics.render()
+    assert runs == [10.0, 3610.0]

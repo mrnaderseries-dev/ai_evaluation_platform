@@ -276,13 +276,16 @@ def main(argv: list[str] | None = None) -> int:
     monitor = TopicAvailabilityMonitor(
         unavailable_timeout_s=kafka_settings.topic_unavailable_timeout_seconds
     )
-    last_topic_check = 0.0
+    last_topic_check: float | None = None
 
     try:
         while not _shutdown and relay.running:
             now = time.monotonic()
 
-            if now - last_topic_check >= TOPIC_CHECK_INTERVAL_SECONDS:
+            if (
+                last_topic_check is None
+                or now - last_topic_check >= TOPIC_CHECK_INTERVAL_SECONDS
+            ):
                 last_topic_check = now
                 _check_relay_topics(relay, producer, kafka_settings, monitor)
 
