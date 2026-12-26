@@ -340,7 +340,7 @@ class EvaluationService:
         criteria: EvaluationCriteria | None,
     ) -> EvaluationTarget:
         run = RunRepository(session).get_required(run_id)
-        events = EventRepository(session).list_for_run(
+        events = EventRepository(session).list_all_for_run(
             run_id, registered_only=True
         )
 

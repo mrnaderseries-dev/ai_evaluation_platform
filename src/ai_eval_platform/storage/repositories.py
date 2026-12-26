@@ -1192,12 +1192,28 @@ class EventRepository:
         registered_only: bool = False,
     ) -> list[Event]:
         """
-        The events of one run in contract order.
+        One page of the events of one run in contract order.
+
+        The page ends after ``limit`` events and does not say whether more
+        follow. A reader that needs the whole run uses ``list_all_for_run``.
+        """
+        ordered = self.list_all_for_run(run_id, registered_only=registered_only)
+
+        return ordered[offset : offset + limit]
+
+    def list_all_for_run(
+        self,
+        run_id: str,
+        *,
+        registered_only: bool = False,
+    ) -> list[Event]:
+        """
+        Every event of one run in contract order, read and ordered once.
 
         ``registered_only`` leaves out events marked ``UNREGISTERED`` before
-        the order and the page are computed. Every reader that feeds a metric,
-        a signal or a decision uses it, so an unregistered event can neither
-        move nor displace a core event there.
+        the order is computed. Every reader that feeds a metric, a signal or a
+        decision uses it, so an unregistered event can neither move nor
+        displace a core event there.
         """
         from .event_order import order_events
 
@@ -1206,10 +1222,7 @@ class EventRepository:
         if registered_only:
             statement = statement.where(Event.registration.is_(None))
 
-        events = self.session.scalars(statement)
-        ordered = order_events(events).events
-
-        return list(ordered[offset : offset + limit])
+        return list(order_events(self.session.scalars(statement)).events)
 
     def list_children(self, parent_event_id: str) -> list[Event]:
         from .event_order import order_events

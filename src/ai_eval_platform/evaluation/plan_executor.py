@@ -39,17 +39,21 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Protocol
 
+from sqlalchemy import select
+
 from ai_eval_platform.datasets.lifecycle import verify_finalized
 from ai_eval_platform.datasets.status import DatasetLifecycleError
 from ai_eval_platform.observability.logging import log_event
 from ai_eval_platform.observability.tracing import current_trace_headers
 from ai_eval_platform.schemas.events.common import (
+    PRODUCER_SCHEMA_VERSION,
     EventType,
     EvidenceBasis,
     TimeBasis,
 )
 from ai_eval_platform.schemas.events.lifecycle_events import StopReason
 
+from ai_eval_platform.storage.event_identity import EventIdentityConflictError
 from ai_eval_platform.storage.event_limits import EventLimitExceededError
 from ai_eval_platform.storage.coverage_gaps import (
     STAGE_AGENT_OUTPUT,
@@ -58,8 +62,10 @@ from ai_eval_platform.storage.coverage_gaps import (
     raw_sha256,
     record_with_run,
 )
+from ai_eval_platform.storage.event_order import order_events
 from ai_eval_platform.storage.models import (
     EvaluationRun,
+    Event,
     Run,
     new_id,
 )
@@ -92,6 +98,12 @@ from .run_lifecycle import (
     store,
     trace_id_from,
     validated_event,
+)
+from .step_events import (
+    EVENT_ID_REUSED,
+    step_documents,
+    time_gaps,
+    total_gaps,
 )
 from .engines.embedding_similarity import EmbeddingSimilarityEngine
 from .engines.groundedness_judge import GroundednessJudge
@@ -176,6 +188,16 @@ class AgentAnswer:
     citations: tuple[str, ...] = ()
     model_calls: tuple[AgentModelCall, ...] = ()
     stop_reason: StopReason | None = None
+    events: tuple[Any, ...] | None = None
+    reported_lists: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
+class AgentRunContext:
+    run_id: str
+    started_event_id: str
+    producer_id: str
+    schema_version: str = PRODUCER_SCHEMA_VERSION
 
 
 class AgentInvoker(Protocol):
@@ -183,6 +205,9 @@ class AgentInvoker(Protocol):
 
     ``invoke`` must return the agent's answer for one question, or raise. It is
     the only piece of this module that knows how to reach an agent.
+
+    An invoker whose ``accepts_run_context`` is true also receives
+    ``run: AgentRunContext``, so the agent can report its own step events.
     """
 
     def invoke(
@@ -382,6 +407,34 @@ def _store_within_limits(session: Any, item: Mapping[str, Any]) -> None:
         )
         setattr(error, "refused_by_limit", True)
         raise error from None
+
+
+def _store_reported_step(session: Any, item: Mapping[str, Any]) -> None:
+    try:
+        _store_within_limits(session, item)
+    except EventIdentityConflictError:
+        raise _refused_agent_steps(
+            EventContractViolation(
+                "a reported event",
+                "event_id already names another event",
+                code=EVENT_ID_REUSED,
+                raw_payload=json.dumps(item, default=str).encode("utf-8"),
+            )
+        ) from None
+
+
+def _sent_lists(answer: AgentAnswer) -> dict[str, tuple[Any, ...]]:
+    lists = {
+        "tool_calls": answer.tool_calls,
+        "model_calls": answer.model_calls,
+        "context_resources": answer.context_resources,
+        "citations": answer.citations,
+    }
+    return {
+        name: items
+        for name, items in lists.items()
+        if items or name in answer.reported_lists
+    }
 
 
 def _refused_agent_steps(violation: EventContractViolation) -> EvaluationExecutionError:
@@ -813,11 +866,23 @@ class EvaluationPlanExecutor:
         answered = False
 
         try:
+            context = (
+                {
+                    "run": AgentRunContext(
+                        run_id=run_id,
+                        started_event_id=started_event_id(run_id),
+                        producer_id=agent_producer(plan.agent_id),
+                    )
+                }
+                if getattr(self._invoker, "accepts_run_context", False) is True
+                else {}
+            )
             answer = self._invoker.invoke(
                 agent_id=plan.agent_id,
                 agent_version_id=version_id,
                 agent_version=_version_label(plan, version_id),
                 question=question,
+                **context,
             )
             answered_at = self._clock()
             answered = True
@@ -938,7 +1003,6 @@ class EvaluationPlanExecutor:
                 raise run_closed_elsewhere(run_id)
 
             repository = EventRepository(session)
-            first_agent = repository.next_sequence_number(run_id, producer)
             worker_sequence = next_worker_sequence(session, run_id)
 
             def document(
@@ -967,30 +1031,43 @@ class EvaluationPlanExecutor:
                     trace_id=trace_id,
                 )
 
-            agent_documents = [
-                document(
-                    event_type,
-                    payload,
-                    event_id=new_id(),
-                    producer_id=producer,
-                    basis=EvidenceBasis.CLAIMED,
-                    occurred_at=started_at,
-                    sequence=first_agent + offset,
-                    parent=started_event_id(run_id) if offset == 0 else None,
+            if answer.events is not None:
+                last_step, last_number = self._store_reported_steps(
+                    session,
+                    run,
+                    answer=answer,
+                    base=envelope(
+                        event_id="",
+                        run_id=run_id,
+                        event_type="",
+                        occurred_at=started_at,
+                        payload={},
+                        producer_id=producer,
+                        evidence_basis=EvidenceBasis.CLAIMED,
+                        system_id=self._system_id,
+                        system_version=version_id,
+                        sequence_number=0,
+                        trace_id=trace_id,
+                    ),
+                    started_at=started_at,
+                    answered_at=answered_at,
                 )
-                for offset, (event_type, payload) in enumerate(
-                    _agent_steps(run_id=run_id, question=question, answer=answer)
+                model_known = any(
+                    isinstance(item, Mapping)
+                    and item.get("event_type") == EventType.MODEL_OUTPUT.value
+                    for item in answer.events
                 )
-            ]
-
-            for item in agent_documents:
-                try:
-                    validated_event(item)
-                except EventContractViolation as exc:
-                    raise _refused_agent_steps(exc) from None
-
-            for item in agent_documents:
-                _store_within_limits(session, item)
+            else:
+                last_step, last_number = self._store_built_steps(
+                    session,
+                    _agent_steps(run_id=run_id, question=question, answer=answer),
+                    document=document,
+                    producer=producer,
+                    started_at=started_at,
+                    first=repository.next_sequence_number(run_id, producer),
+                    run_id=run_id,
+                )
+                model_known = bool(answer.model_calls) or answer.model_name is not None
 
             answer_id = new_id()
             _store_within_limits(
@@ -1008,11 +1085,7 @@ class EvaluationPlanExecutor:
                     basis=EvidenceBasis.OBSERVED,
                     occurred_at=answered_at,
                     sequence=worker_sequence,
-                    parent=(
-                        agent_documents[-1]["event_id"]
-                        if agent_documents
-                        else started_event_id(run_id)
-                    ),
+                    parent=last_step or started_event_id(run_id),
                 ),
             )
 
@@ -1035,9 +1108,9 @@ class EvaluationPlanExecutor:
                         ),
                         "last_sequence": {
                             WORKER_PRODUCER: worker_sequence + 1,
-                            producer: first_agent + len(agent_documents) - 1,
+                            producer: last_number,
                         },
-                        **_answering_model_marker(answer),
+                        **_answering_model_marker(model_known),
                     },
                     event_id=final_event_id(run_id),
                     producer_id=WORKER_PRODUCER,
@@ -1048,6 +1121,90 @@ class EvaluationPlanExecutor:
                 ),
                 keep_payload=True,
             )
+
+    @staticmethod
+    def _store_built_steps(
+        session: Any,
+        steps: Sequence[tuple[str, dict[str, Any]]],
+        *,
+        document: Callable[..., dict[str, Any]],
+        producer: str,
+        started_at: datetime,
+        first: int,
+        run_id: str,
+    ) -> tuple[str | None, int]:
+        documents = [
+            document(
+                event_type,
+                payload,
+                event_id=new_id(),
+                producer_id=producer,
+                basis=EvidenceBasis.CLAIMED,
+                occurred_at=started_at,
+                sequence=first + offset,
+                parent=started_event_id(run_id) if offset == 0 else None,
+            )
+            for offset, (event_type, payload) in enumerate(steps)
+        ]
+
+        for item in documents:
+            try:
+                validated_event(item)
+            except EventContractViolation as exc:
+                raise _refused_agent_steps(exc) from None
+
+        for item in documents:
+            _store_within_limits(session, item)
+
+        return (
+            documents[-1]["event_id"] if documents else None,
+            first + len(documents) - 1,
+        )
+
+    @staticmethod
+    def _store_reported_steps(
+        session: Any,
+        run: Run,
+        *,
+        answer: AgentAnswer,
+        base: Mapping[str, Any],
+        started_at: datetime,
+        answered_at: datetime,
+    ) -> tuple[str | None, int]:
+        run_id = str(run.run_id)
+        producer = str(base["producer_id"])
+
+        try:
+            documents = step_documents(
+                answer.events or (),
+                base=base,
+                started_at=started_at,
+                reserved_ids={started_event_id(run_id), final_event_id(run_id)},
+                stored_ids=set(
+                    session.scalars(select(Event.event_id).where(Event.run_id == run_id))
+                ),
+            )
+        except EventContractViolation as exc:
+            raise _refused_agent_steps(exc) from None
+
+        for item in documents:
+            _store_reported_step(session, item)
+
+        record_with_run(
+            session,
+            run,
+            time_gaps(documents, requested_at=started_at, answered_at=answered_at)
+            + total_gaps(documents, _sent_lists(answer), run_id=run_id),
+        )
+        steps = order_events(
+            session.scalars(
+                select(Event).where(Event.run_id == run_id, Event.producer_id == producer)
+            )
+        ).events
+        return (
+            steps[-1].event_id if steps else None,
+            max((step.sequence_number for step in steps), default=0),
+        )
 
     def _fail_run(
         self,
@@ -1247,8 +1404,8 @@ def _refuse_unusable_stop_reason(answer: "AgentAnswer") -> None:
     )
 
 
-def _answering_model_marker(answer: "AgentAnswer") -> dict[str, Any]:
-    if answer.model_calls or answer.model_name is not None:
+def _answering_model_marker(model_known: bool) -> dict[str, Any]:
+    if model_known:
         return {}
 
     return {"answering_models": None, "unknown_fields": ["answering_models"]}
@@ -1334,6 +1491,7 @@ __all__ = [
     "AgentAnswer",
     "AgentInvoker",
     "AgentModelCall",
+    "AgentRunContext",
     "AgentToolCall",
     "CapabilityReport",
     "MetricCapability",

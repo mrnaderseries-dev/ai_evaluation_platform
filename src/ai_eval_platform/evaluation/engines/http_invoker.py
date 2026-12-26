@@ -59,10 +59,16 @@ import urllib.request
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from ai_eval_platform.observability.tracing import current_trace_headers
 from ai_eval_platform.schemas.events.lifecycle_events import StopReason
 
 from ..errors import EvaluationConfigurationError, EvaluationExecutionError
-from ..plan_executor import AgentAnswer, AgentModelCall, AgentToolCall
+from ..plan_executor import (
+    AgentAnswer,
+    AgentModelCall,
+    AgentRunContext,
+    AgentToolCall,
+)
 
 DEFAULT_TIMEOUT_SECONDS = 30.0
 DEFAULT_MAX_ATTEMPTS = 3
@@ -362,6 +368,20 @@ def _model_calls(document: Mapping[str, Any]) -> tuple[AgentModelCall, ...]:
     return tuple(calls)
 
 
+COUNTED_LISTS = ("tool_calls", "model_calls", "context_resources", "citations")
+
+
+def _events(document: Mapping[str, Any]) -> tuple[Any, ...] | None:
+    raw = document.get("events")
+
+    if raw is None:
+        return None
+    if not isinstance(raw, list):
+        raise _invalid("Agent endpoint returned 'events' that is not a list.")
+
+    return tuple(raw)
+
+
 def _stop_reason(document: Mapping[str, Any]) -> StopReason | None:
     raw = document.get("stop_reason")
 
@@ -382,9 +402,15 @@ def _stop_reason(document: Mapping[str, Any]) -> StopReason | None:
 class HttpAgentInvoker:
     """``AgentInvoker`` over one JSON POST per question.
 
+    The request also names the run, and the response may carry ``events``, the
+    agent's own steps. The executor validates them; nothing is checked here
+    beyond the list itself.
+
     ``sleep`` is injectable so a retry test does not wait; production keeps the
     real clock.
     """
+
+    accepts_run_context = True
 
     def __init__(
         self,
@@ -442,8 +468,9 @@ class HttpAgentInvoker:
         agent_version_id: str,
         agent_version: str,
         question: str,
+        run: AgentRunContext | None = None,
     ) -> AgentAnswer:
-        payload = {
+        payload: dict[str, Any] = {
             "question": question,
             "context": {
                 "agent_id": agent_id,
@@ -451,6 +478,14 @@ class HttpAgentInvoker:
                 "agent_version": agent_version,
             },
         }
+
+        if run is not None:
+            payload["run"] = {
+                "run_id": run.run_id,
+                "started_event_id": run.started_event_id,
+                "producer_id": run.producer_id,
+                "schema_version": run.schema_version,
+            }
 
         started = self._clock()
         document = self._post(payload)
@@ -467,6 +502,10 @@ class HttpAgentInvoker:
             ),
             model_calls=_model_calls(document),
             stop_reason=_stop_reason(document),
+            events=_events(document),
+            reported_lists=frozenset(
+                name for name in COUNTED_LISTS if document.get(name) is not None
+            ),
         )
 
     # -- internals ------------------------------------------------------
@@ -479,6 +518,11 @@ class HttpAgentInvoker:
 
         if self._token is not None:
             headers["Authorization"] = f"Bearer {self._token}"
+
+        traceparent = current_trace_headers().get("traceparent")
+
+        if traceparent is not None:
+            headers["traceparent"] = traceparent
 
         return headers
 

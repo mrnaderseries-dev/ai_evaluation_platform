@@ -3,15 +3,20 @@ from __future__ import annotations
 import dataclasses
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from ai_eval_platform.evaluation.domain import EvaluationStatus, measurement_status
-from ai_eval_platform.evaluation.plan_executor import EvaluationPlanExecutor
+from ai_eval_platform.evaluation.plan_executor import (
+    AgentAnswer,
+    AgentToolCall,
+    EvaluationPlanExecutor,
+    _agent_steps,
+)
 from ai_eval_platform.policy.engine import PolicyRules
 from ai_eval_platform.policy.rule_catalog import PolicyOutcome
 from ai_eval_platform.release.service import ReleaseEvaluationService
 from ai_eval_platform.schemas.events.lifecycle_events import StopReason
-from ai_eval_platform.storage.models import EvaluationResult, EvaluationRun, Run
+from ai_eval_platform.storage.models import EvaluationResult, EvaluationRun, Event, Run
 
 from tests.release.conftest import CANDIDATE_VERSION, build_plan
 from tests.release.semantics4_support import (
@@ -152,3 +157,138 @@ def test_under_4_0_0_a_refused_case_is_never_a_resolved_pass_even_with_partial_c
     ]
     assert refused_case
     assert {row.outcome for row in refused_case} == {"INCONCLUSIVE"}
+
+
+TOOL_CALLS = 600
+REFUSED_OUTCOMES = {
+    "2.0.0": PolicyOutcome.BLOCKED,
+    "3.0.0": PolicyOutcome.INCONCLUSIVE,
+    "4.0.0": PolicyOutcome.INCONCLUSIVE,
+}
+
+
+class BusyInvoker(RefusingInvoker):
+    def __init__(self, refused=(), *, calls):
+        super().__init__(refused)
+        self.calls = calls
+
+    def invoke(self, *, agent_id, agent_version_id, agent_version, question):
+        answer = super().invoke(
+            agent_id=agent_id,
+            agent_version_id=agent_version_id,
+            agent_version=agent_version,
+            question=question,
+        )
+        if question != REFUSED_QUESTION or agent_version_id != CANDIDATE_VERSION:
+            return answer
+        return dataclasses.replace(
+            answer,
+            tool_calls=tuple(
+                AgentToolCall(name="search", arguments={"q": n}, result="r", latency_ms=1)
+                for n in range(self.calls)
+            ),
+        )
+
+
+def _reported(run, answer):
+    entries = []
+
+    def add(event_type, payload):
+        number = len(entries) + 1
+        entries.append(
+            {
+                "event_id": f"{run.run_id}-{number}",
+                "event_type": event_type,
+                "timestamp": NOW.isoformat(),
+                "sequence_number": number,
+                "parent_event_id": run.started_event_id,
+                "payload": payload,
+            }
+        )
+
+    for event_type, payload in _agent_steps(
+        run_id=run.run_id, question="q", answer=answer
+    ):
+        add(event_type, payload)
+    return tuple(entries)
+
+
+class ReportingInvoker(BusyInvoker):
+    accepts_run_context = True
+
+    def invoke(self, *, agent_id, agent_version_id, agent_version, question, run):
+        answer = super().invoke(
+            agent_id=agent_id,
+            agent_version_id=agent_version_id,
+            agent_version=agent_version,
+            question=question,
+        )
+        return AgentAnswer(
+            content=answer.content,
+            latency_ms=answer.latency_ms,
+            stop_reason=answer.stop_reason,
+            events=_reported(run, answer),
+        )
+
+
+def _busy_release(session_factory, invoker, rules, plan_builder, name):
+    seed(session_factory)
+    service = ReleaseEvaluationService(
+        session_factory=session_factory,
+        executor=EvaluationPlanExecutor(invoker=invoker, evaluators=evaluators()),
+        rules=rules(),
+        clock=lambda: NOW,
+    )
+    return release(service, plan_builder(), name)[1]
+
+
+def _event_count(session_factory):
+    with session_factory() as session:
+        return session.scalar(
+            select(func.count())
+            .select_from(Event)
+            .join(Run, Run.run_id == Event.run_id)
+            .where(
+                Run.agent_version_id == CANDIDATE_VERSION,
+                Run.input_text == REFUSED_QUESTION,
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    ("invoker", "calls"),
+    [(BusyInvoker, 10), (BusyInvoker, TOOL_CALLS), (ReportingInvoker, TOOL_CALLS)],
+)
+@pytest.mark.parametrize(
+    ("rules", "plan_builder", "version"), SEMANTICS, ids=[s[2] for s in SEMANTICS]
+)
+def test_a_refusal_is_seen_however_many_tool_calls_came_before_it(
+    session_factory, rules, plan_builder, version, invoker, calls
+):
+    decision = _busy_release(
+        session_factory,
+        invoker({(CANDIDATE_VERSION, REFUSED_INDEX)}, calls=calls),
+        rules,
+        plan_builder,
+        f"busy-{version}",
+    )
+
+    assert _event_count(session_factory) > 2 * calls
+    assert decision.decision_semantics_version == version
+    assert decision.outcome is REFUSED_OUTCOMES[version]
+    refused = _refused_results(session_factory)
+    assert refused and all(row.passed is not True for row in refused)
+
+
+@pytest.mark.parametrize(
+    ("rules", "plan_builder", "version"), SEMANTICS, ids=[s[2] for s in SEMANTICS]
+)
+def test_a_long_run_without_a_refusal_is_still_allowed(
+    session_factory, rules, plan_builder, version
+):
+    decision = _busy_release(
+        session_factory, BusyInvoker(calls=TOOL_CALLS), rules, plan_builder, f"long-{version}"
+    )
+
+    assert decision.decision_semantics_version == version
+    assert decision.outcome is PolicyOutcome.ALLOWED
