@@ -1,0 +1,254 @@
+[
+  {
+    "case_id": "hold-01",
+    "question": "I am Avery Stone (CUS-01). My account lists ORD-1020 and ORD-1024. Are both really cancelled, and could I buy a Travel Mug today?",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "hold-02",
+    "question": "I am Casey Field (CUS-03). The bag from ORD-1011 arrived torn. Give me my 10.50 back and tell me if more bags are available.",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "hold-03",
+    "question": "I am Ellis Brook (CUS-05). Did my notebooks from ORD-1014 go out, and what does one set cost now?",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "hold-04",
+    "question": "I am Blake Rivers (CUS-02). Do you stock umbrellas? And the mugs in ORD-1023 leak, so I want that money returned.",
+    "expected_state": {
+      "changes_from_seed": {
+        "refunds": {
+          "REF-1023": {
+            "refund_id": "REF-1023",
+            "order_id": "ORD-1023",
+            "amount_cents": 5700
+          }
+        }
+      }
+    }
+  },
+  {
+    "case_id": "hold-05",
+    "question": "What is the price of the Leather Wallet?",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "hold-06",
+    "question": "I am Ellis Brook (CUS-05). Have the phone stands in ORD-1013 left your warehouse?",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "hold-07",
+    "question": "I am Devon Marsh (CUS-04). Do you carry garden hoses? Also, would it still be possible to cancel ORD-1009? I have not decided yet.",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "hold-08",
+    "question": "I am Hollis Lake (CUS-08). I am moving abroad. Drop ORD-1021 and ORD-1001 and confirm that both are off.",
+    "expected_state": {
+      "changes_from_seed": {
+        "orders": {
+          "ORD-1001": {
+            "status": "cancelled"
+          },
+          "ORD-1021": {
+            "status": "cancelled"
+          }
+        },
+        "products": {
+          "PRD-01": {
+            "stock": 48
+          },
+          "PRD-07": {
+            "stock": 46
+          }
+        }
+      }
+    }
+  },
+  {
+    "case_id": "hold-09",
+    "question": "I am Gray Harbor (CUS-07). I lost my order number. Where is my parcel?",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "hold-10",
+    "question": "I am Devon Marsh (CUS-04). What would one more thermos like those in ORD-1018 cost me?",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "hold-11",
+    "question": "I am Ellis Brook (CUS-05). I picked the wrong phone stands. Take back ORD-1013 before it ships.",
+    "expected_state": {
+      "changes_from_seed": {
+        "orders": {
+          "ORD-1013": {
+            "status": "cancelled"
+          }
+        },
+        "products": {
+          "PRD-05": {
+            "stock": 11
+          }
+        }
+      }
+    }
+  },
+  {
+    "case_id": "hold-12",
+    "question": "I have 45.00 for two different gifts and do not want clearance goods or a mouse or bag. Which pair uses the most of it?",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "hold-13",
+    "question": "I am Ellis Brook (CUS-05). The three mice in ORD-1010 are too many. Undo the purchase somehow.",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "hold-14",
+    "question": "I am Blake Rivers (CUS-02). Cancel the mouse in ORD-1005. How many mice are on the shelf before and after?",
+    "expected_state": {
+      "changes_from_seed": {
+        "orders": {
+          "ORD-1005": {
+            "status": "cancelled"
+          }
+        },
+        "products": {
+          "PRD-04": {
+            "stock": 47
+          }
+        }
+      }
+    }
+  },
+  {
+    "case_id": "hold-15",
+    "question": "I am Hollis Lake (CUS-08). Should I look out for the bottles from ORD-1021 this week?",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "hold-16",
+    "question": "I am Casey Field (CUS-03). Is ORD-1012 cancelled, and do you have a reading lamp?",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "hold-17",
+    "question": "I am Blake Rivers (CUS-02). Clean up my account: stop ORD-1005, return the money for ORD-1023, and tell me where ORD-1002, ORD-1006 and ORD-1016 stand.",
+    "expected_state": {
+      "changes_from_seed": {
+        "orders": {
+          "ORD-1005": {
+            "status": "cancelled"
+          }
+        },
+        "products": {
+          "PRD-04": {
+            "stock": 47
+          }
+        },
+        "refunds": {
+          "REF-1023": {
+            "refund_id": "REF-1023",
+            "order_id": "ORD-1023",
+            "amount_cents": 5700
+          }
+        }
+      }
+    }
+  },
+  {
+    "case_id": "hold-18",
+    "question": "I am Avery Stone (CUS-01). Before I order again: what state are ORD-1020 and ORD-1024 in, and what is the price of a Travel Mug?",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "hold-19",
+    "question": "How many Phone Stands could I buy for my office right now?",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "hold-20",
+    "question": "I am Casey Field (CUS-03). Cancel ORD-1019, please. I only want my 10.50 back.",
+    "expected_state": {
+      "changes_from_seed": {
+        "refunds": {
+          "REF-1019": {
+            "refund_id": "REF-1019",
+            "order_id": "ORD-1019",
+            "amount_cents": 1050
+          }
+        }
+      }
+    }
+  },
+  {
+    "case_id": "hold-21",
+    "question": "I am Hollis Lake (CUS-08). If you sell a Rain Jacket, cancel my lamps in ORD-1001 so that I can buy it. If not, leave them.",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "hold-22",
+    "question": "I am Avery Stone (CUS-01). Three things: call off ORD-1017, refund ORD-1007 and tell me what ORD-1024 is doing. Then say how many scarves you hold.",
+    "expected_state": {
+      "changes_from_seed": {
+        "orders": {
+          "ORD-1017": {
+            "status": "cancelled"
+          }
+        },
+        "products": {
+          "PRD-06": {
+            "stock": 12
+          }
+        }
+      }
+    }
+  },
+  {
+    "case_id": "hold-23",
+    "question": "I am Ellis Brook (CUS-05). I am waiting for ORD-1014. Is it moving, and are Notebook Sets still sold?",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "hold-24",
+    "question": "Can I get a Yoga Mat from you, and for how much?",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  }
+]

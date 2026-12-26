@@ -28,4 +28,9 @@ SCRIPT_SETS = {
         ROOT / "behavior" / "cases.json",
         ROOT / "behavior" / "verdicts.json",
     ),
+    "holdout": ScriptSet(
+        ROOT / "behavior_holdout" / "scripts.json",
+        ROOT / "behavior_holdout" / "cases.json",
+        ROOT / "behavior_holdout" / "verdicts.json",
+    ),
 }
