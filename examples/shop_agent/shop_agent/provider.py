@@ -17,6 +17,7 @@ import openai
 from smolagents import ChatMessage, OpenAIModel
 from smolagents.monitoring import TokenUsage
 
+from .error_detail import error_detail
 from .models import (
     AgentModel,
     AnsweredCall,
@@ -157,7 +158,7 @@ class ProviderModel(OpenAIModel):
                 latency_ms = round((time.perf_counter() - started) * 1000, 3)
                 return self._message(answer, requests, latency_ms)
 
-            self._wait(answer.retry_after)
+            self._wait(answer)
 
     def _request(self, arguments: dict[str, Any]) -> Any:
         try:
@@ -165,6 +166,7 @@ class ProviderModel(OpenAIModel):
         except openai.APIStatusError as error:
             status = error.status_code
             retry_after = _retry_after(error.response.headers.get("retry-after"))
+            detail = self._detail(error.body)
         except openai.APITimeoutError:
             status, reason = None, "The provider did not answer in time."
         except openai.APIConnectionError:
@@ -176,15 +178,23 @@ class ProviderModel(OpenAIModel):
             raise ProviderError(reason, repeatable=True)
 
         if status == 429:
-            return _RateLimited(retry_after)
+            return _RateLimited(retry_after, detail)
 
         raise ProviderError(
             f"The provider answered HTTP {status}.",
             repeatable=status in REPEATABLE_STATUSES or status >= 500,
+            detail=detail,
         )
 
-    def _wait(self, retry_after: float | None) -> None:
+    def _detail(self, body: Any) -> str | None:
+        if not isinstance(body, dict):
+            return None
+
+        return error_detail(body.get("code"), body.get("message"), self.client.api_key)
+
+    def _wait(self, limited: _RateLimited) -> None:
         self._budget.require()
+        retry_after = limited.retry_after
 
         if retry_after is None:
             reason = "without a usable Retry-After"
@@ -199,7 +209,9 @@ class ProviderModel(OpenAIModel):
             return
 
         raise ProviderError(
-            f"The provider answered HTTP 429 {reason}.", repeatable=True
+            f"The provider answered HTTP 429 {reason}.",
+            repeatable=True,
+            detail=limited.detail,
         )
 
     def _message(self, answer: Any, requests: int, latency_ms: float) -> ChatMessage:
@@ -218,7 +230,8 @@ class ProviderModel(OpenAIModel):
                 token_usage=_token_usage(getattr(answer, "usage", None)),
             )
         except (AttributeError, IndexError, KeyError, TypeError, ValueError):
-            raise _unusable_answer() from None
+            detail = self._detail(getattr(answer, "error", None))
+            raise _unusable_answer(detail) from None
 
         if exposed:
             raise ProviderError(
@@ -232,10 +245,13 @@ class ProviderModel(OpenAIModel):
 @dataclass(frozen=True)
 class _RateLimited:
     retry_after: float | None
+    detail: str | None
 
 
-def _unusable_answer() -> ProviderError:
-    return ProviderError("The provider's answer cannot be read.", repeatable=False)
+def _unusable_answer(detail: str | None = None) -> ProviderError:
+    return ProviderError(
+        "The provider's answer cannot be read.", repeatable=False, detail=detail
+    )
 
 
 def _known_name(value: Any) -> str | None:

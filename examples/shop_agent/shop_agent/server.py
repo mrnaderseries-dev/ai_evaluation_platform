@@ -147,7 +147,8 @@ class _Handler(BaseHTTPRequestHandler):
             print(f"request limit reached: {error}", file=sys.stderr, flush=True)
             self._reply(403, {"error": "REQUEST_LIMIT_REACHED", "message": str(error)})
         except ProviderError as error:
-            print(f"provider error: {error}", file=sys.stderr, flush=True)
+            detail = f" {error.detail}" if error.detail else ""
+            print(f"provider error: {error}{detail}", file=sys.stderr, flush=True)
             status, code = (
                 (503, "PROVIDER_UNAVAILABLE")
                 if error.repeatable

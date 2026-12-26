@@ -1,0 +1,157 @@
+{
+  "content": "Order ORD-1001 for customer CUS-08 (Hollis Lake) has been successfully cancelled. The order was in 'processing' status, which allows cancellation.",
+  "events": [
+    {
+      "event_id": "fc066239-9fe1-40b1-a663-d3df97906d92:1",
+      "event_type": "model_output",
+      "timestamp": "2026-12-26T21:52:59.856464+00:00",
+      "sequence_number": 1,
+      "parent_event_id": "fc066239-9fe1-40b1-a663-d3df97906d92:started",
+      "payload": {
+        "model_id": "nvidia/nemotron-3.5-lightning:free",
+        "output_id": "output-0001",
+        "latency_ms": 7572.236,
+        "metadata": {
+          "requested_tools": [
+            "find_order"
+          ],
+          "requested_model": "nvidia/nemotron-3.5-lightning:free",
+          "provider_requests": 1
+        },
+        "provider": "openrouter.ai",
+        "input_tokens": 1778,
+        "output_tokens": 535
+      }
+    },
+    {
+      "event_id": "fc066239-9fe1-40b1-a663-d3df97906d92:2",
+      "event_type": "tool_called",
+      "timestamp": "2026-12-26T21:52:59.858012+00:00",
+      "sequence_number": 2,
+      "parent_event_id": "fc066239-9fe1-40b1-a663-d3df97906d92:1",
+      "payload": {
+        "call_id": "call-0001",
+        "tool_id": "find_order",
+        "tool_name": "find_order",
+        "arguments": {
+          "order_id": "ORD-1001"
+        }
+      },
+      "derived_from": [
+        "fc066239-9fe1-40b1-a663-d3df97906d92:1"
+      ]
+    },
+    {
+      "event_id": "fc066239-9fe1-40b1-a663-d3df97906d92:3",
+      "event_type": "tool_completed",
+      "timestamp": "2026-12-26T21:53:00.477037+00:00",
+      "sequence_number": 3,
+      "parent_event_id": "fc066239-9fe1-40b1-a663-d3df97906d92:1",
+      "payload": {
+        "call_id": "call-0001",
+        "tool_id": "find_order",
+        "tool_name": "find_order",
+        "success": true,
+        "error_code": null,
+        "result": {
+          "order_id": "ORD-1001",
+          "customer_id": "CUS-08",
+          "product_id": "PRD-01",
+          "quantity": 2,
+          "total_cents": 5000,
+          "status": "processing",
+          "payment_channel": "card",
+          "refunded": false
+        },
+        "latency_ms": 618.958
+      },
+      "derived_from": [
+        "fc066239-9fe1-40b1-a663-d3df97906d92:2"
+      ]
+    },
+    {
+      "event_id": "fc066239-9fe1-40b1-a663-d3df97906d92:4",
+      "event_type": "model_output",
+      "timestamp": "2026-12-26T21:53:03.634369+00:00",
+      "sequence_number": 4,
+      "parent_event_id": "fc066239-9fe1-40b1-a663-d3df97906d92:3",
+      "payload": {
+        "model_id": "nvidia/nemotron-3.5-lightning:free",
+        "output_id": "output-0002",
+        "latency_ms": 3156.423,
+        "metadata": {
+          "requested_tools": [
+            "cancel_order"
+          ],
+          "requested_model": "nvidia/nemotron-3.5-lightning:free",
+          "provider_requests": 1
+        },
+        "provider": "openrouter.ai",
+        "input_tokens": 1912,
+        "output_tokens": 158
+      }
+    },
+    {
+      "event_id": "fc066239-9fe1-40b1-a663-d3df97906d92:5",
+      "event_type": "tool_called",
+      "timestamp": "2026-12-26T21:53:03.634663+00:00",
+      "sequence_number": 5,
+      "parent_event_id": "fc066239-9fe1-40b1-a663-d3df97906d92:4",
+      "payload": {
+        "call_id": "call-0002",
+        "tool_id": "cancel_order",
+        "tool_name": "cancel_order",
+        "arguments": {
+          "order_id": "ORD-1001"
+        }
+      },
+      "derived_from": [
+        "fc066239-9fe1-40b1-a663-d3df97906d92:4"
+      ]
+    },
+    {
+      "event_id": "fc066239-9fe1-40b1-a663-d3df97906d92:6",
+      "event_type": "tool_completed",
+      "timestamp": "2026-12-26T21:53:04.327943+00:00",
+      "sequence_number": 6,
+      "parent_event_id": "fc066239-9fe1-40b1-a663-d3df97906d92:4",
+      "payload": {
+        "call_id": "call-0002",
+        "tool_id": "cancel_order",
+        "tool_name": "cancel_order",
+        "success": true,
+        "error_code": null,
+        "result": {
+          "order_id": "ORD-1001",
+          "status": "cancelled"
+        },
+        "latency_ms": 693.217
+      },
+      "derived_from": [
+        "fc066239-9fe1-40b1-a663-d3df97906d92:5"
+      ]
+    },
+    {
+      "event_id": "fc066239-9fe1-40b1-a663-d3df97906d92:7",
+      "event_type": "model_output",
+      "timestamp": "2026-12-26T21:53:21.007927+00:00",
+      "sequence_number": 7,
+      "parent_event_id": "fc066239-9fe1-40b1-a663-d3df97906d92:6",
+      "payload": {
+        "model_id": "nvidia/nemotron-3.5-lightning:free",
+        "output_id": "output-0003",
+        "latency_ms": 15358.404,
+        "metadata": {
+          "requested_tools": [
+            "final_answer"
+          ],
+          "requested_model": "nvidia/nemotron-3.5-lightning:free",
+          "provider_requests": 1
+        },
+        "provider": "openrouter.ai",
+        "input_tokens": 1994,
+        "output_tokens": 732
+      }
+    }
+  ]
+}

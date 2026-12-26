@@ -7,6 +7,7 @@ WORKDIR /app
 COPY requirements-runtime.txt ./
 RUN pip install --no-cache-dir --disable-pip-version-check --no-deps --only-binary :all: -r requirements-runtime.txt
 COPY scripts.json ./
+COPY hard/scripts.json hard/
 COPY shop_agent/ shop_agent/
 RUN mkdir runs && chown 10001:10001 runs
 USER 10001:10001

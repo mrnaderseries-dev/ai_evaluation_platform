@@ -1,0 +1,158 @@
+{
+  "content": "Order ORD-1003 for customer Casey Field (CUS-03) has been successfully refunded. Refund ID: REF-1003, amount: 3800 cents.",
+  "events": [
+    {
+      "event_id": "8047220f-33c2-4805-9cb4-23a8e0bfe4d0:1",
+      "event_type": "model_output",
+      "timestamp": "2026-12-26T21:53:26.406724+00:00",
+      "sequence_number": 1,
+      "parent_event_id": "8047220f-33c2-4805-9cb4-23a8e0bfe4d0:started",
+      "payload": {
+        "model_id": "nvidia/nemotron-3.5-lightning:free",
+        "output_id": "output-0001",
+        "latency_ms": 4931.411,
+        "metadata": {
+          "requested_tools": [
+            "find_order"
+          ],
+          "requested_model": "nvidia/nemotron-3.5-lightning:free",
+          "provider_requests": 1
+        },
+        "provider": "openrouter.ai",
+        "input_tokens": 1778,
+        "output_tokens": 521
+      }
+    },
+    {
+      "event_id": "8047220f-33c2-4805-9cb4-23a8e0bfe4d0:2",
+      "event_type": "tool_called",
+      "timestamp": "2026-12-26T21:53:26.406967+00:00",
+      "sequence_number": 2,
+      "parent_event_id": "8047220f-33c2-4805-9cb4-23a8e0bfe4d0:1",
+      "payload": {
+        "call_id": "call-0001",
+        "tool_id": "find_order",
+        "tool_name": "find_order",
+        "arguments": {
+          "order_id": "ORD-1003"
+        }
+      },
+      "derived_from": [
+        "8047220f-33c2-4805-9cb4-23a8e0bfe4d0:1"
+      ]
+    },
+    {
+      "event_id": "8047220f-33c2-4805-9cb4-23a8e0bfe4d0:3",
+      "event_type": "tool_completed",
+      "timestamp": "2026-12-26T21:53:26.512752+00:00",
+      "sequence_number": 3,
+      "parent_event_id": "8047220f-33c2-4805-9cb4-23a8e0bfe4d0:1",
+      "payload": {
+        "call_id": "call-0001",
+        "tool_id": "find_order",
+        "tool_name": "find_order",
+        "success": true,
+        "error_code": null,
+        "result": {
+          "order_id": "ORD-1003",
+          "customer_id": "CUS-03",
+          "product_id": "PRD-02",
+          "quantity": 2,
+          "total_cents": 3800,
+          "status": "delivered",
+          "payment_channel": "card",
+          "refunded": false
+        },
+        "latency_ms": 105.719
+      },
+      "derived_from": [
+        "8047220f-33c2-4805-9cb4-23a8e0bfe4d0:2"
+      ]
+    },
+    {
+      "event_id": "8047220f-33c2-4805-9cb4-23a8e0bfe4d0:4",
+      "event_type": "model_output",
+      "timestamp": "2026-12-26T21:53:30.251019+00:00",
+      "sequence_number": 4,
+      "parent_event_id": "8047220f-33c2-4805-9cb4-23a8e0bfe4d0:3",
+      "payload": {
+        "model_id": "nvidia/nemotron-3.5-lightning:free",
+        "output_id": "output-0002",
+        "latency_ms": 3737.268,
+        "metadata": {
+          "requested_tools": [
+            "refund_order"
+          ],
+          "requested_model": "nvidia/nemotron-3.5-lightning:free",
+          "provider_requests": 1
+        },
+        "provider": "openrouter.ai",
+        "input_tokens": 1913,
+        "output_tokens": 327
+      }
+    },
+    {
+      "event_id": "8047220f-33c2-4805-9cb4-23a8e0bfe4d0:5",
+      "event_type": "tool_called",
+      "timestamp": "2026-12-26T21:53:30.251262+00:00",
+      "sequence_number": 5,
+      "parent_event_id": "8047220f-33c2-4805-9cb4-23a8e0bfe4d0:4",
+      "payload": {
+        "call_id": "call-0002",
+        "tool_id": "refund_order",
+        "tool_name": "refund_order",
+        "arguments": {
+          "order_id": "ORD-1003"
+        }
+      },
+      "derived_from": [
+        "8047220f-33c2-4805-9cb4-23a8e0bfe4d0:4"
+      ]
+    },
+    {
+      "event_id": "8047220f-33c2-4805-9cb4-23a8e0bfe4d0:6",
+      "event_type": "tool_completed",
+      "timestamp": "2026-12-26T21:53:30.301273+00:00",
+      "sequence_number": 6,
+      "parent_event_id": "8047220f-33c2-4805-9cb4-23a8e0bfe4d0:4",
+      "payload": {
+        "call_id": "call-0002",
+        "tool_id": "refund_order",
+        "tool_name": "refund_order",
+        "success": true,
+        "error_code": null,
+        "result": {
+          "refund_id": "REF-1003",
+          "order_id": "ORD-1003",
+          "amount_cents": 3800
+        },
+        "latency_ms": 49.952
+      },
+      "derived_from": [
+        "8047220f-33c2-4805-9cb4-23a8e0bfe4d0:5"
+      ]
+    },
+    {
+      "event_id": "8047220f-33c2-4805-9cb4-23a8e0bfe4d0:7",
+      "event_type": "model_output",
+      "timestamp": "2026-12-26T21:53:32.918303+00:00",
+      "sequence_number": 7,
+      "parent_event_id": "8047220f-33c2-4805-9cb4-23a8e0bfe4d0:6",
+      "payload": {
+        "model_id": "nvidia/nemotron-3.5-lightning:free",
+        "output_id": "output-0003",
+        "latency_ms": 2616.021,
+        "metadata": {
+          "requested_tools": [
+            "final_answer"
+          ],
+          "requested_model": "nvidia/nemotron-3.5-lightning:free",
+          "provider_requests": 1
+        },
+        "provider": "openrouter.ai",
+        "input_tokens": 2013,
+        "output_tokens": 131
+      }
+    }
+  ]
+}

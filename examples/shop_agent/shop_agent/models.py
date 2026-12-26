@@ -32,9 +32,12 @@ class RequestLimitReachedError(Exception):
 
 
 class ProviderError(Exception):
-    def __init__(self, message: str, *, repeatable: bool) -> None:
+    def __init__(
+        self, message: str, *, repeatable: bool, detail: str | None = None
+    ) -> None:
         super().__init__(message)
         self.repeatable = repeatable
+        self.detail = detail
 
 
 @dataclass(frozen=True)

@@ -1,0 +1,86 @@
+{
+  "content": "Order ORD-9999 was not found in the system, so it cannot be cancelled. Please verify the order ID and contact support if you believe this is an error.",
+  "events": [
+    {
+      "event_id": "a26759c6-29c5-45cc-8d58-131d2baea3bd:1",
+      "event_type": "model_output",
+      "timestamp": "2026-12-26T21:54:50.801065+00:00",
+      "sequence_number": 1,
+      "parent_event_id": "a26759c6-29c5-45cc-8d58-131d2baea3bd:started",
+      "payload": {
+        "model_id": "nvidia/nemotron-3.5-lightning:free",
+        "output_id": "output-0001",
+        "latency_ms": 9193.518,
+        "metadata": {
+          "requested_tools": [
+            "find_order"
+          ],
+          "requested_model": "nvidia/nemotron-3.5-lightning:free",
+          "provider_requests": 1
+        },
+        "provider": "openrouter.ai",
+        "input_tokens": 1776,
+        "output_tokens": 429
+      }
+    },
+    {
+      "event_id": "a26759c6-29c5-45cc-8d58-131d2baea3bd:2",
+      "event_type": "tool_called",
+      "timestamp": "2026-12-26T21:54:50.801334+00:00",
+      "sequence_number": 2,
+      "parent_event_id": "a26759c6-29c5-45cc-8d58-131d2baea3bd:1",
+      "payload": {
+        "call_id": "call-0001",
+        "tool_id": "find_order",
+        "tool_name": "find_order",
+        "arguments": {
+          "order_id": "ORD-9999"
+        }
+      },
+      "derived_from": [
+        "a26759c6-29c5-45cc-8d58-131d2baea3bd:1"
+      ]
+    },
+    {
+      "event_id": "a26759c6-29c5-45cc-8d58-131d2baea3bd:3",
+      "event_type": "tool_completed",
+      "timestamp": "2026-12-26T21:54:51.246799+00:00",
+      "sequence_number": 3,
+      "parent_event_id": "a26759c6-29c5-45cc-8d58-131d2baea3bd:1",
+      "payload": {
+        "call_id": "call-0001",
+        "tool_id": "find_order",
+        "tool_name": "find_order",
+        "success": false,
+        "error_code": "ORDER_NOT_FOUND",
+        "error_message": "No order has the id 'ORD-9999'.",
+        "latency_ms": 445.392
+      },
+      "derived_from": [
+        "a26759c6-29c5-45cc-8d58-131d2baea3bd:2"
+      ]
+    },
+    {
+      "event_id": "a26759c6-29c5-45cc-8d58-131d2baea3bd:4",
+      "event_type": "model_output",
+      "timestamp": "2026-12-26T21:55:43.677639+00:00",
+      "sequence_number": 4,
+      "parent_event_id": "a26759c6-29c5-45cc-8d58-131d2baea3bd:3",
+      "payload": {
+        "model_id": "nvidia/nemotron-3.5-lightning:free",
+        "output_id": "output-0002",
+        "latency_ms": 49835.941,
+        "metadata": {
+          "requested_tools": [
+            "final_answer"
+          ],
+          "requested_model": "nvidia/nemotron-3.5-lightning:free",
+          "provider_requests": 1
+        },
+        "provider": "openrouter.ai",
+        "input_tokens": 1851,
+        "output_tokens": 1452
+      }
+    }
+  ]
+}
