@@ -131,6 +131,16 @@ def test_bad_envelope_lines_do_not_hide_other_errors_or_valid_lines(tmp_path: Pa
     assert "ENVELOPE_NAIVE_TIMESTAMP" in codes
     assert "ENVELOPE_INVALID_EVIDENCE_BASIS" in codes
     assert "ENVELOPE_MISSING_FIELD:producer_id" in codes
+    assert report["platform_validation"] == {
+        "refused_line_count": 4,
+        "blocking_refused_line_count": 4,
+        "refused_lines": [
+            {"line_number": 1, "code": "INVALID_JSON"},
+            {"line_number": 2, "code": "INVALID_ENVELOPE"},
+            {"line_number": 3, "code": "INVALID_ENVELOPE"},
+            {"line_number": 4, "code": "INVALID_ENVELOPE"},
+        ],
+    }
     assert "SECRET_BAD_LINE" not in json.dumps(report)
     assert "SECRET_BAD_LINE" not in md
     assert "GUESSED" not in json.dumps(report)
@@ -289,10 +299,10 @@ def test_missing_required_payload_fields_are_reported(tmp_path: Path) -> None:
         FIXTURES / "v3_profile.json",
         out_dir,
     )
-    assert proc.returncode == 1
+    assert proc.returncode == 2
     report, _ = _load_report(out_dir)
 
-    assert report["verdict"] == "USABLE_WITH_GAPS"
+    assert report["verdict"] == "NOT_USABLE"
     codes = {entry["code"] for entry in report["gaps"]["entries"]}
     assert "FIELD_MISSING:tool_completed.success" in codes
     assert "FIELD_MISSING:tool_completed.error_code" in codes
@@ -304,6 +314,15 @@ def test_missing_required_payload_fields_are_reported(tmp_path: Path) -> None:
     assert "FIELD_MISSING:model_output.provider" in codes
     assert "FIELD_MISSING:model_output.tokens" in codes
     assert report["runs"][0]["payload"]["answering_model_named"] is False
+    assert report["platform_validation"] == {
+        "refused_line_count": 3,
+        "blocking_refused_line_count": 3,
+        "refused_lines": [
+            {"line_number": 3, "code": "SCHEMA_VALIDATION_ERROR"},
+            {"line_number": 4, "code": "SCHEMA_VALIDATION_ERROR"},
+            {"line_number": 5, "code": "SCHEMA_VALIDATION_ERROR"},
+        ],
+    }
 
 
 def test_missing_answering_model_prevents_ready(tmp_path: Path) -> None:
@@ -386,6 +405,16 @@ def test_unknown_namespaced_event_type_does_not_fail_run(tmp_path: Path) -> None
     assert report["verdict"] == "READY"
     assert report["gaps"]["counts_by_kind"]["EVENT_UNREGISTERED"] == 1
     assert report["runs"][0]["completeness"]["status"] == "COMPLETE"
+    assert report["platform_validation"] == {
+        "refused_line_count": 1,
+        "blocking_refused_line_count": 0,
+        "refused_lines": [
+            {
+                "line_number": 4,
+                "code": "UNREGISTERED_NOT_YET_SUPPORTED",
+            }
+        ],
+    }
 
 
 def test_unnamespaced_custom_event_type_is_flagged(tmp_path: Path) -> None:
@@ -402,6 +431,13 @@ def test_unnamespaced_custom_event_type_is_flagged(tmp_path: Path) -> None:
     codes = {entry["code"] for entry in report["gaps"]["entries"]}
     assert "ENVELOPE_UNNAMESPACED_EVENT_TYPE" in codes
     assert report["gaps"]["counts_by_kind"]["EVENT_UNREGISTERED"] == 1
+    assert report["platform_validation"] == {
+        "refused_line_count": 1,
+        "blocking_refused_line_count": 1,
+        "refused_lines": [
+            {"line_number": 2, "code": "INVALID_ENVELOPE"}
+        ],
+    }
 
 
 def test_unexplained_failure_gap_recorded(tmp_path: Path) -> None:
@@ -623,4 +659,70 @@ def test_crlf_line_endings_stay_ready(tmp_path: Path) -> None:
     assert report["verdict"] == "READY"
     assert report["summary"]["valid_event_count"] == 10
     assert report["gaps"]["counts_by_kind"]["EVENT_REFUSED"] == 0
+
+
+def test_platform_refused_line_makes_verdict_not_usable_without_message_leak(
+    tmp_path: Path,
+) -> None:
+    clean_lines = (FIXTURES / "v3_clean.jsonl").read_text(encoding="utf-8").splitlines()
+    event = json.loads(clean_lines[0])
+    event["payload"]["SECRET_PLATFORM_KEY"] = "SECRET_PLATFORM_VALUE"
+    clean_lines[0] = json.dumps(event)
+    events_path = tmp_path / "platform_refused.jsonl"
+    events_path.write_text("\n".join(clean_lines) + "\n", encoding="utf-8")
+    out_dir = tmp_path / "out"
+
+    proc = _run_cli(events_path, FIXTURES / "v3_profile.json", out_dir)
+    assert proc.returncode == 2
+    report, md = _load_report(out_dir)
+
+    assert report["verdict"] == "NOT_USABLE"
+    assert report["platform_validation"] == {
+        "refused_line_count": 1,
+        "blocking_refused_line_count": 1,
+        "refused_lines": [
+            {"line_number": 1, "code": "SCHEMA_VALIDATION_ERROR"}
+        ],
+    }
+    assert any("platform validator" in reason.lower() for reason in report["verdict_reasons"])
+    combined = json.dumps(report) + "\n" + md
+    for secret in (
+        "SECRET_PLATFORM_KEY",
+        "SECRET_PLATFORM_VALUE",
+        "extra_forbidden",
+        "Schema validation failed",
+    ):
+        assert secret not in combined
+
+
+def test_custom_namespaced_type_with_second_fault_counts_as_refused(
+    tmp_path: Path,
+) -> None:
+    lines = [
+        line
+        for line in (FIXTURES / "defect_unknown_event_type.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
+        if line.strip()
+    ]
+    custom = json.loads(lines[3])
+    custom["producer_id"] = "legacy"
+    lines[3] = json.dumps(custom)
+    events_path = tmp_path / "custom_second_fault.jsonl"
+    events_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    out_dir = tmp_path / "out"
+
+    proc = _run_cli(events_path, FIXTURES / "v3_profile.json", out_dir)
+    assert proc.returncode == 2
+    report, _ = _load_report(out_dir)
+
+    assert report["verdict"] == "NOT_USABLE"
+    assert report["platform_validation"] == {
+        "refused_line_count": 1,
+        "blocking_refused_line_count": 1,
+        "refused_lines": [
+            {"line_number": 4, "code": "INVALID_ENVELOPE"}
+        ],
+    }
+    assert any("platform validator" in reason.lower() for reason in report["verdict_reasons"])
 

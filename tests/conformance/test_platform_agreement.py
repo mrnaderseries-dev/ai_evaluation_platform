@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +41,28 @@ EXPECTED_DISAGREEMENTS: dict[tuple[str, str], tuple[str | None, str | None]] = {
         "platform_duplicate_start.jsonl",
         "run-platform-duplicate-start",
     ): ("COMPLETE", "CONTRADICTORY"),
+}
+EXPECTED_PLATFORM_REFUSALS: dict[str, list[dict[str, Any]]] = {
+    "defect_envelope.jsonl": [
+        {"line_number": 1, "code": "INVALID_JSON"},
+        {"line_number": 2, "code": "INVALID_ENVELOPE"},
+        {"line_number": 3, "code": "INVALID_ENVELOPE"},
+        {"line_number": 4, "code": "INVALID_ENVELOPE"},
+    ],
+    "defect_lifecycle_invalid_stop_reason.jsonl": [
+        {"line_number": 3, "code": "SCHEMA_VALIDATION_ERROR"}
+    ],
+    "defect_payload_missing_fields.jsonl": [
+        {"line_number": 3, "code": "SCHEMA_VALIDATION_ERROR"},
+        {"line_number": 4, "code": "SCHEMA_VALIDATION_ERROR"},
+        {"line_number": 5, "code": "SCHEMA_VALIDATION_ERROR"},
+    ],
+    "defect_unknown_event_type.jsonl": [
+        {"line_number": 4, "code": "UNREGISTERED_NOT_YET_SUPPORTED"}
+    ],
+    "defect_unnamespaced_event_type.jsonl": [
+        {"line_number": 2, "code": "INVALID_ENVELOPE"}
+    ],
 }
 
 
@@ -153,3 +178,59 @@ def test_every_ready_fixture_line_is_platform_valid_except_known_event_types() -
                 event_type,
                 result,
             )
+
+
+def test_all_fixture_lines_are_schema_1_1_and_only_named_rules_are_refused() -> None:
+    profile = load_profile(PROFILE)
+    for path in sorted(FIXTURES.glob("*.jsonl")):
+        for line_number, line in enumerate(_lines(path), start=1):
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            assert isinstance(event, dict), (path.name, line_number)
+            assert event["schema_version"] == "1.1", (path.name, line_number)
+        report = evaluate_conformance(_lines(path), profile)
+        expected = EXPECTED_PLATFORM_REFUSALS.get(path.name, [])
+        assert report["platform_validation"]["refused_lines"] == expected, path.name
+        assert report["platform_validation"]["refused_line_count"] == len(expected), path.name
+        blocking = sum(
+            1 for item in expected if item["code"] != "UNREGISTERED_NOT_YET_SUPPORTED"
+        )
+        assert (
+            report["platform_validation"]["blocking_refused_line_count"] == blocking
+        ), path.name
+
+
+def test_event_validator_import_opens_no_database_or_network_connection() -> None:
+    repository = Path(__file__).resolve().parents[2]
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(repository / "src") + os.pathsep + env.get("PYTHONPATH", "")
+    script = (
+        "import json, sys\n"
+        "audit = []\n"
+        "def hook(event, args):\n"
+        "    if event in {'socket.connect', 'socket.bind', 'socket.getaddrinfo', "
+        "'socket.gethostbyname', 'sqlite3.connect'}:\n"
+        "        audit.append(event)\n"
+        "sys.addaudithook(hook)\n"
+        "from ai_eval_platform.ingestion.event_validator import EventValidator\n"
+        "EventValidator()\n"
+        "roots = {'sqlalchemy', 'psycopg', 'psycopg2', 'kafka', 'confluent_kafka', "
+        "'redis', 'pymongo', 'asyncpg', 'sqlite3', 'aiosqlite', 'httpx', "
+        "'requests', 'urllib3'}\n"
+        "loaded = sorted({name.split('.')[0] for name in sys.modules} & roots)\n"
+        "print(json.dumps({'audit': audit, 'loaded': loaded}))\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=str(repository),
+        env=env,
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert payload == {"audit": [], "loaded": []}

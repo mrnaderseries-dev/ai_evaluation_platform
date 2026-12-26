@@ -3,6 +3,15 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Any
 
+from pydantic import ValidationError
+
+from ai_eval_platform.ingestion.event_validator import (
+    EventValidator,
+    ValidationFailure,
+    ValidationCode,
+)
+from ai_eval_platform.schemas.events.common import AIEvent
+
 from .models import (
     ALLOWED_ENVELOPE_FIELDS,
     COMPLETENESS_PRECEDENCE,
@@ -30,6 +39,63 @@ from .models import (
     parse_tz_timestamp,
 )
 import json
+
+UNREGISTERED_NOT_YET_SUPPORTED = "UNREGISTERED_NOT_YET_SUPPORTED"
+
+
+def _is_type_only_namespaced_refusal(
+    line: str,
+    failure: ValidationFailure,
+) -> bool:
+    if failure.code not in {
+        ValidationCode.INVALID_ENVELOPE,
+        ValidationCode.UNKNOWN_EVENT_TYPE,
+    }:
+        return False
+    try:
+        raw = json.loads(line)
+    except (json.JSONDecodeError, RecursionError):
+        return False
+    if not isinstance(raw, dict):
+        return False
+    event_type = raw.get("event_type")
+    if not isinstance(event_type, str):
+        return False
+    event_type = event_type.strip()
+    if not NAMESPACED_EVENT_TYPE_RE.match(event_type):
+        return False
+    if event_type in CORE_EVENT_TYPES:
+        return False
+    probe = dict(raw)
+    probe["event_type"] = "run_completed"
+    try:
+        AIEvent.model_validate(probe)
+    except (ValidationError, RecursionError):
+        return False
+    return True
+
+
+def check_platform_validation(lines: list[str]) -> dict[str, Any]:
+    validator = EventValidator()
+    refused_lines: list[dict[str, Any]] = []
+    blocking_refused_line_count = 0
+    for line_number, line in enumerate(lines, start=1):
+        if not line.strip():
+            continue
+        result = validator.validate(line)
+        if not isinstance(result, ValidationFailure):
+            continue
+        if _is_type_only_namespaced_refusal(line, result):
+            code = UNREGISTERED_NOT_YET_SUPPORTED
+        else:
+            code = result.code.value
+            blocking_refused_line_count += 1
+        refused_lines.append({"line_number": line_number, "code": code})
+    return {
+        "refused_line_count": len(refused_lines),
+        "blocking_refused_line_count": blocking_refused_line_count,
+        "refused_lines": refused_lines,
+    }
 
 
 def _classify_event_type(event_type: str, profile: AgentProfile) -> str:

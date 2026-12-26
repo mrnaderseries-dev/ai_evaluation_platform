@@ -6,6 +6,7 @@ from typing import Any
 from .checks import (
     check_envelopes,
     check_identity,
+    check_platform_validation,
     check_runs,
     check_signals,
     check_tools,
@@ -28,6 +29,7 @@ def _compute_verdict(
     tools: dict[str, Any],
     signals: list[dict[str, Any]],
     gaps_export: dict[str, Any],
+    platform_validation: dict[str, Any],
 ) -> tuple[str, list[str]]:
     counts = gaps_export["counts_by_kind"]
     not_usable_reasons: list[str] = []
@@ -112,6 +114,11 @@ def _compute_verdict(
 
     if envelope_summary["refused_line_count"] > 0 and not not_usable_reasons:
         not_usable_reasons.append("refused lines present")
+    if platform_validation["blocking_refused_line_count"] > 0:
+        not_usable_reasons.append(
+            "platform validator refused lines "
+            f"({platform_validation['blocking_refused_line_count']})"
+        )
 
     if not_usable_reasons:
         return "NOT_USABLE", sorted(set(not_usable_reasons + gap_reasons))
@@ -127,6 +134,7 @@ def evaluate_conformance(lines: list[str], profile: AgentProfile) -> dict[str, A
         adapter_version=profile.adapter_version,
     )
     valid_envelope_events, envelope_summary = check_envelopes(lines, profile, gaps)
+    platform_validation = check_platform_validation(lines)
     deduped_events, identity_summary = check_identity(valid_envelope_events, gaps)
     runs = check_runs(deduped_events, profile, gaps)
     visibility = check_visibility(runs, profile)
@@ -142,6 +150,7 @@ def evaluate_conformance(lines: list[str], profile: AgentProfile) -> dict[str, A
         tools=tools,
         signals=signals,
         gaps_export=gaps_export,
+        platform_validation=platform_validation,
     )
 
     error_count = (
@@ -180,6 +189,7 @@ def evaluate_conformance(lines: list[str], profile: AgentProfile) -> dict[str, A
             "error_count": error_count,
             "completeness_counts": completeness_counts,
         },
+        "platform_validation": platform_validation,
         "envelope": envelope_summary,
         "identity": identity_summary,
         "visibility": visibility,
@@ -209,6 +219,8 @@ def render_markdown_report(report: dict[str, Any]) -> str:
         f"- Runs: {report['summary']['run_count']}",
         f"- Valid unique events: {report['summary']['valid_event_count']}",
         f"- Refused lines: {report['summary']['refused_line_count']}",
+        f"- Platform validator refused lines: {report['platform_validation']['refused_line_count']}",
+        f"- Platform validator blocking refused lines: {report['platform_validation']['blocking_refused_line_count']}",
         f"- Exact duplicate event_ids: {report['identity']['duplicate_exact_count']}",
         f"- Conflicting duplicate event_ids: {report['identity']['duplicate_conflict_count']}",
         f"- Declared visibility: `{report['visibility']['declared']}`",
@@ -230,6 +242,19 @@ def render_markdown_report(report: dict[str, Any]) -> str:
         lines.extend(["", "## Unknown Envelope Fields", "", "| Line | Count |", "|---:|---:|"])
         for item in report["envelope"]["unknown_field_lines"]:
             lines.append(f"| {item['line_number']} | {item['unknown_field_count']} |")
+
+    if report["platform_validation"]["refused_lines"]:
+        lines.extend(
+            [
+                "",
+                "## Platform Validator Refusals",
+                "",
+                "| Line | Code |",
+                "|---:|---|",
+            ]
+        )
+        for item in report["platform_validation"]["refused_lines"]:
+            lines.append(f"| {item['line_number']} | `{item['code']}` |")
 
     lines.extend(["", "## Runs", ""])
     if report["runs"]:
