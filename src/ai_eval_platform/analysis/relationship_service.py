@@ -34,6 +34,8 @@ class RelationshipAnalysisResult:
     analysis_id: str
     relationships: tuple[PersistedRelationship, ...]
     evidence_count: int
+    failed_run_evidence_skipped: int = 0
+    limitations: tuple[str, ...] = ()
 
 
 class RelationshipAnalysisService:
@@ -42,6 +44,9 @@ class RelationshipAnalysisService:
     A normal invocation creates a new Analysis for history. Supplying an
     existing ``analysis_id`` requests an idempotent replay and is accepted only
     when scope, evidence fingerprint, and analyzer version match.
+
+    Evidence of runs that ended as failed is left out. The result, the summary
+    and the metrics of the analysis say how many records were skipped.
     """
 
     ANALYSIS_TYPE = "relationship_analysis"
@@ -98,7 +103,21 @@ class RelationshipAnalysisService:
             observed_after=observed_after,
             observed_before=observed_before,
         )
-        evidence = self._adapter.adapt_many(persisted_records)
+        failed_runs = self._evidence.failed_run_ids(
+            subject_type, subject_id, domain=domain
+        )
+        usable_records = [
+            record
+            for record in persisted_records
+            if record.run_id not in failed_runs
+        ]
+        skipped = len(persisted_records) - len(usable_records)
+        limitations = (
+            (f"Skipped {skipped} evidence record(s) of runs that ended as failed.",)
+            if skipped
+            else ()
+        )
+        evidence = self._adapter.adapt_many(usable_records)
         collection = EvidenceCollection(records=evidence)
         generated = self._analyzer.analyze(collection)
 
@@ -135,6 +154,8 @@ class RelationshipAnalysisService:
             "algorithm_name": self.ALGORITHM_NAME,
             "algorithm_version": self.ALGORITHM_VERSION,
         }
+        if skipped:
+            analysis_metrics["failed_run_evidence_skipped"] = skipped
 
         requested_analysis_id = analysis_id or new_id()
         existing_analysis = (
@@ -163,9 +184,13 @@ class RelationshipAnalysisService:
                     Analysis(
                         analysis_id=requested_analysis_id,
                         analysis_type=self.ANALYSIS_TYPE,
-                        summary=(
-                            f"Generated {len(generated)} relationship candidate(s) "
-                            f"from {len(evidence)} evidence record(s)."
+                        summary=" ".join(
+                            (
+                                f"Generated {len(generated)} relationship "
+                                f"candidate(s) from {len(evidence)} evidence "
+                                "record(s).",
+                                *limitations,
+                            )
                         ),
                         metrics=analysis_metrics,
                     )
@@ -182,6 +207,8 @@ class RelationshipAnalysisService:
             analysis_id=analysis.analysis_id,
             relationships=persisted_relationships,
             evidence_count=len(evidence),
+            failed_run_evidence_skipped=skipped,
+            limitations=limitations,
         )
 
     def _ensure_sqlite_outer_transaction(self) -> None:

@@ -1620,6 +1620,31 @@ class EvidenceRepository:
         self.session.flush()
         return inserted
 
+    def failed_run_ids(
+        self,
+        subject_type: str,
+        subject_id: str,
+        *,
+        domain: str,
+    ) -> frozenset[str]:
+        """Runs that ended as failed among the evidence of one subject."""
+        return frozenset(
+            self.session.scalars(
+                select(Run.run_id)
+                .join(
+                    PersistedEvidenceRecord,
+                    PersistedEvidenceRecord.run_id == Run.run_id,
+                )
+                .where(
+                    PersistedEvidenceRecord.subject_type == subject_type,
+                    PersistedEvidenceRecord.subject_id == subject_id,
+                    PersistedEvidenceRecord.domain == domain,
+                    Run.status == "failed",
+                )
+                .distinct()
+            )
+        )
+
     def get(self, evidence_id: str) -> PersistedEvidenceRecord | None:
         return self.session.get(PersistedEvidenceRecord, evidence_id)
 

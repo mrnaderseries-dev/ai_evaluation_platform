@@ -906,6 +906,24 @@ class EvaluationPlanExecutor:
             ):
                 reason = StopReason.WORKER_LOST
 
+            if (
+                answered
+                and reason is StopReason.STEP_LIMIT
+                and answer.events is not None
+            ):
+                self._close_limited_run(
+                    plan=plan,
+                    run_id=run_id,
+                    version_id=version_id,
+                    answer=answer,
+                    started_at=started_at,
+                    answered_at=answered_at,
+                    error=error,
+                    session_factory=session_factory,
+                    trace_id=trace_id,
+                )
+                raise
+
             self._fail_run(
                 run_id=run_id,
                 version_id=version_id,
@@ -1036,17 +1054,11 @@ class EvaluationPlanExecutor:
                     session,
                     run,
                     answer=answer,
-                    base=envelope(
-                        event_id="",
+                    base=self._step_base(
                         run_id=run_id,
-                        event_type="",
-                        occurred_at=started_at,
-                        payload={},
-                        producer_id=producer,
-                        evidence_basis=EvidenceBasis.CLAIMED,
-                        system_id=self._system_id,
-                        system_version=version_id,
-                        sequence_number=0,
+                        producer=producer,
+                        version_id=version_id,
+                        started_at=started_at,
                         trace_id=trace_id,
                     ),
                     started_at=started_at,
@@ -1206,6 +1218,106 @@ class EvaluationPlanExecutor:
             max((step.sequence_number for step in steps), default=0),
         )
 
+    def _step_base(
+        self,
+        *,
+        run_id: str,
+        producer: str,
+        version_id: str,
+        started_at: datetime,
+        trace_id: str | None,
+    ) -> dict[str, Any]:
+        return envelope(
+            event_id="",
+            run_id=run_id,
+            event_type="",
+            occurred_at=started_at,
+            payload={},
+            producer_id=producer,
+            evidence_basis=EvidenceBasis.CLAIMED,
+            system_id=self._system_id,
+            system_version=version_id,
+            sequence_number=0,
+            trace_id=trace_id,
+        )
+
+    def _close_limited_run(
+        self,
+        *,
+        plan,
+        run_id: str,
+        version_id: str,
+        answer: AgentAnswer,
+        started_at: datetime,
+        answered_at: datetime,
+        error: BaseException,
+        session_factory,
+        trace_id: str | None,
+    ) -> None:
+        """
+        Store the reported steps and close the run as failed in one transaction.
+
+        When the steps cannot be stored, that transaction is rolled back and the
+        run is closed without them. The stop reason is STEP_LIMIT either way.
+        """
+        producer = agent_producer(plan.agent_id)
+        refusal: BaseException | None = None
+
+        try:
+            with session_factory() as session:
+                run = locked_run(session, run_id)
+
+                if run is None or run.status != RUN_STATUS_RUNNING:
+                    return
+
+                _last_step, last_number = self._store_reported_steps(
+                    session,
+                    run,
+                    answer=answer,
+                    base=self._step_base(
+                        run_id=run_id,
+                        producer=producer,
+                        version_id=version_id,
+                        started_at=started_at,
+                        trace_id=trace_id,
+                    ),
+                    started_at=started_at,
+                    answered_at=answered_at,
+                )
+                fail_open_run(
+                    session,
+                    run_id,
+                    stop_reason=StopReason.STEP_LIMIT,
+                    ended_at=self._clock(),
+                    error=error,
+                    system_id=self._system_id,
+                    system_version=version_id,
+                    trace_id=trace_id,
+                    agent_last_sequence={producer: last_number},
+                )
+            return
+        except EvaluationExecutionError as exc:
+            refusal = exc
+        except Exception as exc:
+            log_event(
+                logger,
+                logging.WARNING,
+                "reported steps could not be kept",
+                run_id=run_id,
+                error_type=type(exc).__name__,
+                component="evaluation",
+            )
+
+        self._fail_run(
+            run_id=run_id,
+            version_id=version_id,
+            error=error,
+            stop_reason=StopReason.STEP_LIMIT,
+            session_factory=session_factory,
+            trace_id=trace_id,
+            refusal=refusal,
+        )
+
     def _fail_run(
         self,
         *,
@@ -1215,7 +1327,10 @@ class EvaluationPlanExecutor:
         stop_reason: StopReason,
         session_factory,
         trace_id: str | None,
+        refusal: BaseException | None = None,
     ) -> None:
+        refused_by = error if refusal is None else refusal
+
         try:
             with session_factory() as session:
                 closed = fail_open_run(
@@ -1228,9 +1343,9 @@ class EvaluationPlanExecutor:
                     system_version=version_id,
                     trace_id=trace_id,
                 )
-                refused_event = getattr(error, "refused_event", None)
+                refused_event = getattr(refused_by, "refused_event", None)
 
-                if closed and getattr(error, "refused_by_limit", False):
+                if closed and getattr(refused_by, "refused_by_limit", False):
                     EventRepository(session).mark_limit_refusal(run_id)
 
                 if isinstance(refused_event, GapOccurrence):
