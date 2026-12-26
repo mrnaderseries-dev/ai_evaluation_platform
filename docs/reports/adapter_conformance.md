@@ -13,10 +13,13 @@ Interpreter: `C:\Users\user\AppData\Local\Programs\Python\Python312\python.exe`.
 - `tools/conformance/report.py`
 - `tools/conformance/cli.py`
 - `tests/conformance/test_conformance.py`
-- `tests/conformance/fixtures/` (22 synthetic JSON/JSONL fixture files)
+- `tests/conformance/conftest.py` (follow-up: loads the current worktree package)
+- `tests/conformance/test_checks_in_process.py` (follow-up: 124 in-process survivor tests)
+- `tests/conformance/test_platform_agreement.py` (follow-up: platform completeness agreement)
+- `tests/conformance/fixtures/` (30 synthetic JSON/JSONL fixture files: 22 original plus 8 platform-valid schema `1.1` fixtures)
 - `docs/reports/adapter_conformance.md`
 
-No existing file was modified. No database, worker, or ingestion module is imported; the checker uses only the Python standard library plus `ai_eval_platform.schemas.events.common.EventType`. No new dependencies, no code comments, no model calls, no network calls, and no Git commands were used.
+The initial implementation modified no existing file; the follow-up changes are confined to `tests/conformance/` and this report. No database, worker, or ingestion module is imported by the checker; the checker uses only the Python standard library plus `ai_eval_platform.schemas.events.common.EventType`. No new dependencies, no code comments, no model calls, no network calls, and no Git commands were used.
 
 ## CLI Usage
 
@@ -38,6 +41,14 @@ Exit codes: `0` (`READY`), `1` (`USABLE_WITH_GAPS`), `2` (`NOT_USABLE`), `3` (un
 | Part A post-fix run: `pytest tests/conformance -k "deeply_nested or internal_crash or utf8_bom or unknown_envelope_field" -v` | 4 passed, 24 deselected in 3.78s | TESTED AND PASSED |
 | Part A mutation checks (4 mutations, restored byte-for-byte with `RESTORED_EXACT=True`) | 4/4 failed (`rc=1`) | TESTED AND PASSED |
 | Combined final run: `pytest tests/standins tests/conformance -v` | 46 passed, 0 failed in 20.41s (28 conformance + 18 stand-ins) | TESTED AND PASSED |
+| Follow-up conformance suite, run 1: `pytest tests/conformance -q --tb=short -rs` | 156 passed, 0 failed in 24.22s (30 original + 124 in-process + 2 platform agreement) | TESTED AND PASSED |
+| Follow-up conformance suite, run 2: `pytest tests/conformance -q --tb=short -rs` | 156 passed, 0 failed in 24.18s | TESTED AND PASSED |
+| Follow-up stand-ins suite, run 1: `pytest tests/standins -q --tb=short -rs` | 18 passed, 0 failed in 0.11s | TESTED AND PASSED |
+| Follow-up stand-ins suite, run 2: `pytest tests/standins -q --tb=short -rs` | 18 passed, 0 failed in 0.10s | TESTED AND PASSED |
+| Follow-up combined suite, run 1: `pytest tests/standins tests/conformance -q --tb=short -rs` | 174 passed, 0 failed in 23.97s (18 stand-ins + 156 conformance) | TESTED AND PASSED |
+| Follow-up combined suite, run 2: `pytest tests/standins tests/conformance -q --tb=short -rs` | 174 passed, 0 failed in 23.61s | TESTED AND PASSED |
+| Follow-up mutation rerun with updated suite (`mutate_run.py`, 4 workers, 191 conditions) | Initial rerun 189 caught, 2 survivors (`042`, `132`), 0 timeouts; added `test_132_repeated_identical_tool_calls_are_counted`; targeted retest of `132` failed as expected (`exit 1`); final 190 caught, 1 explained equivalent survivor (`042`), 0 timeouts | TESTED AND PASSED |
+| Platform agreement across all `EventValidator`-accepted fixtures | 8 new fixtures plus the accepted empty fixture; all four completeness values covered; exactly one known disagreement (`platform_duplicate_start.jsonl`) | TESTED AND PASSED |
 | `python -m tools.packaging.import_check` | 290 found, 290 imported, 0 failures, 13 excluded scratchpad modules (`RESULT: OK`) — not re-run after Part A edits | INSPECTED ONLY (stale after Part A; previously TESTED AND PASSED) |
 | Full pytest suite | Intentionally not run per instructions | NOT TESTED |
 
@@ -49,19 +60,19 @@ Exit codes: `0` (`READY`), `1` (`USABLE_WITH_GAPS`), `2` (`NOT_USABLE`), `3` (un
 | 2 | Identity | Exact duplicate `event_id` (UTC-normalized timestamp comparison) counted once; conflicting duplicate `event_id` with different content recorded as `EVENT_REFUSED` (`EVENT_ID_CONFLICT`) error | TESTED AND PASSED |
 | 3 | Sequence per producer | Gaps against `last_sequence`, internal gaps when `last_sequence` is absent, collisions (same producer + same sequence number + different `event_id`) keeping both events and marking `CONTRADICTORY`, multi-producer reuse of the same sequence number allowed | TESTED AND PASSED |
 | 4 | Lifecycle | Single `run_started`, single terminal event (`run_completed`/`run_failed`), closed `stop_reason` list, `AGENT_REFUSED`/`COMPLETED` restricted to `run_completed`, `tool_completed` without `tool_called`, duplicate tool completion, impossible same-producer sequence ordering, `UNEXPLAINED_FAILURE` gap | TESTED AND PASSED |
-| 4b | Extended lifecycle pairings | `retrieval_completed` without start, `recovery_completed` without attempt, `human_review_completed` without request, `parent_event_id` cycles, `max_events` limit | NOT TESTED (implemented, no dedicated fixture) |
+| 4b | Extended lifecycle pairings | `retrieval_completed` without start, `recovery_completed` without attempt, `human_review_completed` without request, `parent_event_id` cycles, `max_events` limit | TESTED AND PASSED (follow-up in-process survivor tests) |
 | 5 | Completeness per run | `COMPLETE`, `INCOMPLETE`, `CONTRADICTORY`, `UNKNOWN` with strict precedence `CONTRADICTORY > INCOMPLETE > UNKNOWN > COMPLETE` and section 4 release limits (`ANY`, `REVIEW`, `NOT_ALLOWED`, `counts_as_passed`) | TESTED AND PASSED |
 | 6 | Payload fields & model | Section 5 mandatory fields on `tool_completed` (`success`, `error_code`, `latency_ms`), `context_assembled` (`resource_count`, `token_count`), `model_output` (`model_id`/`model_name`, `model_version`, `provider`, tokens), `answering_model_named`, section 4.1 `run_started` fields | TESTED AND PASSED |
-| 6b | Extended payload checks | `plan_created`, `plan_changed`, `memory_read`, `memory_written` field validation; `max_payload_bytes` limit; section 9 `reported_totals` mismatch | NOT TESTED (`plan_created` and `memory_read` valid cases exercised in `v3_clean.jsonl`; defect cases not individually tested) |
+| 6b | Extended payload checks | `plan_created`, `plan_changed`, `memory_read`, `memory_written` field validation; `max_payload_bytes` limit; section 9 `reported_totals` mismatch | TESTED AND PASSED (follow-up in-process survivor tests; `plan_created` and `memory_read` valid cases also exercised in `v3_clean.jsonl`) |
 | 7 | Visibility | Observed level derived from evidence (`NONE`, `V0`, `V1`, `V2`, `V3`), compared with declared profile level, effective level set to `min(declared, observed)`, mismatch and direction reported | TESTED AND PASSED |
-| 7b | Under-declared visibility | `declared < observed` case | NOT TESTED (implemented, no dedicated fixture) |
+| 7b | Under-declared visibility | `declared < observed` case | TESTED AND PASSED (follow-up in-process survivor tests) |
 | 8 | Signals (section 10) | Eligibility assessment only (no signal detection implemented) for `loop`, `continued_after_bad_result`, `premature_answer`, `used_weak_source`, `redundant_tools`, `hesitation` returning `CAN_RUN`, `NOT_OBSERVABLE`, `NO_DATA`, or `NOT_APPLICABLE` with reason | TESTED AND PASSED |
 | 9 | Tools | Used vs declared tools, undeclared tools treated as `WRITE`, declared tools missing or invalid `effect` treated as `WRITE`, `write_tools_used` list for stand-in planning | TESTED AND PASSED |
 | 10 | Coverage gaps & privacy | Closed set of 8 section 8 gap kinds with counts, aggregated entries without line numbers or timestamps from wall clock, no raw payload content, prompts, arguments, results, or invalid raw field values copied into `report.json` or `report.md` | TESTED AND PASSED |
 | - | Determinism & shuffling | Shuffled lines in `v3_clean.jsonl` produce byte-for-byte identical `report.json` and `report.md` | TESTED AND PASSED |
 | - | Empty input | Empty JSONL file returns `NOT_USABLE` (exit `2`), never `READY` | TESTED AND PASSED |
 | - | Unreadable inputs | Missing events file, invalid JSON profile, and non-object JSON profile return exit `3` with no report written | TESTED AND PASSED |
-| - | Comment & import audit | PowerShell `Select-String` verified no `#` code comments (only Markdown headings inside `report.py` string literals) and no database, worker, or ingestion imports in `tools/conformance/*.py` or `tests/conformance/*.py` | INSPECTED ONLY |
+| - | Comment & import audit | PowerShell `Select-String` verified no `#` code comments in `tools/conformance/*.py` or `tests/conformance/*.py` (only Markdown headings inside `report.py` string literals). The checker imports only the standard library plus `EventType`; `test_platform_agreement.py` imports `EventValidator`, `compute_completeness` and `event_from_envelope` solely for the platform-agreement comparison; no worker imports | INSPECTED ONLY |
 | A1 | Deeply nested JSON (5000 levels) | Reported as `EVENT_REFUSED` / `INVALID_JSON` (count 1) without crashing; valid lines still processed (`exit 2`, `NOT_USABLE`) | TESTED AND PASSED |
 | A2 | Internal crash exit code | Unexpected `Exception` inside `evaluate_conformance` exits with code `4` (distinct from `0`, `1`, `2`, `3`) and writes no `report.json` | TESTED AND PASSED |
 | A3 | UTF-8 BOM support | `read_events_lines` and `load_profile` decode using `utf-8-sig`; BOM input gives byte-for-byte identical `report.json` and `report.md` | TESTED AND PASSED |
@@ -140,3 +151,229 @@ Each Part A check was disabled one at a time, its dedicated test was executed wi
 
 - `v3_clean.jsonl` + `v3_profile.json`: `READY` (exit `0`), all 6 signals `CAN_RUN`, `COMPLETE`, `V3`, zero gaps, zero secret strings leaked.
 - `v0_answer_only.jsonl` + `v0_profile.json`: `NOT_USABLE` (exit `2`), `V0`, `answering_model_named: false`, signals `NOT_OBSERVABLE`.
+
+## Follow-up Part 1: Survivor Coverage and Mutation Verification
+
+`tests/conformance/test_checks_in_process.py` adds 124 in-process tests. A mutation rerun over all 191 conditions of `tools/conformance/checks.py` initially produced 189 caught, 0 timeouts, and 2 survivors (`042`, `132`). Index `132` (`count > 1`, line 928) was not equivalent: it controls whether repeated identical tool calls contribute to `repeated_identical_calls`. `test_132_repeated_identical_tool_calls_are_counted` was added, and a targeted mutation of that condition on a copy outside the repository failed it (`1 failed, 123 deselected in 0.54s`, exit `1`); the copy was restored byte-exact. Final mutation result: 190 caught, 1 survived and explained as equivalent, 0 unexplained survivors, 0 timeouts.
+
+| Index | Line | Condition | Outcome |
+|---:|---:|---|---|
+| 42 | 393 | `0 in seq_to_events` | survived - explained (equivalent: when sequence `0` is present, starting the completeness range at `0` or `1` produces the same missing set because `0` cannot be missing) |
+
+All mutations ran on copies outside the repository with `pytest tests/conformance -x -q --tb=no -p no:cacheprovider`, a 120-second per-mutation timeout, and immediate append-and-flush result files. Restored `tools/conformance/checks.py` SHA-256: `cf46d27e3c1d8f63f94215f9457f2f31a307323f9f38c27ee04118872bacc82a`.
+
+### Full Mutation Table
+
+| Index | Line | Condition | Outcome |
+|---:|---:|---|---|
+| 1 | 34 | `event_type in CORE_EVENT_TYPES` | caught |
+| 2 | 36 | `NAMESPACED_EVENT_TYPE_RE.match(event_type)` | caught |
+| 3 | 37 | `event_type in profile.registered_event_types` | caught |
+| 4 | 56 | `not line.strip()` | caught |
+| 5 | 67 | `not isinstance(raw, dict)` | caught |
+| 6 | 76 | `parsed_ts is not None` | caught |
+| 7 | 78 | `key not in ALLOWED_ENVELOPE_FIELDS` | caught |
+| 8 | 80 | `unknown_field_count > 0` | caught |
+| 9 | 89 | `field_name not in raw or raw[field_name] is None` | caught |
+| 10 | 100 | `str_field in raw and raw[str_field] is not None and not is_non_empty_str(raw[str_field])` | caught |
+| 11 | 104 | `schema_version is not None and ( not isinstance(schema_version, str) or not SCHEMA_VERSION_RE.match(schema_version) )` | caught |
+| 12 | 109 | `"timestamp" in raw and raw["timestamp"] is not None and ts_error is not None` | caught |
+| 13 | 113 | `evidence_basis is not None and ( not isinstance(evidence_basis, str) or evidence_basis not in EVIDENCE_BASIS_VALUES )` | caught |
+| 14 | 119 | `"payload" in raw and raw["payload"] is not None and not isinstance(payload, dict)` | caught |
+| 15 | 123 | `seq is not None and not is_non_negative_int(seq)` | caught |
+| 16 | 135 | `opt_val is not None and not is_non_empty_str(opt_val)` | caught |
+| 17 | 140 | `is_non_empty_str(event_type_val)` | caught |
+| 18 | 142 | `event_type_class == "UNNAMESPACED"` | caught |
+| 19 | 147 | `line_errors or unknown_field_count > 0` | caught |
+| 20 | 149 | `unknown_field_count > 0` | caught |
+| 21 | 168 | `event_type_class == "UNREGISTERED"` | caught |
+| 22 | 190 | `isinstance(raw.get("parent_event_id"), str)` | caught |
+| 23 | 193 | `isinstance(raw.get("correlation_id"), str)` | caught |
+| 24 | 196 | `isinstance(raw.get("causation_id"), str)` | caught |
+| 25 | 198 | `isinstance(raw.get("step_id"), str)` | caught |
+| 26 | 199 | `isinstance(raw.get("trace_id"), str)` | caught |
+| 27 | 201 | `isinstance(raw.get("session_id"), str)` | caught |
+| 28 | 266 | `len(unique_digests) == 1` | caught |
+| 29 | 267 | `len(group) > 1` | caught |
+| 30 | 303 | `raw_last is None` | caught |
+| 31 | 305 | `not isinstance(raw_last, dict)` | caught |
+| 32 | 316 | `not is_non_negative_int(seq_val)` | caught |
+| 33 | 326 | `producer_id in declared_last_by_producer and declared_last_by_producer[producer_id] != seq_val` | caught |
+| 34 | 350 | `event.sequence_number is None` | caught |
+| 35 | 354 | `unseq_count > 0` | caught |
+| 36 | 361 | `len(event_ids) > 1` | caught |
+| 37 | 376 | `prod_collisions` | caught |
+| 38 | 380 | `producer_id in declared_last_by_producer` | caught |
+| 39 | 382 | `seq > last_seq` | caught |
+| 40 | 383 | `exceeding` | caught |
+| 41 | 391 | `not observed_seqs` | caught |
+| 42 | 393 | `0 in seq_to_events` | survived - explained (equivalent) |
+| 43 | 398 | `seq not in seq_to_events` | caught |
+| 44 | 400 | `missing` | caught |
+| 45 | 406 | `len(observed_seqs) >= 2` | caught |
+| 46 | 410 | `seq not in seq_to_events` | caught |
+| 47 | 412 | `internal_missing` | caught |
+| 48 | 446 | `current in visited` | caught |
+| 49 | 458 | `ev.event_type == "run_started"` | caught |
+| 50 | 459 | `ev.event_type == "run_completed"` | caught |
+| 51 | 460 | `ev.event_type == "run_failed"` | caught |
+| 52 | 469 | `len(start_events) == 0` | caught |
+| 53 | 473 | `len(start_events) > 1` | caught |
+| 54 | 479 | `len(end_events) == 0` | caught |
+| 55 | 483 | `len(end_events) > 1` | caught |
+| 56 | 492 | `not is_non_empty_str(raw_stop)` | caught |
+| 57 | 495 | `raw_stop not in STOP_REASONS` | caught |
+| 58 | 501 | `end_ev.event_type == "run_completed" and stop_reason not in RUN_COMPLETED_STOP_REASONS` | caught |
+| 59 | 510 | `end_ev.event_type == "run_failed" and stop_reason not in RUN_FAILED_STOP_REASONS` | caught |
+| 60 | 520 | `len(start_events) == 1 and start_events[0].sequence_number is not None` | caught |
+| 61 | 524 | `ev.producer_id == start_ev.producer_id and ev.sequence_number is not None and ev.sequence_number < start_ev.sequence_number` | caught |
+| 62 | 537 | `len(end_events) == 1 and end_events[0].sequence_number is not None` | caught |
+| 63 | 541 | `ev.producer_id == end_ev.producer_id and ev.sequence_number is not None and ev.sequence_number > end_ev.sequence_number` | caught |
+| 64 | 561 | `ev.event_type == "tool_called" and is_non_empty_str(ev.payload.get("call_id"))` | caught |
+| 65 | 563 | `ev.event_type == "tool_completed"` | caught |
+| 66 | 565 | `is_non_empty_str(call_id)` | caught |
+| 67 | 576 | `ev.event_type == "retrieval_started" and is_non_empty_str( ev.payload.get("retrieval_id") )` | caught |
+| 68 | 580 | `ev.event_type == "recovery_attempted" and is_non_empty_str( ev.payload.get("recovery_id") )` | caught |
+| 69 | 584 | `ev.event_type == "human_review_requested" and is_non_empty_str( ev.payload.get("review_id") )` | caught |
+| 70 | 591 | `len(completions) > 1` | caught |
+| 71 | 602 | `not calls` | caught |
+| 72 | 616 | `comp.producer_id == call.producer_id and comp.sequence_number is not None and call.sequence_number is not None and comp.sequence_number < call.sequence_number` | caught |
+| 73 | 631 | `ev.event_type == "retrieval_completed"` | caught |
+| 74 | 633 | `not is_non_empty_str(rid) or rid not in retrieval_started_ids` | caught |
+| 75 | 642 | `ev.event_type == "recovery_completed"` | caught |
+| 76 | 644 | `not is_non_empty_str(rid) or rid not in recovery_attempted_ids` | caught |
+| 77 | 653 | `ev.event_type == "human_review_completed"` | caught |
+| 78 | 655 | `not is_non_empty_str(rid) or rid not in review_requested_ids` | caught |
+| 79 | 665 | `_detect_parent_cycle(run_events)` | caught |
+| 80 | 671 | `is_strict_int(max_events) and max_events >= 0 and len(run_events) > max_events` | caught |
+| 81 | 677 | `len(end_events) == 1 and end_events[0].event_type == "run_failed" and stop_reason != "AGENT_REFUSED"` | caught |
+| 82 | 683 | `not has_error and not has_failed_tool` | caught |
+| 83 | 714 | `ev.event_type == "model_output"` | caught |
+| 84 | 719 | `max_payload_bytes is None` | caught |
+| 85 | 725 | `is_strict_int(max_payload_bytes) and max_payload_bytes >= 0 and ev.payload_bytes > max_payload_bytes` | caught |
+| 86 | 732 | `ev.event_type == "tool_completed"` | caught |
+| 87 | 733 | `not isinstance(payload.get("success"), bool)` | caught |
+| 88 | 737 | `"error_code" not in payload` | caught |
+| 89 | 741 | `payload["error_code"] is not None and not is_non_empty_str(payload["error_code"])` | caught |
+| 90 | 745 | `not is_non_negative_number(payload.get("latency_ms"))` | caught |
+| 91 | 750 | `ev.event_type == "context_assembled"` | caught |
+| 92 | 751 | `not is_non_negative_int(payload.get("resource_count"))` | caught |
+| 93 | 755 | `not is_non_negative_int(payload.get("token_count"))` | caught |
+| 94 | 760 | `ev.event_type == "model_output"` | caught |
+| 95 | 762 | `not is_known_str(model_name)` | caught |
+| 96 | 764 | `not is_known_str(model_name)` | caught |
+| 97 | 769 | `not is_known_str(payload.get("model_version"))` | caught |
+| 98 | 773 | `not is_known_str(payload.get("provider"))` | caught |
+| 99 | 781 | `not has_total and not has_split` | caught |
+| 100 | 786 | `ev.event_type == "plan_created"` | caught |
+| 101 | 787 | `not is_non_empty_str(payload.get("plan_id"))` | caught |
+| 102 | 791 | `not isinstance(payload.get("steps"), list)` | caught |
+| 103 | 796 | `ev.event_type == "plan_changed"` | caught |
+| 104 | 797 | `not is_non_empty_str(payload.get("plan_id"))` | caught |
+| 105 | 812 | `not has_diff` | caught |
+| 106 | 816 | `not is_known_str(payload.get("reason"))` | caught |
+| 107 | 821 | `ev.event_type == "memory_read"` | caught |
+| 108 | 822 | `"memory_key" in payload` | caught |
+| 109 | 823 | `not is_non_empty_str(mem_key)` | caught |
+| 110 | 831 | `not has_age` | caught |
+| 111 | 835 | `not is_known_str(payload.get("source"))` | caught |
+| 112 | 839 | `not isinstance(payload.get("found"), bool)` | caught |
+| 113 | 844 | `ev.event_type == "memory_written"` | caught |
+| 114 | 845 | `"memory_key" in payload` | caught |
+| 115 | 846 | `not is_non_empty_str(mem_key)` | caught |
+| 116 | 850 | `not is_known_str(payload.get("source"))` | caught |
+| 117 | 854 | `not isinstance(payload.get("replaced"), bool)` | caught |
+| 118 | 859 | `ev.event_type == "run_started"` | caught |
+| 119 | 860 | `"input" not in payload or payload["input"] is None or ( isinstance(payload["input"], str) and not is_known_str(payload["input"]) )` | caught |
+| 120 | 867 | `req_model is None` | caught |
+| 121 | 869 | `req_model is None` | caught |
+| 122 | 871 | `not is_known_str(req_model)` | caught |
+| 123 | 876 | `prompt_ver is None` | caught |
+| 124 | 878 | `not is_known_str(prompt_ver)` | caught |
+| 125 | 882 | `not isinstance(payload.get("settings"), dict)` | caught |
+| 126 | 886 | `not isinstance(payload.get("tool_versions"), dict)` | caught |
+| 127 | 890 | `profile.capabilities.get("memory") == "YES"` | caught |
+| 128 | 892 | `snap is None or (isinstance(snap, str) and not is_known_str(snap))` | caught |
+| 129 | 910 | `ev.event_type == "tool_called"` | caught |
+| 130 | 911 | `ev.event_type == "tool_completed"` | caught |
+| 131 | 916 | `is_non_empty_str(ev.payload.get("tool_name"))` | caught |
+| 132 | 928 | `count > 1` | caught (retested after adding `test_132_repeated_identical_tool_calls_are_counted`; exit `1`) |
+| 133 | 929 | `ev.payload.get("success") is False` | caught |
+| 134 | 930 | `ev.event_type == "model_output"` | caught |
+| 135 | 933 | `is_non_negative_int(ev.payload.get("total_tokens"))` | caught |
+| 136 | 938 | `is_non_negative_int(inp)` | caught |
+| 137 | 940 | `is_non_negative_int(out)` | caught |
+| 138 | 945 | `ev.event_type == "context_assembled" and is_non_negative_int(ev.payload.get("resource_count"))` | caught |
+| 139 | 960 | `ev.event_type in {"run_completed", "run_failed"}` | caught |
+| 140 | 962 | `isinstance(reported, dict)` | caught |
+| 141 | 964 | `key in derived and reported[key] != derived[key]` | caught |
+| 142 | 979 | `not has_answer` | caught |
+| 143 | 982 | `ev.event_type == "tool_called"` | caught |
+| 144 | 983 | `ev.event_type == "tool_completed"` | caught |
+| 145 | 984 | `ev.event_type == "model_output"` | caught |
+| 146 | 988 | `ev.event_type not in {"run_started", "run_completed", "run_failed"}` | caught |
+| 147 | 997 | `not supports_v1` | caught |
+| 148 | 1021 | `not (all_steps_ordered and tool_inputs_present and tool_results_present and model_details_present)` | caught |
+| 149 | 1022 | `not all_steps_ordered` | caught |
+| 150 | 1024 | `not tool_inputs_present` | caught |
+| 151 | 1026 | `not tool_results_present` | caught |
+| 152 | 1028 | `not model_details_present` | caught |
+| 153 | 1052 | `not (real_times_ok and parents_ok and plan_or_memory_ok)` | caught |
+| 154 | 1053 | `unknown_time_basis` | caught |
+| 155 | 1055 | `len(step_events) >= 2 and len(distinct_step_times) < 2` | caught |
+| 156 | 1057 | `not parents_ok` | caught |
+| 157 | 1059 | `not plan_or_memory_ok` | caught |
+| 158 | 1079 | `ev.event_type in {"run_completed", "run_failed"}` | caught |
+| 159 | 1098 | `flags[status]` | caught |
+| 160 | 1131 | `not runs` | caught |
+| 161 | 1149 | `VISIBILITY_ORDER[declared] > VISIBILITY_ORDER[observed]` | caught |
+| 162 | 1151 | `VISIBILITY_ORDER[declared] < VISIBILITY_ORDER[observed]` | caught |
+| 163 | 1174 | `ev.event_type in {"tool_called", "tool_completed"}` | caught |
+| 164 | 1176 | `not is_non_empty_str(name)` | caught |
+| 165 | 1178 | `is_non_empty_str(name)` | caught |
+| 166 | 1181 | `name not in profile.tools` | caught |
+| 167 | 1183 | `tool.defaulted_to_write` | caught |
+| 168 | 1186 | `tool.invalid_effect` | caught |
+| 169 | 1190 | `name in profile.tools` | caught |
+| 170 | 1196 | `effective_effects.get(name) == "WRITE"` | caught |
+| 171 | 1199 | `name not in used_tools` | caught |
+| 172 | 1249 | `tools_cap == "NO"` | caught |
+| 173 | 1251 | `eff_order < VISIBILITY_ORDER["V2"]` | caught |
+| 174 | 1253 | `not has_tool_called` | caught |
+| 175 | 1258 | `tools_cap == "NO"` | caught |
+| 176 | 1262 | `eff_order < VISIBILITY_ORDER["V2"]` | caught |
+| 177 | 1266 | `not has_tool_completed` | caught |
+| 178 | 1280 | `tools_cap == "NO" or not profile.required_tools` | caught |
+| 179 | 1289 | `eff_order < VISIBILITY_ORDER["V1"]` | caught |
+| 180 | 1291 | `not has_answer` | caught |
+| 181 | 1298 | `tools_cap == "NO" and retrieval_cap == "NO"` | caught |
+| 182 | 1307 | `eff_order < VISIBILITY_ORDER["V2"]` | caught |
+| 183 | 1309 | `not has_trust_or_age_rule` | caught |
+| 184 | 1318 | `not has_source_event` | caught |
+| 185 | 1327 | `tools_cap == "NO"` | caught |
+| 186 | 1329 | `eff_order < VISIBILITY_ORDER["V3"]` | caught |
+| 187 | 1331 | `not has_purpose_group` | caught |
+| 188 | 1335 | `not has_tool_completed` | caught |
+| 189 | 1347 | `eff_order < VISIBILITY_ORDER["V2"]` | caught |
+| 190 | 1349 | `not has_hesitation_event` | caught |
+| 191 | 1356 | `status == "NOT_OBSERVABLE"` | caught |
+
+## Follow-up Part 2: Platform Completeness Agreement
+
+`tests/conformance/test_platform_agreement.py` validates every fixture line with `EventValidator`; fixtures rejected by the validator are skipped. For every accepted fixture it derives storage rows with `event_from_envelope`, groups by `run_id`, computes platform completeness with `compute_completeness`, and compares it with the checker completeness from `evaluate_conformance` under `v3_profile.json`.
+
+The 8 new schema `1.1` fixtures cover all four platform completeness values and validator-accepted lifecycle variants:
+
+| Fixture | Platform completeness | Checker completeness |
+|---|---|---|
+| `platform_complete.jsonl` | `COMPLETE` | `COMPLETE` |
+| `platform_incomplete.jsonl` | `INCOMPLETE` | `INCOMPLETE` |
+| `platform_unknown.jsonl` | `UNKNOWN` | `UNKNOWN` |
+| `platform_contradictory_sequence.jsonl` | `CONTRADICTORY` | `CONTRADICTORY` |
+| `platform_duplicate_end.jsonl` | `CONTRADICTORY` | `CONTRADICTORY` |
+| `platform_failed.jsonl` | `COMPLETE` | `COMPLETE` |
+| `platform_orphan_completion.jsonl` | `CONTRADICTORY` | `CONTRADICTORY` |
+| `platform_duplicate_start.jsonl` | `COMPLETE` | `CONTRADICTORY` (known disagreement) |
+
+`defect_empty.jsonl` is also accepted by `EventValidator`; it has no run or completeness status in either implementation and produces no disagreement. The known-disagreement set is compared for exact equality, so the agreement test fails if a new disagreement appears or the documented duplicate-start disagreement disappears.
+
