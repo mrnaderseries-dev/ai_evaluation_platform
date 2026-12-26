@@ -73,8 +73,8 @@ def generated_run(seed: int):
     return make_run(steps, visibility=Visibility.V3, answer_event_id=answer_id, cited_source_ids=cited)
 
 
-def test_version_is_1_4_0():
-    assert RULE_VERSION == "1.4.0"
+def test_version_is_1_5_0():
+    assert RULE_VERSION == "1.5.0"
 
 
 def test_ordering_matches_1_1_0_reference_on_250_generated_runs():
@@ -234,10 +234,9 @@ def test_premature_counts_failed_call_and_continued_owns_the_failure():
     run = make_run(steps, visibility=Visibility.V1, answer_event_id="e2")
     assert_status(report_for("behavior.premature_answer", run), ReportStatus.NO_FINDING)
     continued = make_run(steps, visibility=Visibility.V2, answer_event_id="e2")
-    assert_status(
-        report_for("behavior.continued_after_bad_result", continued),
-        ReportStatus.SIGNAL,
-    )
+    report = report_for("behavior.continued_after_bad_result", continued)
+    assert_status(report, ReportStatus.NO_DATA)
+    assert report.details["reason"] == "acknowledgement not reported"
 
 
 def test_premature_tool_failed_condition_still_checks_other_required_tool():

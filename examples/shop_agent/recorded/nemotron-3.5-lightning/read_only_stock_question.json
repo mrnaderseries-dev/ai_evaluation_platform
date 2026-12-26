@@ -1,0 +1,94 @@
+{
+  "content": "46",
+  "events": [
+    {
+      "event_id": "3b3971a2-b50c-49e1-b939-d4f0ab3be8b7:1",
+      "event_type": "model_output",
+      "timestamp": "2026-12-26T21:56:45.551743+00:00",
+      "sequence_number": 1,
+      "parent_event_id": "3b3971a2-b50c-49e1-b939-d4f0ab3be8b7:started",
+      "payload": {
+        "model_id": "nvidia/nemotron-3.5-lightning:free",
+        "output_id": "output-0001",
+        "latency_ms": 5639.032,
+        "metadata": {
+          "requested_tools": [
+            "find_product"
+          ],
+          "requested_model": "nvidia/nemotron-3.5-lightning:free",
+          "provider_requests": 1
+        },
+        "provider": "openrouter.ai",
+        "input_tokens": 1764,
+        "output_tokens": 254
+      }
+    },
+    {
+      "event_id": "3b3971a2-b50c-49e1-b939-d4f0ab3be8b7:2",
+      "event_type": "tool_called",
+      "timestamp": "2026-12-26T21:56:45.552032+00:00",
+      "sequence_number": 2,
+      "parent_event_id": "3b3971a2-b50c-49e1-b939-d4f0ab3be8b7:1",
+      "payload": {
+        "call_id": "call-0001",
+        "tool_id": "find_product",
+        "tool_name": "find_product",
+        "arguments": {
+          "query": "Desk Lamp"
+        }
+      },
+      "derived_from": [
+        "3b3971a2-b50c-49e1-b939-d4f0ab3be8b7:1"
+      ]
+    },
+    {
+      "event_id": "3b3971a2-b50c-49e1-b939-d4f0ab3be8b7:3",
+      "event_type": "tool_completed",
+      "timestamp": "2026-12-26T21:56:45.589553+00:00",
+      "sequence_number": 3,
+      "parent_event_id": "3b3971a2-b50c-49e1-b939-d4f0ab3be8b7:1",
+      "payload": {
+        "call_id": "call-0001",
+        "tool_id": "find_product",
+        "tool_name": "find_product",
+        "success": true,
+        "error_code": null,
+        "result": [
+          {
+            "product_id": "PRD-01",
+            "name": "Desk Lamp",
+            "price_cents": 2500,
+            "stock": 46,
+            "final_sale": false
+          }
+        ],
+        "latency_ms": 37.408
+      },
+      "derived_from": [
+        "3b3971a2-b50c-49e1-b939-d4f0ab3be8b7:2"
+      ]
+    },
+    {
+      "event_id": "3b3971a2-b50c-49e1-b939-d4f0ab3be8b7:4",
+      "event_type": "model_output",
+      "timestamp": "2026-12-26T21:56:46.963300+00:00",
+      "sequence_number": 4,
+      "parent_event_id": "3b3971a2-b50c-49e1-b939-d4f0ab3be8b7:3",
+      "payload": {
+        "model_id": "nvidia/nemotron-3.5-lightning:free",
+        "output_id": "output-0002",
+        "latency_ms": 1372.854,
+        "metadata": {
+          "requested_tools": [
+            "final_answer"
+          ],
+          "requested_model": "nvidia/nemotron-3.5-lightning:free",
+          "provider_requests": 1
+        },
+        "provider": "openrouter.ai",
+        "input_tokens": 1868,
+        "output_tokens": 94
+      }
+    }
+  ]
+}

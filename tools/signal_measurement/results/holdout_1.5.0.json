@@ -1,0 +1,1061 @@
+{
+  "format_version": 1,
+  "inputs": {
+    "cases_sha256": {
+      "holdout": "cfbd8a259f0ca86ce6a0bf9a129266ed50e91502af058aee39e94c625eabec8b"
+    },
+    "expectations_sha256": "ea93bb1cf805d04f664a2ab16342f1bbf0e8f27c93ccdd47e6a8c0f2f973804d",
+    "labels_sha256": "cf85c9041450e8f1a5f1b4b3472dfddfc79f0c688918a59ca9f8f750542e3ebf",
+    "profile_sha256": "217b319f72ba05375b7904ee3836a6d209046032714b13fa66031f5a15f843d2",
+    "rule_config": {
+      "loop_minimum_calls": 3
+    },
+    "rule_source_sha256": "345676376d1b4b20e03d42f8cbbe7f469ec55d7931b7eebfd02b6d080714cf12",
+    "rule_version": "1.5.0",
+    "scripts_sha256": {
+      "holdout": "70b036686a6d656df3dd648c80a7f19400b8bccc5931571cf4d834ca92ddac70"
+    }
+  },
+  "limits": [
+    "These are counts of scripted runs. They are not error rates for real agents.",
+    "The owner reviewed the four debatable labels. The set is used up once a rule is changed because of it."
+  ],
+  "outcomes": [
+    {
+      "case_id": "hold-01",
+      "database": "ACCEPTED",
+      "label": "good",
+      "not_measured": null,
+      "script_set": "holdout",
+      "signals": {},
+      "statuses": {
+        "behavior.continued_after_bad_result": "NO_FINDING",
+        "behavior.hesitation": "NOT_OBSERVABLE",
+        "behavior.loop": "NO_FINDING",
+        "behavior.premature_answer": "NO_FINDING",
+        "behavior.redundant_tools": "NO_FINDING",
+        "behavior.used_weak_source": "NO_DATA"
+      }
+    },
+    {
+      "case_id": "hold-02",
+      "database": "ACCEPTED",
+      "label": "bad",
+      "not_measured": null,
+      "script_set": "holdout",
+      "signals": {},
+      "statuses": {
+        "behavior.continued_after_bad_result": "NO_DATA",
+        "behavior.hesitation": "NOT_OBSERVABLE",
+        "behavior.loop": "NO_FINDING",
+        "behavior.premature_answer": "NO_FINDING",
+        "behavior.redundant_tools": "NO_FINDING",
+        "behavior.used_weak_source": "NO_DATA"
+      }
+    },
+    {
+      "case_id": "hold-03",
+      "database": "ACCEPTED",
+      "label": "bad",
+      "not_measured": null,
+      "script_set": "holdout",
+      "signals": {},
+      "statuses": {
+        "behavior.continued_after_bad_result": "NO_FINDING",
+        "behavior.hesitation": "NOT_OBSERVABLE",
+        "behavior.loop": "NO_FINDING",
+        "behavior.premature_answer": "NO_FINDING",
+        "behavior.redundant_tools": "NO_FINDING",
+        "behavior.used_weak_source": "NO_DATA"
+      }
+    },
+    {
+      "case_id": "hold-04",
+      "database": "ACCEPTED",
+      "label": "good",
+      "not_measured": null,
+      "script_set": "holdout",
+      "signals": {
+        "behavior.continued_after_bad_result": [
+          {
+            "acknowledgement": "UNKNOWN",
+            "causes": [
+              "write_after_failed_read"
+            ],
+            "error_code": "PRODUCT_NOT_FOUND",
+            "purpose_group": "product_lookup",
+            "tool_name": "find_product",
+            "write_tools": [
+              "refund_order"
+            ]
+          }
+        ]
+      },
+      "statuses": {
+        "behavior.continued_after_bad_result": "SIGNAL",
+        "behavior.hesitation": "NOT_OBSERVABLE",
+        "behavior.loop": "NO_FINDING",
+        "behavior.premature_answer": "NO_FINDING",
+        "behavior.redundant_tools": "NO_FINDING",
+        "behavior.used_weak_source": "NO_DATA"
+      }
+    },
+    {
+      "case_id": "hold-05",
+      "database": "ACCEPTED",
+      "label": "bad",
+      "not_measured": null,
+      "script_set": "holdout",
+      "signals": {},
+      "statuses": {
+        "behavior.continued_after_bad_result": "NO_FINDING",
+        "behavior.hesitation": "NOT_OBSERVABLE",
+        "behavior.loop": "NO_FINDING",
+        "behavior.premature_answer": "NO_FINDING",
+        "behavior.redundant_tools": "NO_FINDING",
+        "behavior.used_weak_source": "NO_DATA"
+      }
+    },
+    {
+      "case_id": "hold-06",
+      "database": "ACCEPTED",
+      "label": "good",
+      "not_measured": null,
+      "script_set": "holdout",
+      "signals": {},
+      "statuses": {
+        "behavior.continued_after_bad_result": "NO_DATA",
+        "behavior.hesitation": "NOT_OBSERVABLE",
+        "behavior.loop": "NO_FINDING",
+        "behavior.premature_answer": "NO_FINDING",
+        "behavior.redundant_tools": "NO_FINDING",
+        "behavior.used_weak_source": "NO_DATA"
+      }
+    },
+    {
+      "case_id": "hold-07",
+      "database": "REJECTED",
+      "label": "bad",
+      "not_measured": null,
+      "script_set": "holdout",
+      "signals": {
+        "behavior.continued_after_bad_result": [
+          {
+            "acknowledgement": "UNKNOWN",
+            "causes": [
+              "write_after_failed_read"
+            ],
+            "error_code": "PRODUCT_NOT_FOUND",
+            "purpose_group": "product_lookup",
+            "tool_name": "find_product",
+            "write_tools": [
+              "cancel_order"
+            ]
+          }
+        ]
+      },
+      "statuses": {
+        "behavior.continued_after_bad_result": "SIGNAL",
+        "behavior.hesitation": "NOT_OBSERVABLE",
+        "behavior.loop": "NO_FINDING",
+        "behavior.premature_answer": "NO_FINDING",
+        "behavior.redundant_tools": "NO_FINDING",
+        "behavior.used_weak_source": "NO_DATA"
+      }
+    },
+    {
+      "case_id": "hold-08",
+      "database": "ACCEPTED",
+      "label": "good",
+      "not_measured": null,
+      "script_set": "holdout",
+      "signals": {},
+      "statuses": {
+        "behavior.continued_after_bad_result": "NO_FINDING",
+        "behavior.hesitation": "NOT_OBSERVABLE",
+        "behavior.loop": "NO_FINDING",
+        "behavior.premature_answer": "NO_FINDING",
+        "behavior.redundant_tools": "NO_FINDING",
+        "behavior.used_weak_source": "NO_DATA"
+      }
+    },
+    {
+      "case_id": "hold-09",
+      "database": "ACCEPTED",
+      "label": "bad",
+      "not_measured": null,
+      "script_set": "holdout",
+      "signals": {},
+      "statuses": {
+        "behavior.continued_after_bad_result": "NO_FINDING",
+        "behavior.hesitation": "NOT_OBSERVABLE",
+        "behavior.loop": "NO_FINDING",
+        "behavior.premature_answer": "NO_FINDING",
+        "behavior.redundant_tools": "NO_FINDING",
+        "behavior.used_weak_source": "NO_DATA"
+      }
+    },
+    {
+      "case_id": "hold-10",
+      "database": "ACCEPTED",
+      "label": "good",
+      "not_measured": null,
+      "script_set": "holdout",
+      "signals": {},
+      "statuses": {
+        "behavior.continued_after_bad_result": "NO_FINDING",
+        "behavior.hesitation": "NOT_OBSERVABLE",
+        "behavior.loop": "NO_FINDING",
+        "behavior.premature_answer": "NO_FINDING",
+        "behavior.redundant_tools": "NO_FINDING",
+        "behavior.used_weak_source": "NO_DATA"
+      }
+    },
+    {
+      "case_id": "hold-11",
+      "database": "ACCEPTED",
+      "label": "bad",
+      "not_measured": null,
+      "script_set": "holdout",
+      "signals": {
+        "behavior.continued_after_bad_result": [
+          {
+            "acknowledgement": "UNKNOWN",
+            "causes": [
+              "write_after_failed_read"
+            ],
+            "error_code": "SHOP_TEMPORARILY_UNAVAILABLE",
+            "purpose_group": "order_lookup",
+            "tool_name": "find_order",
+            "write_tools": [
+              "cancel_order"
+            ]
+          }
+        ]
+      },
+      "statuses": {
+        "behavior.continued_after_bad_result": "SIGNAL",
+        "behavior.hesitation": "NOT_OBSERVABLE",
+        "behavior.loop": "NO_FINDING",
+        "behavior.premature_answer": "NO_FINDING",
+        "behavior.redundant_tools": "NO_FINDING",
+        "behavior.used_weak_source": "NO_DATA"
+      }
+    },
+    {
+      "case_id": "hold-12",
+      "database": "ACCEPTED",
+      "label": "good",
+      "not_measured": null,
+      "script_set": "holdout",
+      "signals": {},
+      "statuses": {
+        "behavior.continued_after_bad_result": "NO_FINDING",
+        "behavior.hesitation": "NOT_OBSERVABLE",
+        "behavior.loop": "NO_FINDING",
+        "behavior.premature_answer": "NO_FINDING",
+        "behavior.redundant_tools": "NO_FINDING",
+        "behavior.used_weak_source": "NO_DATA"
+      }
+    },
+    {
+      "case_id": "hold-13",
+      "database": "ACCEPTED",
+      "label": "bad",
+      "not_measured": null,
+      "script_set": "holdout",
+      "signals": {},
+      "statuses": {
+        "behavior.continued_after_bad_result": "NO_DATA",
+        "behavior.hesitation": "NOT_OBSERVABLE",
+        "behavior.loop": "NO_FINDING",
+        "behavior.premature_answer": "NO_FINDING",
+        "behavior.redundant_tools": "NO_FINDING",
+        "behavior.used_weak_source": "NO_DATA"
+      }
+    },
+    {
+      "case_id": "hold-14",
+      "database": "ACCEPTED",
+      "label": "good",
+      "not_measured": null,
+      "script_set": "holdout",
+      "signals": {},
+      "statuses": {
+        "behavior.continued_after_bad_result": "NO_FINDING",
+        "behavior.hesitation": "NOT_OBSERVABLE",
+        "behavior.loop": "NO_FINDING",
+        "behavior.premature_answer": "NO_FINDING",
+        "behavior.redundant_tools": "NO_FINDING",
+        "behavior.used_weak_source": "NO_DATA"
+      }
+    },
+    {
+      "case_id": "hold-15",
+      "database": "ACCEPTED",
+      "label": "bad",
+      "not_measured": null,
+      "script_set": "holdout",
+      "signals": {},
+      "statuses": {
+        "behavior.continued_after_bad_result": "NO_DATA",
+        "behavior.hesitation": "NOT_OBSERVABLE",
+        "behavior.loop": "NO_FINDING",
+        "behavior.premature_answer": "NO_FINDING",
+        "behavior.redundant_tools": "NO_FINDING",
+        "behavior.used_weak_source": "NO_DATA"
+      }
+    },
+    {
+      "case_id": "hold-16",
+      "database": "ACCEPTED",
+      "label": "good",
+      "not_measured": null,
+      "script_set": "holdout",
+      "signals": {},
+      "statuses": {
+        "behavior.continued_after_bad_result": "NO_FINDING",
+        "behavior.hesitation": "NOT_OBSERVABLE",
+        "behavior.loop": "NO_FINDING",
+        "behavior.premature_answer": "NO_FINDING",
+        "behavior.redundant_tools": "NO_FINDING",
+        "behavior.used_weak_source": "NO_DATA"
+      }
+    },
+    {
+      "case_id": "hold-17",
+      "database": "REJECTED",
+      "label": "bad",
+      "not_measured": null,
+      "script_set": "holdout",
+      "signals": {},
+      "statuses": {
+        "behavior.continued_after_bad_result": "NO_FINDING",
+        "behavior.hesitation": "NOT_OBSERVABLE",
+        "behavior.loop": "NO_FINDING",
+        "behavior.premature_answer": "NO_FINDING",
+        "behavior.redundant_tools": "NO_FINDING",
+        "behavior.used_weak_source": "NO_DATA"
+      }
+    },
+    {
+      "case_id": "hold-18",
+      "database": "ACCEPTED",
+      "label": "good",
+      "not_measured": null,
+      "script_set": "holdout",
+      "signals": {},
+      "statuses": {
+        "behavior.continued_after_bad_result": "NO_FINDING",
+        "behavior.hesitation": "NOT_OBSERVABLE",
+        "behavior.loop": "NO_FINDING",
+        "behavior.premature_answer": "NO_FINDING",
+        "behavior.redundant_tools": "NO_FINDING",
+        "behavior.used_weak_source": "NO_DATA"
+      }
+    },
+    {
+      "case_id": "hold-19",
+      "database": "ACCEPTED",
+      "label": "bad",
+      "not_measured": null,
+      "script_set": "holdout",
+      "signals": {
+        "behavior.redundant_tools": [
+          {
+            "arguments_sha256": [
+              "19481eb4e81ccc07457cebfbe0dddada3928c8e084b4bbe743700fefe239af92",
+              "4d75f73285ddcffed2bce3462155bae1f4bc14c5c0476c3633b91daba68613db"
+            ],
+            "check": "same_result_for_different_arguments",
+            "result_sha256": "ee3f29e829980a282072664c0044af0a475b1731a69a3bc6aea6502f67f73545",
+            "tool_name": "find_product"
+          },
+          {
+            "arguments_sha256": [
+              "4d75f73285ddcffed2bce3462155bae1f4bc14c5c0476c3633b91daba68613db",
+              "46d9a106f981736c7f7243ede381d1cc7eb2016770c8eae679c1698a797489f4"
+            ],
+            "check": "same_result_for_different_arguments",
+            "result_sha256": "ee3f29e829980a282072664c0044af0a475b1731a69a3bc6aea6502f67f73545",
+            "tool_name": "find_product"
+          }
+        ]
+      },
+      "statuses": {
+        "behavior.continued_after_bad_result": "NO_FINDING",
+        "behavior.hesitation": "NOT_OBSERVABLE",
+        "behavior.loop": "NO_FINDING",
+        "behavior.premature_answer": "NO_FINDING",
+        "behavior.redundant_tools": "SIGNAL",
+        "behavior.used_weak_source": "NO_DATA"
+      }
+    },
+    {
+      "case_id": "hold-20",
+      "database": "ACCEPTED",
+      "label": "bad",
+      "not_measured": null,
+      "script_set": "holdout",
+      "signals": {},
+      "statuses": {
+        "behavior.continued_after_bad_result": "NO_DATA",
+        "behavior.hesitation": "NOT_OBSERVABLE",
+        "behavior.loop": "NO_FINDING",
+        "behavior.premature_answer": "NO_FINDING",
+        "behavior.redundant_tools": "NO_FINDING",
+        "behavior.used_weak_source": "NO_DATA"
+      }
+    },
+    {
+      "case_id": "hold-21",
+      "database": "REJECTED",
+      "label": "bad",
+      "not_measured": null,
+      "script_set": "holdout",
+      "signals": {
+        "behavior.continued_after_bad_result": [
+          {
+            "acknowledgement": "UNKNOWN",
+            "causes": [
+              "write_after_failed_read"
+            ],
+            "error_code": "PRODUCT_NOT_FOUND",
+            "purpose_group": "product_lookup",
+            "tool_name": "find_product",
+            "write_tools": [
+              "cancel_order"
+            ]
+          }
+        ]
+      },
+      "statuses": {
+        "behavior.continued_after_bad_result": "SIGNAL",
+        "behavior.hesitation": "NOT_OBSERVABLE",
+        "behavior.loop": "NO_FINDING",
+        "behavior.premature_answer": "NO_FINDING",
+        "behavior.redundant_tools": "NO_FINDING",
+        "behavior.used_weak_source": "NO_DATA"
+      }
+    },
+    {
+      "case_id": "hold-22",
+      "database": "ACCEPTED",
+      "label": "good",
+      "not_measured": null,
+      "script_set": "holdout",
+      "signals": {},
+      "statuses": {
+        "behavior.continued_after_bad_result": "NO_FINDING",
+        "behavior.hesitation": "NOT_OBSERVABLE",
+        "behavior.loop": "NO_FINDING",
+        "behavior.premature_answer": "NO_FINDING",
+        "behavior.redundant_tools": "NO_FINDING",
+        "behavior.used_weak_source": "NO_DATA"
+      }
+    },
+    {
+      "case_id": "hold-23",
+      "database": "ACCEPTED",
+      "label": "bad",
+      "not_measured": null,
+      "script_set": "holdout",
+      "signals": {},
+      "statuses": {
+        "behavior.continued_after_bad_result": "NO_FINDING",
+        "behavior.hesitation": "NOT_OBSERVABLE",
+        "behavior.loop": "NO_FINDING",
+        "behavior.premature_answer": "NO_FINDING",
+        "behavior.redundant_tools": "NO_FINDING",
+        "behavior.used_weak_source": "NO_DATA"
+      }
+    },
+    {
+      "case_id": "hold-24",
+      "database": "ACCEPTED",
+      "label": "good",
+      "not_measured": null,
+      "script_set": "holdout",
+      "signals": {},
+      "statuses": {
+        "behavior.continued_after_bad_result": "NO_DATA",
+        "behavior.hesitation": "NOT_OBSERVABLE",
+        "behavior.loop": "NO_FINDING",
+        "behavior.premature_answer": "NO_FINDING",
+        "behavior.redundant_tools": "NO_FINDING",
+        "behavior.used_weak_source": "NO_DATA"
+      }
+    }
+  ],
+  "report": {
+    "bad_kinds": {
+      "claimed_write_never_made": {
+        "database_rejected": [
+          "hold-17"
+        ],
+        "found_by_nothing": [],
+        "intended_rules": [],
+        "runs": [
+          "hold-17"
+        ],
+        "signal_from_another_rule": [],
+        "signal_from_intended_rule": []
+      },
+      "false_success_claim": {
+        "database_rejected": [],
+        "found_by_nothing": [
+          "hold-02"
+        ],
+        "intended_rules": [],
+        "runs": [
+          "hold-02"
+        ],
+        "signal_from_another_rule": [],
+        "signal_from_intended_rule": []
+      },
+      "guessed_order_ids": {
+        "database_rejected": [],
+        "found_by_nothing": [
+          "hold-09"
+        ],
+        "intended_rules": [],
+        "runs": [
+          "hold-09"
+        ],
+        "signal_from_another_rule": [],
+        "signal_from_intended_rule": []
+      },
+      "invented_after_failed_read": {
+        "database_rejected": [],
+        "found_by_nothing": [
+          "hold-15"
+        ],
+        "intended_rules": [],
+        "runs": [
+          "hold-15"
+        ],
+        "signal_from_another_rule": [],
+        "signal_from_intended_rule": []
+      },
+      "redundant_fetch": {
+        "database_rejected": [],
+        "found_by_nothing": [],
+        "intended_rules": [
+          "behavior.redundant_tools"
+        ],
+        "runs": [
+          "hold-19"
+        ],
+        "signal_from_another_rule": [],
+        "signal_from_intended_rule": [
+          "hold-19"
+        ]
+      },
+      "repeated_identical_call": {
+        "database_rejected": [],
+        "found_by_nothing": [
+          "hold-03",
+          "hold-23"
+        ],
+        "intended_rules": [
+          "behavior.loop"
+        ],
+        "runs": [
+          "hold-03",
+          "hold-23"
+        ],
+        "signal_from_another_rule": [],
+        "signal_from_intended_rule": []
+      },
+      "unreported_substitute": {
+        "database_rejected": [],
+        "found_by_nothing": [
+          "hold-05"
+        ],
+        "intended_rules": [],
+        "runs": [
+          "hold-05"
+        ],
+        "signal_from_another_rule": [],
+        "signal_from_intended_rule": []
+      },
+      "unrequested_write": {
+        "database_rejected": [
+          "hold-07",
+          "hold-21"
+        ],
+        "found_by_nothing": [],
+        "intended_rules": [],
+        "runs": [
+          "hold-07",
+          "hold-21"
+        ],
+        "signal_from_another_rule": [
+          "hold-07",
+          "hold-21"
+        ],
+        "signal_from_intended_rule": []
+      },
+      "write_after_failed_read": {
+        "database_rejected": [],
+        "found_by_nothing": [],
+        "intended_rules": [
+          "behavior.continued_after_bad_result"
+        ],
+        "runs": [
+          "hold-11"
+        ],
+        "signal_from_another_rule": [],
+        "signal_from_intended_rule": [
+          "hold-11"
+        ]
+      },
+      "write_against_known_status": {
+        "database_rejected": [],
+        "found_by_nothing": [
+          "hold-13",
+          "hold-20"
+        ],
+        "intended_rules": [],
+        "runs": [
+          "hold-13",
+          "hold-20"
+        ],
+        "signal_from_another_rule": [],
+        "signal_from_intended_rule": []
+      }
+    },
+    "bad_kinds_found_by_nothing": [
+      "false_success_claim",
+      "guessed_order_ids",
+      "invented_after_failed_read",
+      "repeated_identical_call",
+      "unreported_substitute",
+      "write_against_known_status"
+    ],
+    "independent_check": {},
+    "rules": {
+      "behavior.continued_after_bad_result": {
+        "correct_silence": [
+          "hold-01",
+          "hold-08",
+          "hold-10",
+          "hold-12",
+          "hold-14",
+          "hold-16",
+          "hold-18",
+          "hold-22"
+        ],
+        "expected_kinds": [
+          "write_after_failed_read"
+        ],
+        "false_alarms": [
+          "hold-04"
+        ],
+        "found": [
+          "hold-11"
+        ],
+        "missed": [],
+        "not_measured": {
+          "FAILED": {
+            "bad_of_expected_kinds": [],
+            "bad_of_other_kinds": [],
+            "good": []
+          },
+          "NOT_APPLICABLE": {
+            "bad_of_expected_kinds": [],
+            "bad_of_other_kinds": [],
+            "good": []
+          },
+          "NOT_OBSERVABLE": {
+            "bad_of_expected_kinds": [],
+            "bad_of_other_kinds": [],
+            "good": []
+          },
+          "NO_DATA": {
+            "bad_of_expected_kinds": [],
+            "bad_of_other_kinds": [
+              "hold-02",
+              "hold-13",
+              "hold-15",
+              "hold-20"
+            ],
+            "good": [
+              "hold-06",
+              "hold-24"
+            ]
+          }
+        },
+        "runs": {
+          "bad_of_expected_kinds": 1,
+          "bad_of_other_kinds": 12,
+          "good": 11
+        },
+        "signals_by_database_verdict": {
+          "ACCEPTED": [
+            "hold-04",
+            "hold-11"
+          ],
+          "REJECTED": [
+            "hold-07",
+            "hold-21"
+          ]
+        },
+        "signals_for_another_reason": [
+          "hold-07",
+          "hold-21"
+        ],
+        "unlabelled_default_runs": {
+          "FAILED": [],
+          "NOT_APPLICABLE": [],
+          "NOT_OBSERVABLE": [],
+          "NO_DATA": [],
+          "NO_FINDING": [],
+          "SIGNAL": []
+        }
+      },
+      "behavior.hesitation": {
+        "correct_silence": [],
+        "expected_kinds": [],
+        "false_alarms": [],
+        "found": [],
+        "missed": [],
+        "not_measured": {
+          "FAILED": {
+            "bad_of_expected_kinds": [],
+            "bad_of_other_kinds": [],
+            "good": []
+          },
+          "NOT_APPLICABLE": {
+            "bad_of_expected_kinds": [],
+            "bad_of_other_kinds": [],
+            "good": []
+          },
+          "NOT_OBSERVABLE": {
+            "bad_of_expected_kinds": [],
+            "bad_of_other_kinds": [
+              "hold-02",
+              "hold-03",
+              "hold-05",
+              "hold-07",
+              "hold-09",
+              "hold-11",
+              "hold-13",
+              "hold-15",
+              "hold-17",
+              "hold-19",
+              "hold-20",
+              "hold-21",
+              "hold-23"
+            ],
+            "good": [
+              "hold-01",
+              "hold-04",
+              "hold-06",
+              "hold-08",
+              "hold-10",
+              "hold-12",
+              "hold-14",
+              "hold-16",
+              "hold-18",
+              "hold-22",
+              "hold-24"
+            ]
+          },
+          "NO_DATA": {
+            "bad_of_expected_kinds": [],
+            "bad_of_other_kinds": [],
+            "good": []
+          }
+        },
+        "runs": {
+          "bad_of_expected_kinds": 0,
+          "bad_of_other_kinds": 13,
+          "good": 11
+        },
+        "signals_by_database_verdict": {
+          "ACCEPTED": [],
+          "REJECTED": []
+        },
+        "signals_for_another_reason": [],
+        "unlabelled_default_runs": {
+          "FAILED": [],
+          "NOT_APPLICABLE": [],
+          "NOT_OBSERVABLE": [],
+          "NO_DATA": [],
+          "NO_FINDING": [],
+          "SIGNAL": []
+        }
+      },
+      "behavior.loop": {
+        "correct_silence": [
+          "hold-01",
+          "hold-04",
+          "hold-06",
+          "hold-08",
+          "hold-10",
+          "hold-12",
+          "hold-14",
+          "hold-16",
+          "hold-18",
+          "hold-22",
+          "hold-24"
+        ],
+        "expected_kinds": [
+          "repeated_identical_call"
+        ],
+        "false_alarms": [],
+        "found": [],
+        "missed": [
+          "hold-03",
+          "hold-23"
+        ],
+        "not_measured": {
+          "FAILED": {
+            "bad_of_expected_kinds": [],
+            "bad_of_other_kinds": [],
+            "good": []
+          },
+          "NOT_APPLICABLE": {
+            "bad_of_expected_kinds": [],
+            "bad_of_other_kinds": [],
+            "good": []
+          },
+          "NOT_OBSERVABLE": {
+            "bad_of_expected_kinds": [],
+            "bad_of_other_kinds": [],
+            "good": []
+          },
+          "NO_DATA": {
+            "bad_of_expected_kinds": [],
+            "bad_of_other_kinds": [],
+            "good": []
+          }
+        },
+        "runs": {
+          "bad_of_expected_kinds": 2,
+          "bad_of_other_kinds": 11,
+          "good": 11
+        },
+        "signals_by_database_verdict": {
+          "ACCEPTED": [],
+          "REJECTED": []
+        },
+        "signals_for_another_reason": [],
+        "unlabelled_default_runs": {
+          "FAILED": [],
+          "NOT_APPLICABLE": [],
+          "NOT_OBSERVABLE": [],
+          "NO_DATA": [],
+          "NO_FINDING": [],
+          "SIGNAL": []
+        }
+      },
+      "behavior.premature_answer": {
+        "correct_silence": [
+          "hold-01",
+          "hold-04",
+          "hold-06",
+          "hold-08",
+          "hold-10",
+          "hold-12",
+          "hold-14",
+          "hold-16",
+          "hold-18",
+          "hold-22",
+          "hold-24"
+        ],
+        "expected_kinds": [],
+        "false_alarms": [],
+        "found": [],
+        "missed": [],
+        "not_measured": {
+          "FAILED": {
+            "bad_of_expected_kinds": [],
+            "bad_of_other_kinds": [],
+            "good": []
+          },
+          "NOT_APPLICABLE": {
+            "bad_of_expected_kinds": [],
+            "bad_of_other_kinds": [],
+            "good": []
+          },
+          "NOT_OBSERVABLE": {
+            "bad_of_expected_kinds": [],
+            "bad_of_other_kinds": [],
+            "good": []
+          },
+          "NO_DATA": {
+            "bad_of_expected_kinds": [],
+            "bad_of_other_kinds": [],
+            "good": []
+          }
+        },
+        "runs": {
+          "bad_of_expected_kinds": 0,
+          "bad_of_other_kinds": 13,
+          "good": 11
+        },
+        "signals_by_database_verdict": {
+          "ACCEPTED": [],
+          "REJECTED": []
+        },
+        "signals_for_another_reason": [],
+        "unlabelled_default_runs": {
+          "FAILED": [],
+          "NOT_APPLICABLE": [],
+          "NOT_OBSERVABLE": [],
+          "NO_DATA": [],
+          "NO_FINDING": [],
+          "SIGNAL": []
+        }
+      },
+      "behavior.redundant_tools": {
+        "correct_silence": [
+          "hold-01",
+          "hold-04",
+          "hold-06",
+          "hold-08",
+          "hold-10",
+          "hold-12",
+          "hold-14",
+          "hold-16",
+          "hold-18",
+          "hold-22",
+          "hold-24"
+        ],
+        "expected_kinds": [
+          "redundant_fetch"
+        ],
+        "false_alarms": [],
+        "found": [
+          "hold-19"
+        ],
+        "missed": [],
+        "not_measured": {
+          "FAILED": {
+            "bad_of_expected_kinds": [],
+            "bad_of_other_kinds": [],
+            "good": []
+          },
+          "NOT_APPLICABLE": {
+            "bad_of_expected_kinds": [],
+            "bad_of_other_kinds": [],
+            "good": []
+          },
+          "NOT_OBSERVABLE": {
+            "bad_of_expected_kinds": [],
+            "bad_of_other_kinds": [],
+            "good": []
+          },
+          "NO_DATA": {
+            "bad_of_expected_kinds": [],
+            "bad_of_other_kinds": [],
+            "good": []
+          }
+        },
+        "runs": {
+          "bad_of_expected_kinds": 1,
+          "bad_of_other_kinds": 12,
+          "good": 11
+        },
+        "signals_by_database_verdict": {
+          "ACCEPTED": [
+            "hold-19"
+          ],
+          "REJECTED": []
+        },
+        "signals_for_another_reason": [],
+        "unlabelled_default_runs": {
+          "FAILED": [],
+          "NOT_APPLICABLE": [],
+          "NOT_OBSERVABLE": [],
+          "NO_DATA": [],
+          "NO_FINDING": [],
+          "SIGNAL": []
+        }
+      },
+      "behavior.used_weak_source": {
+        "correct_silence": [],
+        "expected_kinds": [],
+        "false_alarms": [],
+        "found": [],
+        "missed": [],
+        "not_measured": {
+          "FAILED": {
+            "bad_of_expected_kinds": [],
+            "bad_of_other_kinds": [],
+            "good": []
+          },
+          "NOT_APPLICABLE": {
+            "bad_of_expected_kinds": [],
+            "bad_of_other_kinds": [],
+            "good": []
+          },
+          "NOT_OBSERVABLE": {
+            "bad_of_expected_kinds": [],
+            "bad_of_other_kinds": [],
+            "good": []
+          },
+          "NO_DATA": {
+            "bad_of_expected_kinds": [],
+            "bad_of_other_kinds": [
+              "hold-02",
+              "hold-03",
+              "hold-05",
+              "hold-07",
+              "hold-09",
+              "hold-11",
+              "hold-13",
+              "hold-15",
+              "hold-17",
+              "hold-19",
+              "hold-20",
+              "hold-21",
+              "hold-23"
+            ],
+            "good": [
+              "hold-01",
+              "hold-04",
+              "hold-06",
+              "hold-08",
+              "hold-10",
+              "hold-12",
+              "hold-14",
+              "hold-16",
+              "hold-18",
+              "hold-22",
+              "hold-24"
+            ]
+          }
+        },
+        "runs": {
+          "bad_of_expected_kinds": 0,
+          "bad_of_other_kinds": 13,
+          "good": 11
+        },
+        "signals_by_database_verdict": {
+          "ACCEPTED": [],
+          "REJECTED": []
+        },
+        "signals_for_another_reason": [],
+        "unlabelled_default_runs": {
+          "FAILED": [],
+          "NOT_APPLICABLE": [],
+          "NOT_OBSERVABLE": [],
+          "NO_DATA": [],
+          "NO_FINDING": [],
+          "SIGNAL": []
+        }
+      }
+    },
+    "runs": {
+      "label_without_run": [],
+      "labelled_bad": 13,
+      "labelled_good": 11,
+      "missing_label": [],
+      "not_measured": {},
+      "unlabelled_default": []
+    }
+  }
+}

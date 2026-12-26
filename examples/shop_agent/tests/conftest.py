@@ -27,7 +27,9 @@ class Client:
 @contextmanager
 def running_server(root, model_factory=None):
     with AgentServer(port=0, runs_root=root, model_factory=model_factory) as server:
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread = threading.Thread(
+            target=server.serve_forever, args=(0.02,), daemon=True
+        )
         thread.start()
 
         try:

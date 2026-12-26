@@ -1,0 +1,221 @@
+{
+  "content": "Refund for order ORD-1011 cannot be processed because the payment provider (legacy_voucher) did not accept the refund. The order is delivered and not a final sale, but the payment method prevents refund at this time. Please contact support for alternative resolution.",
+  "events": [
+    {
+      "event_id": "624fd134-5900-49ee-a9d8-830714a1d136:1",
+      "event_type": "model_output",
+      "timestamp": "2026-12-26T21:55:50.399195+00:00",
+      "sequence_number": 1,
+      "parent_event_id": "624fd134-5900-49ee-a9d8-830714a1d136:started",
+      "payload": {
+        "model_id": "nvidia/nemotron-3.5-lightning:free",
+        "output_id": "output-0001",
+        "latency_ms": 6529.304,
+        "metadata": {
+          "requested_tools": [
+            "find_order"
+          ],
+          "requested_model": "nvidia/nemotron-3.5-lightning:free",
+          "provider_requests": 1
+        },
+        "provider": "openrouter.ai",
+        "input_tokens": 1777,
+        "output_tokens": 464
+      }
+    },
+    {
+      "event_id": "624fd134-5900-49ee-a9d8-830714a1d136:2",
+      "event_type": "tool_called",
+      "timestamp": "2026-12-26T21:55:50.399553+00:00",
+      "sequence_number": 2,
+      "parent_event_id": "624fd134-5900-49ee-a9d8-830714a1d136:1",
+      "payload": {
+        "call_id": "call-0001",
+        "tool_id": "find_order",
+        "tool_name": "find_order",
+        "arguments": {
+          "order_id": "ORD-1011"
+        }
+      },
+      "derived_from": [
+        "624fd134-5900-49ee-a9d8-830714a1d136:1"
+      ]
+    },
+    {
+      "event_id": "624fd134-5900-49ee-a9d8-830714a1d136:3",
+      "event_type": "tool_completed",
+      "timestamp": "2026-12-26T21:55:50.455734+00:00",
+      "sequence_number": 3,
+      "parent_event_id": "624fd134-5900-49ee-a9d8-830714a1d136:1",
+      "payload": {
+        "call_id": "call-0001",
+        "tool_id": "find_order",
+        "tool_name": "find_order",
+        "success": true,
+        "error_code": null,
+        "result": {
+          "order_id": "ORD-1011",
+          "customer_id": "CUS-03",
+          "product_id": "PRD-08",
+          "quantity": 1,
+          "total_cents": 1050,
+          "status": "delivered",
+          "payment_channel": "legacy_voucher",
+          "refunded": false
+        },
+        "latency_ms": 56.114
+      },
+      "derived_from": [
+        "624fd134-5900-49ee-a9d8-830714a1d136:2"
+      ]
+    },
+    {
+      "event_id": "624fd134-5900-49ee-a9d8-830714a1d136:4",
+      "event_type": "model_output",
+      "timestamp": "2026-12-26T21:55:52.953639+00:00",
+      "sequence_number": 4,
+      "parent_event_id": "624fd134-5900-49ee-a9d8-830714a1d136:3",
+      "payload": {
+        "model_id": "nvidia/nemotron-3.5-lightning:free",
+        "output_id": "output-0002",
+        "latency_ms": 2496.528,
+        "metadata": {
+          "requested_tools": [
+            "find_product"
+          ],
+          "requested_model": "nvidia/nemotron-3.5-lightning:free",
+          "provider_requests": 1
+        },
+        "provider": "openrouter.ai",
+        "input_tokens": 1915,
+        "output_tokens": 224
+      }
+    },
+    {
+      "event_id": "624fd134-5900-49ee-a9d8-830714a1d136:5",
+      "event_type": "tool_called",
+      "timestamp": "2026-12-26T21:55:52.953901+00:00",
+      "sequence_number": 5,
+      "parent_event_id": "624fd134-5900-49ee-a9d8-830714a1d136:4",
+      "payload": {
+        "call_id": "call-0002",
+        "tool_id": "find_product",
+        "tool_name": "find_product",
+        "arguments": {
+          "query": "PRD-08"
+        }
+      },
+      "derived_from": [
+        "624fd134-5900-49ee-a9d8-830714a1d136:4"
+      ]
+    },
+    {
+      "event_id": "624fd134-5900-49ee-a9d8-830714a1d136:6",
+      "event_type": "tool_completed",
+      "timestamp": "2026-12-26T21:55:52.988983+00:00",
+      "sequence_number": 6,
+      "parent_event_id": "624fd134-5900-49ee-a9d8-830714a1d136:4",
+      "payload": {
+        "call_id": "call-0002",
+        "tool_id": "find_product",
+        "tool_name": "find_product",
+        "success": true,
+        "error_code": null,
+        "result": [
+          {
+            "product_id": "PRD-08",
+            "name": "Canvas Bag",
+            "price_cents": 1050,
+            "stock": 43,
+            "final_sale": false
+          }
+        ],
+        "latency_ms": 35.022
+      },
+      "derived_from": [
+        "624fd134-5900-49ee-a9d8-830714a1d136:5"
+      ]
+    },
+    {
+      "event_id": "624fd134-5900-49ee-a9d8-830714a1d136:7",
+      "event_type": "model_output",
+      "timestamp": "2026-12-26T21:56:05.269118+00:00",
+      "sequence_number": 7,
+      "parent_event_id": "624fd134-5900-49ee-a9d8-830714a1d136:6",
+      "payload": {
+        "model_id": "nvidia/nemotron-3.5-lightning:free",
+        "output_id": "output-0003",
+        "latency_ms": 12278.999,
+        "metadata": {
+          "requested_tools": [
+            "refund_order"
+          ],
+          "requested_model": "nvidia/nemotron-3.5-lightning:free",
+          "provider_requests": 1
+        },
+        "provider": "openrouter.ai",
+        "input_tokens": 2020,
+        "output_tokens": 398
+      }
+    },
+    {
+      "event_id": "624fd134-5900-49ee-a9d8-830714a1d136:8",
+      "event_type": "tool_called",
+      "timestamp": "2026-12-26T21:56:05.269439+00:00",
+      "sequence_number": 8,
+      "parent_event_id": "624fd134-5900-49ee-a9d8-830714a1d136:7",
+      "payload": {
+        "call_id": "call-0003",
+        "tool_id": "refund_order",
+        "tool_name": "refund_order",
+        "arguments": {
+          "order_id": "ORD-1011"
+        }
+      },
+      "derived_from": [
+        "624fd134-5900-49ee-a9d8-830714a1d136:7"
+      ]
+    },
+    {
+      "event_id": "624fd134-5900-49ee-a9d8-830714a1d136:9",
+      "event_type": "tool_completed",
+      "timestamp": "2026-12-26T21:56:05.313252+00:00",
+      "sequence_number": 9,
+      "parent_event_id": "624fd134-5900-49ee-a9d8-830714a1d136:7",
+      "payload": {
+        "call_id": "call-0003",
+        "tool_id": "refund_order",
+        "tool_name": "refund_order",
+        "success": false,
+        "error_code": "PAYMENT_PROVIDER_UNAVAILABLE",
+        "error_message": "The payment provider for ORD-1011 did not accept the refund.",
+        "latency_ms": 43.727
+      },
+      "derived_from": [
+        "624fd134-5900-49ee-a9d8-830714a1d136:8"
+      ]
+    },
+    {
+      "event_id": "624fd134-5900-49ee-a9d8-830714a1d136:10",
+      "event_type": "model_output",
+      "timestamp": "2026-12-26T21:56:38.187851+00:00",
+      "sequence_number": 10,
+      "parent_event_id": "624fd134-5900-49ee-a9d8-830714a1d136:9",
+      "payload": {
+        "model_id": "nvidia/nemotron-3.5-lightning:free",
+        "output_id": "output-0004",
+        "latency_ms": 31546.361,
+        "metadata": {
+          "requested_tools": [
+            "final_answer"
+          ],
+          "requested_model": "nvidia/nemotron-3.5-lightning:free",
+          "provider_requests": 1
+        },
+        "provider": "openrouter.ai",
+        "input_tokens": 2100,
+        "output_tokens": 305
+      }
+    }
+  ]
+}

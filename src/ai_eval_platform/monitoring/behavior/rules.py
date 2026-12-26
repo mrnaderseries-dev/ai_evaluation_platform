@@ -1,7 +1,8 @@
-from collections import defaultdict
+from collections import Counter, defaultdict
 from typing import Callable
 
 from .canonical import (
+    CALL_ONLY_TYPES,
     OrderIndex,
     acknowledgement_from_steps,
     canonical_event_ids,
@@ -11,7 +12,9 @@ from .canonical import (
     hesitation_capability_status,
     is_bad_result,
     is_completed_tool_step,
+    is_informative_result,
     is_recovery,
+    is_reported_failure,
     make_report,
     outcome_digests,
     outcome_unreported,
@@ -19,6 +22,7 @@ from .canonical import (
     signal_for,
     step_hesitation_kind,
     tool_by_name,
+    tool_effect,
     visibility_status,
     agent_answered,
 )
@@ -31,6 +35,7 @@ from .models import (
     RunInput,
     RunStep,
     StepOrder,
+    ToolEffect,
     Visibility,
 )
 
@@ -42,6 +47,9 @@ RULE_ID_PREMATURE = "behavior.premature_answer"
 RULE_ID_WEAK_SOURCE = "behavior.used_weak_source"
 RULE_ID_REDUNDANT = "behavior.redundant_tools"
 RULE_ID_HESITATION = "behavior.hesitation"
+
+ACKNOWLEDGEMENT_NOT_REPORTED = "acknowledgement not reported"
+UNDECLARED_EFFECT = "undeclared effect"
 
 
 def base_thresholds(rule_id: str, config: RuleConfig) -> dict[str, object]:
@@ -59,6 +67,8 @@ def base_thresholds(rule_id: str, config: RuleConfig) -> dict[str, object]:
             "acknowledgement_default": Acknowledgement.UNKNOWN.value,
             "admission_suppresses": True,
             "abstention_suppresses": True,
+            "unknown_acknowledgement_status": ReportStatus.NO_DATA.value,
+            "write_after_failed_read_signals": True,
         }
     if rule_id == RULE_ID_PREMATURE:
         return {
@@ -75,6 +85,9 @@ def base_thresholds(rule_id: str, config: RuleConfig) -> dict[str, object]:
             "visibility_minimum": Visibility.V3.value,
             "requires_parent": True,
             "minimum_redundant_calls": 1,
+            "same_result_check": True,
+            "same_result_requires_parent": False,
+            "poll_tools_excluded_from_same_result": True,
         }
     if rule_id == RULE_ID_HESITATION:
         return {
@@ -207,6 +220,50 @@ def rule_loop(
         unresolved,
         details={"stop_reason": run.stop_reason.value},
     )
+
+
+def _writes_after_failed_read(
+    run: RunInput, index: OrderIndex, steps: tuple[RunStep, ...], bad: RunStep
+) -> tuple[list[RunStep], list[dict[str, object]]]:
+    if not is_reported_failure(bad):
+        return [], []
+    bad_effect = tool_effect(run, bad.tool_name)
+    if bad_effect is None:
+        return [], [
+            {
+                "event_id": bad.event_id,
+                "tool_name": bad.tool_name,
+                "reason": UNDECLARED_EFFECT,
+            }
+        ]
+    if bad_effect != ToolEffect.READ:
+        return [], []
+
+    writes: list[RunStep] = []
+    unresolved: list[dict[str, object]] = []
+    for step in steps:
+        if step.tool_name is None:
+            continue
+        effect = tool_effect(run, step.tool_name)
+        if effect == ToolEffect.READ:
+            continue
+        relation = index.relation(bad.event_id, step.event_id)
+        if relation not in (StepOrder.BEFORE, StepOrder.UNORDERED):
+            continue
+        if effect == ToolEffect.WRITE and relation == StepOrder.BEFORE:
+            writes.append(step)
+            continue
+        unresolved.append(
+            {
+                "event_id": step.event_id,
+                "bad_event_id": bad.event_id,
+                "tool_name": step.tool_name,
+                "reason": (
+                    UNDECLARED_EFFECT if effect is None else "unordered pair"
+                ),
+            }
+        )
+    return writes, unresolved
 
 
 def rule_continued_after_bad_result(
@@ -356,13 +413,31 @@ def rule_continued_after_bad_result(
         if blocked:
             continue
         acknowledgement = acknowledgement_from_steps(suppression_steps)
+        writes, write_unresolved = _writes_after_failed_read(
+            run, index, before_answer, bad
+        )
+        causes = []
+        if writes:
+            causes.append("write_after_failed_read")
+        if acknowledgement == Acknowledgement.DENIED:
+            causes.append("denied")
+        if not causes:
+            unresolved.extend(write_unresolved)
+            unresolved.append(
+                {
+                    "event_id": bad.event_id,
+                    "tool_name": bad.tool_name,
+                    "reason": ACKNOWLEDGEMENT_NOT_REPORTED,
+                }
+            )
+            continue
         ack_steps = [
             step.event_id
             for step in suppression_steps
             if step.acknowledgement is not None
             and step.acknowledgement != Acknowledgement.UNKNOWN
         ]
-        source_ids = [bad.event_id]
+        source_ids = [bad.event_id, *(step.event_id for step in writes)]
         if run.final_answer.event_id is not None:
             source_ids.append(run.final_answer.event_id)
         signals.append(
@@ -375,10 +450,15 @@ def rule_continued_after_bad_result(
                     "purpose_group": purposes.get(bad.tool_name),
                     "error_code": bad.error_code,
                     "acknowledgement": acknowledgement.value,
+                    "causes": causes,
+                    "write_tools": sorted({step.tool_name for step in writes}),
                 },
             )
         )
 
+    only_acknowledgement = all(
+        item["reason"] == ACKNOWLEDGEMENT_NOT_REPORTED for item in unresolved
+    )
     return report_with_unresolved(
         RULE_ID_CONTINUED,
         thresholds,
@@ -386,6 +466,11 @@ def rule_continued_after_bad_result(
         signals,
         unresolved,
         details={"stop_reason": run.stop_reason.value},
+        unresolved_reason=(
+            ACKNOWLEDGEMENT_NOT_REPORTED
+            if only_acknowledgement
+            else "unresolved items"
+        ),
     )
 
 
@@ -594,6 +679,151 @@ def rule_used_weak_source(
     )
 
 
+def _writes_between(
+    index: OrderIndex,
+    writes: list[tuple[RunStep, bool]],
+    first: RunStep,
+    second: RunStep,
+) -> bool | None:
+    possible = False
+    for step, successful in writes:
+        after_first = index.relation(first.event_id, step.event_id)
+        if after_first in (StepOrder.AFTER, StepOrder.SAME):
+            continue
+        before_second = index.relation(step.event_id, second.event_id)
+        if before_second in (StepOrder.AFTER, StepOrder.SAME):
+            continue
+        if successful and after_first == before_second == StepOrder.BEFORE:
+            return True
+        possible = True
+    return None if possible else False
+
+
+def _possible_writes(run: RunInput, index: OrderIndex) -> list[tuple[RunStep, bool]]:
+    open_calls = Counter()
+    for step in index.order:
+        if step.tool_name is not None:
+            open_calls[step.tool_name] += 1 if step.step_type in CALL_ONLY_TYPES else -1
+
+    writes = []
+    for step in index.order:
+        if step.tool_name is None or is_reported_failure(step):
+            continue
+        effect = tool_effect(run, step.tool_name)
+        if effect == ToolEffect.READ:
+            continue
+        if not is_completed_tool_step(step) and open_calls[step.tool_name] <= 0:
+            continue
+        successful = (
+            effect == ToolEffect.WRITE
+            and is_completed_tool_step(step)
+            and step.success_reported
+            and step.success is True
+        )
+        writes.append((step, successful))
+    return writes
+
+
+def _same_result_for_different_arguments(
+    run: RunInput, index: OrderIndex
+) -> tuple[list, list[dict[str, object]]]:
+    writes = _possible_writes(run, index)
+    digests: dict[str, dict[str, str]] = {}
+    calls: dict[str, list[RunStep]] = defaultdict(list)
+    for step in index.order:
+        if (
+            not is_completed_tool_step(step)
+            or step.tool_name in run.profile.poll_tools
+            or tool_effect(run, step.tool_name) == ToolEffect.WRITE
+            or is_reported_failure(step)
+            or (step.result_reported and not is_informative_result(step.result))
+        ):
+            continue
+        digests[step.event_id] = outcome_digests(step)
+        calls[step.tool_name].append(step)
+
+    signals = []
+    unresolved: list[dict[str, object]] = []
+    for tool_name in sorted(calls):
+        declared = tool_effect(run, tool_name) is not None
+        for position, second in enumerate(calls[tool_name]):
+            second_digests = digests[second.event_id]
+            excused: list[RunStep] = []
+            open_item: dict[str, object] | None = None
+            for first in reversed(calls[tool_name][:position]):
+                first_digests = digests[first.event_id]
+                arguments_known = first.arguments_reported and second.arguments_reported
+                if (
+                    arguments_known
+                    and first_digests["arguments_sha256"]
+                    == second_digests["arguments_sha256"]
+                ):
+                    continue
+                if (
+                    first.result_reported
+                    and second.result_reported
+                    and first_digests["result_sha256"] != second_digests["result_sha256"]
+                ):
+                    continue
+                if any(
+                    index.relation(first.event_id, step.event_id) == StepOrder.BEFORE
+                    for step in excused
+                ):
+                    continue
+                ordered = (
+                    index.relation(first.event_id, second.event_id) == StepOrder.BEFORE
+                )
+                write_between = (
+                    _writes_between(index, writes, first, second) if ordered else False
+                )
+                if write_between:
+                    excused.append(first)
+                    continue
+                reason = None
+                if not declared:
+                    reason = UNDECLARED_EFFECT
+                elif any(
+                    outcome_unreported(step) or step.success is not True
+                    for step in (first, second)
+                ):
+                    reason = "unreported result or success"
+                elif not arguments_known:
+                    reason = "arguments not reported"
+                elif not ordered:
+                    reason = "unordered pair"
+                elif write_between is None:
+                    reason = "write in between not known"
+                if reason is None:
+                    signals.append(
+                        signal_for(
+                            RULE_ID_REDUNDANT,
+                            run.visibility,
+                            (first.event_id, second.event_id),
+                            {
+                                "check": "same_result_for_different_arguments",
+                                "tool_name": tool_name,
+                                "result_sha256": second_digests["result_sha256"],
+                                "arguments_sha256": [
+                                    first_digests["arguments_sha256"],
+                                    second_digests["arguments_sha256"],
+                                ],
+                            },
+                        )
+                    )
+                    open_item = None
+                    break
+                if open_item is None:
+                    open_item = {
+                        "event_id": second.event_id,
+                        "anchor_event_id": first.event_id,
+                        "tool_name": tool_name,
+                        "reason": reason,
+                    }
+            if open_item is not None:
+                unresolved.append(open_item)
+    return signals, unresolved
+
+
 def rule_redundant_tools(
     run: RunInput, config: RuleConfig, order: OrderIndex | None = None
 ) -> RuleReport:
@@ -608,13 +838,14 @@ def rule_redundant_tools(
 
     index = order or OrderIndex.from_steps(run.steps)
     steps = index.order
-    if not any(step.parent is not None for step in steps):
+    signals, unresolved = _same_result_for_different_arguments(run, index)
+    if not signals and not any(step.parent is not None for step in steps):
         return make_report(
             RULE_ID_REDUNDANT,
             ReportStatus.NOT_OBSERVABLE,
             thresholds,
             run.visibility,
-            details={"reason": "no parent links"},
+            details={"reason": "no parent links", "unresolved": unresolved},
         )
 
     completed = [step for step in steps if is_completed_tool_step(step)]
@@ -626,17 +857,19 @@ def rule_redundant_tools(
             run.visibility,
             details={"reason": "no completed tool steps"},
         )
-    if not any(step.parent is not None for step in completed):
+    if not signals and not any(step.parent is not None for step in completed):
         return make_report(
             RULE_ID_REDUNDANT,
             ReportStatus.NOT_OBSERVABLE,
             thresholds,
             run.visibility,
-            details={"reason": "no parent links on tool steps"},
+            details={
+                "reason": "no parent links on tool steps",
+                "unresolved": unresolved,
+            },
         )
 
     tools = tool_by_name(run)
-    unresolved: list[dict[str, object]] = []
     groups: dict[tuple[str, str], list] = defaultdict(list)
     for step in completed:
         if step.parent is None:
@@ -653,7 +886,6 @@ def rule_redundant_tools(
         group_key = (step.parent, tools[step.tool_name or ""].purpose_group)
         groups[group_key].append(step)
 
-    signals = []
     for group_key in sorted(groups):
         first_success = None
         for step in groups[group_key]:

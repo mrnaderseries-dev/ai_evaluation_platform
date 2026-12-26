@@ -106,14 +106,15 @@ def build_report(
     labels: Mapping[str, Label],
     expected: Mapping[str, frozenset[str]],
     independent_check: Mapping[str, Any],
+    labelled_set_name: str = LABELLED_SET,
 ) -> dict[str, Any]:
     measured = [outcome for outcome in outcomes if outcome.not_measured is None]
-    labelled_set = [outcome for outcome in measured if outcome.script_set == LABELLED_SET]
-    unlabelled = [outcome for outcome in measured if outcome.script_set != LABELLED_SET]
+    labelled_set = [outcome for outcome in measured if outcome.script_set == labelled_set_name]
+    unlabelled = [outcome for outcome in measured if outcome.script_set != labelled_set_name]
     labelled = [outcome for outcome in labelled_set if outcome.case_id in labels]
     good = [outcome for outcome in labelled if labels[outcome.case_id].label == "good"]
     bad = [outcome for outcome in labelled if labels[outcome.case_id].label == "bad"]
-    known = {outcome.case_id for outcome in outcomes if outcome.script_set == LABELLED_SET}
+    known = {outcome.case_id for outcome in outcomes if outcome.script_set == labelled_set_name}
 
     rules = {}
 

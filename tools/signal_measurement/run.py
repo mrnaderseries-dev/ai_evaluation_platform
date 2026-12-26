@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,8 @@ from ai_eval_platform.monitoring.behavior import RULE_VERSION, RuleConfig
 
 from .inputs import (
     HERE,
+    HOLDOUT_FILES,
+    HOLDOUT_SET,
     LABELLED_SET,
     SET_FILES,
     SHOP_AGENT,
@@ -32,6 +35,38 @@ from .report import Outcome, build_report, summary
 FORMAT_VERSION = 1
 LABELS = SHOP_AGENT / "behavior" / "labels.json"
 VERDICTS = {0: "ACCEPTED", 1: "REJECTED"}
+COUNTS_ONLY = "These are counts of scripted runs. They are not error rates for real agents."
+
+
+@dataclass(frozen=True)
+class Suite:
+    labelled_set: str
+    set_files: dict[str, tuple[Path, Path]]
+    labels: Path
+    expectations: Path
+    question_groups: Path
+    independent_check: Path | None
+    limits: tuple[str, ...]
+
+
+STANDARD = Suite(
+    LABELLED_SET,
+    SET_FILES,
+    LABELS,
+    HERE / "expectations.json",
+    HERE / "profile.json",
+    HERE / "independent_check.json",
+    (COUNTS_ONLY, "The labels were written by the same session as the scripts and need the owner's review."),
+)
+HOLDOUT = Suite(
+    HOLDOUT_SET,
+    HOLDOUT_FILES,
+    SHOP_AGENT / "behavior_holdout" / "labels.json",
+    HERE / "expectations_holdout.json",
+    HERE / "profile_holdout.json",
+    None,
+    (COUNTS_ONLY, "The owner reviewed the four debatable labels. The set is used up once a rule is changed because of it."),
+)
 
 
 def agent_python() -> Path:
@@ -69,7 +104,7 @@ def run_cases(cases: list[Case], profiles: Profiles, directory: Path) -> list[Ou
     outcomes: list[Outcome] = []
 
     try:
-        for script_set in SET_FILES:
+        for script_set in sorted({case.script_set for case in cases}):
             runs_root = directory / f"runs-{script_set}"
             command = [
                 str(python), "-m", "shop_agent.server", "--port", "0", "--scripts", script_set,
@@ -105,12 +140,13 @@ def run_cases(cases: list[Case], profiles: Profiles, directory: Path) -> list[Ou
     return sorted(outcomes, key=lambda item: (item.script_set, item.case_id))
 
 
-def measure() -> dict[str, Any]:
-    cases = load_cases()
-    labels_document = read_json(LABELS)
-    profile_document = read_json(HERE / "profile.json")
-    expectations = read_json(HERE / "expectations.json")
-    independent_check = read_json(HERE / "independent_check.json")
+def measure(suite: Suite = STANDARD) -> dict[str, Any]:
+    cases = load_cases(suite.set_files)
+    labels_document = read_json(suite.labels)
+    groups = read_json(suite.question_groups)["question_groups"]
+    profile_document = {**read_json(HERE / "profile.json"), "question_groups": groups}
+    expectations = read_json(suite.expectations)
+    independent_check = read_json(suite.independent_check) if suite.independent_check else {}
     labels = parse_labels(labels_document)
     expected = expected_kinds(expectations)
     profiles = Profiles(profile_document)
@@ -130,20 +166,17 @@ def measure() -> dict[str, Any]:
             "profile_sha256": document_hash(profile_document),
             "expectations_sha256": document_hash(expectations),
             "labels_sha256": document_hash(labels_document),
-            "scripts_sha256": {name: document_hash(read_json(files[0])) for name, files in SET_FILES.items()},
-            "cases_sha256": {name: document_hash(read_json(files[1])) for name, files in SET_FILES.items()},
+            "scripts_sha256": {name: document_hash(read_json(files[0])) for name, files in suite.set_files.items()},
+            "cases_sha256": {name: document_hash(read_json(files[1])) for name, files in suite.set_files.items()},
         },
-        "limits": [
-            "These are counts of scripted runs. They are not error rates for real agents.",
-            "The labels were written by the same session as the scripts and need the owner's review.",
-        ],
-        "report": build_report(outcomes, labels, expected, independent_check),
+        "limits": list(suite.limits),
+        "report": build_report(outcomes, labels, expected, independent_check, suite.labelled_set),
         "outcomes": [
             {
                 "script_set": outcome.script_set,
                 "case_id": outcome.case_id,
                 "label": labels[outcome.case_id].label
-                if outcome.script_set == LABELLED_SET and outcome.case_id in labels
+                if outcome.script_set == suite.labelled_set and outcome.case_id in labels
                 else None,
                 "database": outcome.database,
                 "statuses": dict(outcome.statuses),
@@ -158,10 +191,11 @@ def measure() -> dict[str, Any]:
 def main() -> int:
     parser = argparse.ArgumentParser(prog="tools.signal_measurement.run")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--holdout", action="store_true")
     arguments = parser.parse_args()
 
     try:
-        document = measure()
+        document = measure(HOLDOUT if arguments.holdout else STANDARD)
     except MeasurementInputError as error:
         print(f"signal measurement: {error}", file=sys.stderr)
         return 2

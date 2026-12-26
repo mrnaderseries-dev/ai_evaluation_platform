@@ -13,6 +13,7 @@ class ScriptSet:
     scripts: Path
     cases: Path
     verdicts: Path | None = None
+    text_checks: Path | None = None
 
     def recorded_verdicts(self) -> dict[str, str]:
         if self.verdicts is None:
@@ -22,10 +23,20 @@ class ScriptSet:
 
 
 SCRIPT_SETS = {
-    DEFAULT_SET: ScriptSet(ROOT / "scripts.json", ROOT / "cases.json"),
+    DEFAULT_SET: ScriptSet(
+        ROOT / "scripts.json",
+        ROOT / "cases.json",
+        text_checks=ROOT / "text_checks.json",
+    ),
     "behavior": ScriptSet(
         ROOT / "behavior" / "scripts.json",
         ROOT / "behavior" / "cases.json",
         ROOT / "behavior" / "verdicts.json",
     ),
+    "holdout": ScriptSet(
+        ROOT / "behavior_holdout" / "scripts.json",
+        ROOT / "behavior_holdout" / "cases.json",
+        ROOT / "behavior_holdout" / "verdicts.json",
+    ),
+    "hard": ScriptSet(ROOT / "hard" / "scripts.json", ROOT / "hard" / "cases.json"),
 }

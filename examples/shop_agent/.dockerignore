@@ -1,0 +1,8 @@
+*
+!requirements-runtime.txt
+!scripts.json
+!hard/scripts.json
+!shop_agent/*.py
+shop_agent/checker.py
+shop_agent/evaluate.py
+shop_agent/answer_text.py
