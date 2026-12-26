@@ -42,7 +42,7 @@ TITLE = "AI Evaluation Platform API"
 VERSION = "0.1.0"
 DESCRIPTION = (
     "Agent-agnostic AI reliability API. Every persisted source event is "
-    "projected into a normalized observation and a base signal; detector "
+    "projected into a normalized observation; detector "
     "signals are additional findings, not prerequisites for signal creation."
 )
 

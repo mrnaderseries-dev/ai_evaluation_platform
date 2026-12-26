@@ -66,6 +66,8 @@ EXPECTED_ROUTES: dict[EventType, RouteKind] = {
     EventType.CONTEXT_ASSEMBLED: RouteKind.CONTEXT,
     EventType.CONTEXT_RESOURCE_USED: RouteKind.CONTEXT,
     EventType.CONTEXT_UPDATED: RouteKind.CONTEXT,
+    EventType.MEMORY_READ: RouteKind.CONTEXT,
+    EventType.MEMORY_WRITTEN: RouteKind.CONTEXT,
 
     EventType.EVALUATION_COMPLETED: RouteKind.EVALUATION,
 
@@ -75,6 +77,8 @@ EXPECTED_ROUTES: dict[EventType, RouteKind] = {
     EventType.ANSWER_REVISED: RouteKind.BEHAVIOR,
     EventType.ABSTENTION: RouteKind.BEHAVIOR,
     EventType.BEHAVIOR_PATTERN_DETECTED: RouteKind.BEHAVIOR,
+    EventType.PLAN_CREATED: RouteKind.BEHAVIOR,
+    EventType.PLAN_CHANGED: RouteKind.BEHAVIOR,
 
     EventType.POLICY_CHECKED: RouteKind.AGENT_POLICY,
     EventType.POLICY_ALLOWED: RouteKind.AGENT_POLICY,

@@ -1,7 +1,7 @@
 from collections.abc import Iterable
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any
+from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic_core import PydanticCustomError
@@ -10,6 +10,7 @@ LEGACY_SCHEMA_VERSION = "1.0"
 PRODUCER_SCHEMA_VERSION = "1.1"
 LEGACY_PRODUCER = "legacy"
 CONTRACT_ERROR_TYPE = "event_contract"
+MAX_DERIVED_FROM = 50
 
 
 def contract_error(message: str) -> PydanticCustomError:
@@ -55,6 +56,11 @@ class EventType(str, Enum):
     RUN_STARTED = "run_started"
     RUN_COMPLETED = "run_completed"
     RUN_FAILED = "run_failed"
+
+    PLAN_CREATED = "plan_created"
+    PLAN_CHANGED = "plan_changed"
+    MEMORY_READ = "memory_read"
+    MEMORY_WRITTEN = "memory_written"
 
 
 class EvidenceBasis(str, Enum):
@@ -131,6 +137,7 @@ class AIEvent(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         validate_assignment=True,
+        hide_input_in_errors=True,
     )
 
     event_id: str = Field(..., min_length=1)
@@ -152,6 +159,9 @@ class AIEvent(BaseModel):
     evidence_basis: EvidenceBasis | None = None
     trace_id: str | None = Field(default=None, min_length=1, max_length=128)
     session_id: str | None = Field(default=None, min_length=1, max_length=128)
+    derived_from: list[Annotated[str, Field(min_length=1)]] | None = Field(
+        default=None, max_length=MAX_DERIVED_FROM
+    )
 
     @field_validator("timestamp")
     @classmethod
@@ -166,6 +176,22 @@ class AIEvent(BaseModel):
     @property
     def declares_producer(self) -> bool:
         return declares_producer(self.schema_version)
+
+    @model_validator(mode="after")
+    def derived_from_names_other_events_once(self) -> "AIEvent":
+        if self.derived_from is None:
+            return self
+
+        if not self.declares_producer:
+            raise contract_error(
+                f"derived_from needs schema {PRODUCER_SCHEMA_VERSION} or later"
+            )
+        if len(set(self.derived_from)) != len(self.derived_from):
+            raise contract_error("derived_from names an event more than once")
+        if self.event_id in self.derived_from:
+            raise contract_error("derived_from names the event itself")
+
+        return self
 
     @model_validator(mode="after")
     def producer_is_declared_from_schema_1_1(self) -> "AIEvent":

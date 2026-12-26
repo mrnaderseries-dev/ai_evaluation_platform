@@ -445,13 +445,11 @@ def test_ingestion_children_inherit_the_run_tenant(engine, seeded):
             )
         )
         observation_tenant = observation.tenant_id if observation else None
-        signal_tenant = signal.tenant_id if signal else None
 
     assert event_tenant == seeded["tenant_a"]
     assert observation is not None
     assert observation_tenant == seeded["tenant_a"]
-    assert signal is not None
-    assert signal_tenant == seeded["tenant_a"]
+    assert signal is None
 
 
 def test_a_parent_version_from_another_tenant_is_refused_as_not_found(

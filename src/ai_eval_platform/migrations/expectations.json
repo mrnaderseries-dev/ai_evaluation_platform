@@ -2618,5 +2618,60 @@
         "name": "ck_coverage_gap_occurrences_kind"
       }
     ]
+  },
+  "0026": {
+    "checksum": "8aac6710a849839435b532287d1a0a17a966a3650c8b8111873027024d251fe2",
+    "objects": [
+      {
+        "kind": "table",
+        "name": "coverage_gap_resolutions"
+      },
+      {
+        "kind": "column",
+        "table": "events",
+        "name": "derived_from"
+      },
+      {
+        "kind": "column",
+        "table": "runs",
+        "name": "event_count"
+      },
+      {
+        "kind": "column",
+        "table": "runs",
+        "name": "events_refused_by_limit"
+      },
+      {
+        "kind": "index",
+        "name": "ix_agent_profiles_newest"
+      },
+      {
+        "kind": "index",
+        "name": "ix_coverage_gap_occurrences_states"
+      },
+      {
+        "kind": "index",
+        "name": "ix_coverage_gap_resolutions_tenant_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_coverage_gap_resolutions_latest"
+      },
+      {
+        "kind": "constraint",
+        "table": "runs",
+        "name": "ck_runs_event_count"
+      },
+      {
+        "kind": "constraint",
+        "table": "coverage_gap_resolutions",
+        "name": "ck_coverage_gap_resolutions_kind"
+      },
+      {
+        "kind": "constraint",
+        "table": "coverage_gap_resolutions",
+        "name": "ck_coverage_gap_resolutions_resolution"
+      }
+    ]
   }
 }

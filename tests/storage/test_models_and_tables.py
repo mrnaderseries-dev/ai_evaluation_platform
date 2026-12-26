@@ -31,6 +31,7 @@ EXPECTED_TABLES = {
     "events",
     "agent_profiles",
     "coverage_gap_occurrences",
+    "coverage_gap_resolutions",
     "event_observations",
     "persisted_signals",
     "evidence_records",

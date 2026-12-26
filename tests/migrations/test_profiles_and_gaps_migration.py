@@ -31,12 +31,13 @@ def _expectations():
     return load_manifest(DEFAULT_MIGRATIONS_DIR / "expectations.json")[MIGRATION]
 
 
-def test_0025_follows_0024_is_the_latest_and_its_checksum_matches():
+def test_0025_follows_0024_and_its_checksum_matches():
     migration = _migration()
     versions = sorted(m.version for m in discover(DEFAULT_MIGRATIONS_DIR))
 
     assert migration.filename == "0025_agent_profiles_and_coverage_gaps.sql"
-    assert versions[-2:] == ["0024", MIGRATION]
+    position = versions.index(MIGRATION)
+    assert versions[position - 1 : position + 2] == ["0024", MIGRATION, "0026"]
     assert _expectations().checksum == read_migration(migration.path).checksum
 
 

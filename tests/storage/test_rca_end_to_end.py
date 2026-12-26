@@ -276,8 +276,8 @@ def _build_artifacts(session: Session):
     evidence_rows = EvidenceRepository(session).list_for_subject(
         "agent", "agent-1", domain="monitoring"
     )
-    # 2 event + 2 base-projection + 1 detector-signal evidence rows.
-    assert len(evidence_rows) == 5
+    # 2 event + 1 detector-signal evidence rows.
+    assert len(evidence_rows) == 3
     adapter = EvidenceAdapter(naive_timestamp_timezone=timezone.utc)
     records = adapter.adapt_many(evidence_rows)
     signal_records = [record for record in records if record.source == "signal"]

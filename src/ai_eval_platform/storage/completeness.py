@@ -25,6 +25,7 @@ TOOL_COMPLETED_WITHOUT_CALL = "TOOL_COMPLETED_WITHOUT_CALL"
 NUMBER_ABOVE_LAST = "NUMBER_ABOVE_LAST"
 SEQUENCE_MISSING = "SEQUENCE_MISSING"
 PRODUCER_MISSING = "PRODUCER_MISSING"
+EVENTS_REFUSED_BY_LIMIT = "EVENTS_REFUSED_BY_LIMIT"
 
 
 @dataclass(frozen=True)
@@ -50,7 +51,9 @@ def compute_completeness(events: Iterable[Any]) -> Completeness | None:
     return assess_completeness(events).value
 
 
-def assess_completeness(events: Iterable[Any]) -> CompletenessAssessment:
+def assess_completeness(
+    events: Iterable[Any], *, refused_by_limit: bool = False
+) -> CompletenessAssessment:
     items = list(events)
     numbers: dict[str, dict[int, set[str]]] = defaultdict(lambda: defaultdict(set))
 
@@ -58,7 +61,7 @@ def assess_completeness(events: Iterable[Any]) -> CompletenessAssessment:
         numbers[producer_of(event)][int(event.sequence_number)].add(str(event.event_id))
 
     contradictions: set[str] = set()
-    missing: set[str] = set()
+    missing: set[str] = {EVENTS_REFUSED_BY_LIMIT} if refused_by_limit else set()
 
     if _has_repeated_number(numbers):
         contradictions.add(SEQUENCE_REUSED)
@@ -133,6 +136,7 @@ def assess_completeness(events: Iterable[Any]) -> CompletenessAssessment:
 __all__ = [
     "Completeness",
     "CompletenessAssessment",
+    "EVENTS_REFUSED_BY_LIMIT",
     "MULTIPLE_RUN_STARTED",
     "SEQUENCE_REUSED",
     "assess_completeness",

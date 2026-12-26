@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+from typing import Any
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ai_eval_platform.evaluation.manifest import content_hash
 from ai_eval_platform.schemas.agent_profile import AgentProfile
 
+from .event_limits import RunLimits
 from .models import AgentProfileRecord, AgentVersion, new_id, utc_now
 from .repositories import (
     EntityNotFoundError,
@@ -15,8 +18,22 @@ from .repositories import (
 )
 
 
+def profile_content(profile: AgentProfile) -> dict[str, Any]:
+    content = profile.model_dump(mode="json")
+
+    for values, names in (
+        (content, ("adapter_version",)),
+        (content["limits"], ("max_events", "max_payload_bytes")),
+    ):
+        for name in names:
+            if values[name] is None:
+                del values[name]
+
+    return content
+
+
 def profile_content_hash(profile: AgentProfile) -> str:
-    return content_hash(profile.model_dump(mode="json"))
+    return content_hash(profile_content(profile))
 
 
 class AgentProfileConflictError(RepositoryError):
@@ -48,7 +65,7 @@ class AgentProfileRepository:
                 tenant_id=version.tenant_id,
                 agent_version_id=agent_version_id,
                 profile_version=profile.profile_version,
-                content=profile.model_dump(mode="json"),
+                content=profile_content(profile),
                 content_hash=digest,
                 created_at=utc_now(),
             )
@@ -82,7 +99,33 @@ class AgentProfileRepository:
 
     def latest_version(self, agent_version_id: str) -> str | None:
         return self.session.scalar(
-            select(AgentProfileRecord.profile_version)
+            self._newest(agent_version_id, AgentProfileRecord.profile_version)
+        )
+
+    def latest_versions(self, agent_version_id: str) -> tuple[str | None, str | None]:
+        row = self.session.execute(
+            self._newest(
+                agent_version_id,
+                AgentProfileRecord.profile_version,
+                AgentProfileRecord.content,
+            )
+        ).first()
+        return (None, None) if row is None else (row[0], row[1].get("adapter_version"))
+
+    def latest_limits(self, agent_version_id: str) -> RunLimits:
+        content = self.session.scalar(
+            self._newest(agent_version_id, AgentProfileRecord.content)
+        )
+        limits = (content or {}).get("limits") or {}
+        return RunLimits(
+            max_events=limits.get("max_events"),
+            max_payload_bytes=limits.get("max_payload_bytes"),
+        )
+
+    @staticmethod
+    def _newest(agent_version_id: str, *columns: Any) -> Any:
+        return (
+            select(*columns)
             .where(AgentProfileRecord.agent_version_id == agent_version_id)
             .order_by(
                 AgentProfileRecord.created_at.desc(),
@@ -111,5 +154,6 @@ class AgentProfileRepository:
 __all__ = [
     "AgentProfileConflictError",
     "AgentProfileRepository",
+    "profile_content",
     "profile_content_hash",
 ]

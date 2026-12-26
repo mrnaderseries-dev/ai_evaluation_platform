@@ -32,6 +32,7 @@ error, not a silent omission — an unmeasured requirement must fail, not pass.
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -49,6 +50,7 @@ from ai_eval_platform.schemas.events.common import (
 )
 from ai_eval_platform.schemas.events.lifecycle_events import StopReason
 
+from ai_eval_platform.storage.event_limits import EventLimitExceededError
 from ai_eval_platform.storage.coverage_gaps import (
     STAGE_AGENT_OUTPUT,
     GapKind,
@@ -364,6 +366,22 @@ def evaluators_from_environment(
         chat_model=chat_model_from_environment(environ),
         embedder=embedder_from_environment(environ),
     )
+
+
+def _store_within_limits(session: Any, item: Mapping[str, Any]) -> None:
+    try:
+        store(session, item, keep_payload=True)
+    except EventLimitExceededError as exc:
+        error = _refused_agent_steps(
+            EventContractViolation(
+                str(item.get("event_type")),
+                str(exc),
+                code=exc.code,
+                raw_payload=json.dumps(item, default=str).encode("utf-8"),
+            )
+        )
+        setattr(error, "refused_by_limit", True)
+        raise error from None
 
 
 def _refused_agent_steps(violation: EventContractViolation) -> EvaluationExecutionError:
@@ -972,10 +990,10 @@ class EvaluationPlanExecutor:
                     raise _refused_agent_steps(exc) from None
 
             for item in agent_documents:
-                store(session, item, keep_payload=True)
+                _store_within_limits(session, item)
 
             answer_id = new_id()
-            store(
+            _store_within_limits(
                 session,
                 document(
                     EventType.ANSWER_GENERATED.value,
@@ -996,7 +1014,6 @@ class EvaluationPlanExecutor:
                         else started_event_id(run_id)
                     ),
                 ),
-                keep_payload=True,
             )
 
             completed_at = self._clock()
@@ -1044,7 +1061,7 @@ class EvaluationPlanExecutor:
     ) -> None:
         try:
             with session_factory() as session:
-                fail_open_run(
+                closed = fail_open_run(
                     session,
                     run_id,
                     stop_reason=stop_reason,
@@ -1055,6 +1072,9 @@ class EvaluationPlanExecutor:
                     trace_id=trace_id,
                 )
                 refused_event = getattr(error, "refused_event", None)
+
+                if closed and getattr(error, "refused_by_limit", False):
+                    EventRepository(session).mark_limit_refusal(run_id)
 
                 if isinstance(refused_event, GapOccurrence):
                     run = session.get(Run, run_id)

@@ -86,6 +86,8 @@ class ProfileLimits(_Strict):
     max_time_seconds: float | None = Field(
         default=None, gt=0, allow_inf_nan=False, strict=True
     )
+    max_events: int | None = Field(default=None, ge=1, strict=True)
+    max_payload_bytes: int | None = Field(default=None, ge=1, strict=True)
 
 
 class FixedRunSettings(_Strict):
@@ -106,6 +108,7 @@ def _unique(names: Iterable[str], label: str) -> None:
 
 class AgentProfile(_Strict):
     profile_version: VersionName
+    adapter_version: VersionName | None = None
     visibility_level: VisibilityLevel
     capabilities: Capabilities = Capabilities()
     tools: tuple[ToolProfile, ...] = ()

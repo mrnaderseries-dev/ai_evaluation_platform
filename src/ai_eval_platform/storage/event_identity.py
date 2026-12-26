@@ -21,6 +21,7 @@ IDENTITY_FIELDS: tuple[str, ...] = (
     "evidence_basis",
     "trace_id",
     "session_id",
+    "derived_from",
     "payload",
 )
 

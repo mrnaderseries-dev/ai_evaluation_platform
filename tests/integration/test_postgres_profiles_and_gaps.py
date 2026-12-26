@@ -115,11 +115,23 @@ def test_the_chain_applies_from_empty_and_verifies():
         try:
             runner = MigrationRunner(engine, directory=DEFAULT_MIGRATIONS_DIR)
             applied = runner.upgrade().applied_versions
-            assert (len(applied), applied[0], applied[-1]) == (26, "0000", "0025")
+            assert (len(applied), applied[0], applied[-1]) == (27, "0000", "0026")
             assert runner.verify() == ()
             assert runner.upgrade().applied_versions == ()
         finally:
             engine.dispose()
+
+
+OLDER_ROWS = (
+    "INSERT INTO tenants (tenant_id, name, slug, status, created_at, updated_at) "
+    "VALUES ('t-1', 't-1', 't-1', 'active', now(), now())",
+    "INSERT INTO agents (agent_id, name, status, metadata, tenant_id, created_at, updated_at) "
+    "VALUES ('agent-t-1', 'agent-t-1', 'active', '{}', 't-1', now(), now())",
+    "INSERT INTO agent_versions (agent_version_id, agent_id, version, config, status, tenant_id, created_at, updated_at) "
+    "VALUES ('av-t-1', 'agent-t-1', '1.0', '{}', 'draft', 't-1', now(), now())",
+    "INSERT INTO runs (run_id, agent_id, agent_version_id, status, started_at, metadata, tenant_id, created_at, updated_at) "
+    "VALUES ('run-1', 'agent-t-1', 'av-t-1', 'running', now(), '{}', 't-1', now(), now())",
+)
 
 
 def test_an_upgrade_from_0024_keeps_existing_events_as_they_were(tmp_path):
@@ -137,7 +149,9 @@ def test_an_upgrade_from_0024_keeps_existing_events_as_they_were(tmp_path):
         engine = create_engine(url, future=True)
         try:
             assert MigrationRunner(engine, directory=older).upgrade().applied_versions[-1] == "0024"
-            seed(engine, "run-1")
+            with engine.begin() as connection:
+                for statement in OLDER_ROWS:
+                    connection.execute(text(statement))
             with engine.begin() as connection:
                 for number, name in enumerate(("run_started", "run_started", "model_called"), 1):
                     connection.execute(
@@ -148,11 +162,11 @@ def test_an_upgrade_from_0024_keeps_existing_events_as_they_were(tmp_path):
                         ),
                         {"id": f"old-{number}", "n": number, "name": name},
                     )
-                snapshot = "SELECT to_jsonb(e) - 'registration' FROM events e ORDER BY event_id"
+                snapshot = "SELECT to_jsonb(e) - 'registration' - 'derived_from' FROM events e ORDER BY event_id"
                 before = connection.execute(text(snapshot)).scalars().all()
 
             runner = MigrationRunner(engine, directory=DEFAULT_MIGRATIONS_DIR)
-            assert runner.upgrade().applied_versions == ("0025",)
+            assert runner.upgrade().applied_versions == ("0025", "0026")
             assert runner.verify() == ()
             with engine.connect() as connection:
                 assert connection.execute(text(snapshot)).scalars().all() == before

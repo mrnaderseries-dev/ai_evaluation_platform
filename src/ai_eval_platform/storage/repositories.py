@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections import Counter
+from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
 from typing import Any, TypeVar
 
@@ -687,6 +689,7 @@ def event_from_envelope(
         trace_id=getattr(envelope, "trace_id", None),
         session_id=getattr(envelope, "session_id", None),
         registration=getattr(envelope, "registration", None),
+        derived_from=getattr(envelope, "derived_from", None),
         payload=payload or {},
     )
 
@@ -699,6 +702,7 @@ class EventRepository:
     def create(self, event: Event) -> Event:
         self.session.add(event)
         self.session.flush()
+        self._count_stored([event])
         self._project_event_by_id(event.event_id)
         self._persist_event_evidence([event.event_id])
         return event
@@ -706,6 +710,7 @@ class EventRepository:
     def create_many(self, events: list[Event]) -> list[Event]:
         self.session.add_all(events)
         self.session.flush()
+        self._count_stored(events)
         for event in events:
             self._project_event_by_id(event.event_id)
         self._persist_event_evidence([event.event_id for event in events])
@@ -752,8 +757,16 @@ class EventRepository:
             .returning(Event.event_id)
         )
 
-        inserted = len(self.session.execute(statement).scalars().all())
+        stored_ids = set(self.session.execute(statement).scalars().all())
+        inserted = len(stored_ids)
         self.session.flush()
+        self._count_stored(
+            {
+                event.event_id: event
+                for event in events
+                if event.event_id in stored_ids
+            }.values()
+        )
 
         # Projection is coupled to the repository's event write path, not to
         # detector execution. Canonical stored rows are used on redelivery.
@@ -794,7 +807,9 @@ class EventRepository:
 
         Returns 1 when the event was inserted and 0 when the same ``event_id``
         with the same content was already stored. The same ``event_id`` with
-        different content raises ``EventIdentityConflictError``.
+        different content raises ``EventIdentityConflictError``. A new event
+        above a limit of the agent profile raises ``EventLimitExceededError``
+        before anything is written.
         """
         from .event_identity import (
             EventIdentityConflictError,
@@ -816,6 +831,7 @@ class EventRepository:
         event = event_from_envelope(
             envelope, sequence_number=sequence, payload=payload
         )
+        self._refuse_above_limits(event, envelope, payload)
         inserted = self.insert_ignore_duplicates([event])
 
         if inserted == 0:
@@ -840,6 +856,81 @@ class EventRepository:
 
         return inserted
 
+    def _refuse_above_limits(
+        self, event: Event, envelope: Any, payload: dict[str, Any] | None
+    ) -> None:
+        from .agent_profiles import AgentProfileRepository
+        from .event_limits import (
+            is_worker_lifecycle,
+            refuse_event_above_count,
+            refuse_large_payload,
+            sent_payload,
+        )
+
+        if is_worker_lifecycle(event):
+            return
+
+        run = self.session.get(Run, event.run_id)
+
+        if run is None or run.agent_version_id is None:
+            return
+
+        limits = AgentProfileRepository(self.session).latest_limits(
+            run.agent_version_id
+        )
+
+        if not limits.is_set:
+            return
+
+        already_stored = self.session.scalar(
+            select(Event.event_id).where(Event.event_id == event.event_id)
+        )
+
+        if already_stored is not None:
+            return
+
+        refuse_large_payload(event.run_id, sent_payload(envelope, payload), limits)
+        stored = self.session.scalar(
+            select(Run.event_count).where(Run.run_id == event.run_id)
+        )
+        refuse_event_above_count(event.run_id, limits, int(stored or 0))
+
+    def _count_stored(self, events: Iterable[Event]) -> None:
+        from .event_limits import is_worker_lifecycle
+
+        counts = Counter(
+            event.run_id for event in events if not is_worker_lifecycle(event)
+        )
+
+        for run_id in sorted(counts):
+            self.session.execute(
+                update(Run)
+                .where(Run.run_id == run_id)
+                .values(event_count=Run.event_count + counts[run_id])
+                .execution_options(synchronize_session=False)
+            )
+
+    def mark_limit_refusal(self, run_id: str) -> None:
+        """
+        Record that a limit refused an event of this run, so the run can never
+        be ``COMPLETE``. Runs in its own transaction after the refused insert
+        was rolled back; repeating it changes nothing.
+        """
+        from ai_eval_platform.schemas.events.lifecycle_events import (
+            FINAL_EVENT_TYPES,
+        )
+
+        self.lock_run(run_id)
+        marked = self.session.execute(
+            update(Run)
+            .where(Run.run_id == run_id, Run.events_refused_by_limit.is_(False))
+            .values(events_refused_by_limit=True)
+            .execution_options(synchronize_session=False)
+        )
+
+        if marked.rowcount and self._has_final(run_id, FINAL_EVENT_TYPES):
+            self.refresh_completeness(run_id)
+
     def lock_run(self, run_id: str) -> None:
         self.session.execute(
             select(Run.run_id)
@@ -863,7 +954,9 @@ class EventRepository:
             return None
 
         events = self.session.scalars(select(Event).where(Event.run_id == run_id))
-        assessed = assess_completeness(events)
+        assessed = assess_completeness(
+            events, refused_by_limit=run.events_refused_by_limit
+        )
         value = assessed.value.value if assessed.value else None
         return self._store_completeness(run, value, assessed.causes)
 
@@ -960,7 +1053,7 @@ class EventRepository:
             return None
 
         self.session.flush()
-        self.session.refresh(run, ["completeness"])
+        self.session.refresh(run, ["completeness", "events_refused_by_limit"])
         return run
 
     def _store_completeness(
@@ -1007,7 +1100,7 @@ class EventRepository:
         return self.session.scalar(statement) is not None
 
     def _project_event_by_id(self, event_id: str) -> None:
-        """Idempotently persist an event's Observation and base Signal."""
+        """Idempotently persist an event's Observation."""
         canonical_event = self.get(event_id)
         if canonical_event is None:
             raise RepositoryError(
@@ -1027,21 +1120,9 @@ class EventRepository:
             return
 
         from ..monitoring.observations.projector import project_event
-        from ..monitoring.persistence import signal_to_record
 
-        observation, base_signal = project_event(canonical_event, agent_id=run.agent_id)
+        observation, _ = project_event(canonical_event, agent_id=run.agent_id)
         self._persist_observation(observation, tenant_id=run.tenant_id)
-        record = signal_to_record(base_signal)
-        record = record.model_copy(
-            update={"dedupe_key": self._base_signal_dedupe_key(record)}
-        )
-        self._persist_base_signal(record, tenant_id=run.tenant_id)
-
-    @staticmethod
-    def _base_signal_dedupe_key(record: Any) -> str:
-        from ..monitoring.persistence import signal_dedupe_key
-
-        return signal_dedupe_key(record)
 
     def _persist_observation(
         self, observation: Any, *, tenant_id: str | None = None
@@ -1072,26 +1153,6 @@ class EventRepository:
         )
         self.session.execute(statement)
         self.session.flush()
-
-    def _persist_base_signal(
-        self, record: Any, *, tenant_id: str | None = None
-    ) -> None:
-        from ..monitoring_integration import persisted_signal_from_record
-
-        row = persisted_signal_from_record(record)
-        row.tenant_id = tenant_id
-        values = _signal_row(row)
-        statement = (
-            _dialect_insert(self.session)(PersistedSignal)
-            .values(values)
-            .on_conflict_do_nothing(index_elements=["signal_id"])
-        )
-        self.session.execute(statement)
-        self.session.flush()
-
-        from ..monitoring_integration import persist_signal_evidence
-
-        persist_signal_evidence(self.session, [row])
 
     def _persist_event_evidence(self, event_ids: list[str]) -> None:
         from ..monitoring_integration import persist_event_evidence

@@ -14,6 +14,8 @@ from ai_eval_platform.observability.metrics import record_event_processed
 from ai_eval_platform.observability.tracing import span
 from ai_eval_platform.schemas.events.common import AIEvent
 from ai_eval_platform.storage.coverage_gaps import RefusedEventLedger
+from ai_eval_platform.storage.event_limits import EventLimitExceededError
+from ai_eval_platform.storage.repositories import EventRepository
 
 from .delivery_classifier import DeliveryAction, DeliveryClassifier
 from .dlq import DeadLetterQueue, DlqPublishError, FailureInfo, FailureStage
@@ -297,8 +299,13 @@ class KafkaEventConsumer:
 
     def _process_event(self, event: AIEvent) -> None:
         
-        with self._session_factory() as session:
-            self._handler_factory(session).route(event)
+        try:
+            with self._session_factory() as session:
+                self._handler_factory(session).route(event)
+        except EventLimitExceededError as refusal:
+            with self._session_factory() as session:
+                EventRepository(session).mark_limit_refusal(refusal.run_id)
+            raise
 
     def _handle_validation_failure(
         self,

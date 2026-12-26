@@ -143,6 +143,7 @@ class Run(TenantOwnedMixin, Base, TimestampMixin):
             "('COMPLETE', 'INCOMPLETE', 'CONTRADICTORY', 'UNKNOWN')",
             name="ck_runs_completeness",
         ),
+        CheckConstraint("event_count >= 0", name="ck_runs_event_count"),
     )
 
     run_id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
@@ -163,6 +164,12 @@ class Run(TenantOwnedMixin, Base, TimestampMixin):
     trace_id: Mapped[str | None] = mapped_column(String(128), index=True)
     metadata_json: Mapped[dict[str, Any]] = mapped_column("metadata", JSON, nullable=False, default=dict)
     completeness: Mapped[str | None] = mapped_column(String(16))
+    event_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    events_refused_by_limit: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
 
     agent: Mapped[Agent] = relationship(back_populates="runs")
     agent_version: Mapped[AgentVersion | None] = relationship(back_populates="runs")
@@ -269,6 +276,7 @@ class Event(TenantOwnedMixin, Base):
     trace_id: Mapped[str | None] = mapped_column(String(128))
     session_id: Mapped[str | None] = mapped_column(String(128))
     registration: Mapped[str | None] = mapped_column(String(16))
+    derived_from: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True))
 
     run: Mapped[Run] = relationship(back_populates="events")
     parent_event: Mapped[Event | None] = relationship(remote_side=[event_id], back_populates="child_events")
@@ -284,6 +292,7 @@ class AgentProfileRecord(TenantOwnedMixin, Base):
     __table_args__ = (
         UniqueConstraint("agent_version_id", "profile_version", name="uq_agent_profiles_version"),
         CheckConstraint("length(content_hash) = 64", name="ck_agent_profiles_content_hash"),
+        Index("ix_agent_profiles_newest", "agent_version_id", "created_at", "profile_version"),
     )
 
     profile_id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
@@ -308,6 +317,7 @@ class CoverageGapOccurrence(TenantOwnedMixin, Base):
         ),
         Index("ix_coverage_gap_occurrences_totals", "tenant_id", "kind", "code"),
         Index("ix_coverage_gap_occurrences_run_id", "run_id"),
+        Index("ix_coverage_gap_occurrences_states", "agent_version_id", "kind", "code", "occurred_at"),
     )
 
     gap_id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
@@ -320,6 +330,34 @@ class CoverageGapOccurrence(TenantOwnedMixin, Base):
     run_id: Mapped[str | None] = mapped_column(String(64))
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
     source_key: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class CoverageGapResolution(TenantOwnedMixin, Base):
+    __tablename__ = "coverage_gap_resolutions"
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('EVENT_REFUSED', 'EVENT_UNREGISTERED', 'FIELD_MISSING', 'NOT_OBSERVABLE', "
+            "'RUN_INCOMPLETE', 'EVALUATION_REFUSED', 'RUN_CONTRADICTORY', 'UNEXPLAINED_FAILURE', "
+            "'TOOL_UNDECLARED', 'TOTALS_MISMATCH')",
+            name="ck_coverage_gap_resolutions_kind",
+        ),
+        CheckConstraint(
+            "resolution IN ('FIX_AGENT', 'FIX_ADAPTER', 'EXTEND_CONTRACT', 'CORRECT_REFUSAL', 'NOT_NOW')",
+            name="ck_coverage_gap_resolutions_resolution",
+        ),
+        Index("ix_coverage_gap_resolutions_latest", "agent_version_id", "kind", "code", "resolved_at"),
+    )
+
+    resolution_id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
+    agent_version_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_versions.agent_version_id", ondelete="RESTRICT"), nullable=False
+    )
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    code: Mapped[str] = mapped_column(String(128), nullable=False)
+    resolution: Mapped[str] = mapped_column(String(32), nullable=False)
+    reason: Mapped[str] = mapped_column(String(500), nullable=False)
+    resolved_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    resolved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
 
 class EventObservation(TenantOwnedMixin, Base):

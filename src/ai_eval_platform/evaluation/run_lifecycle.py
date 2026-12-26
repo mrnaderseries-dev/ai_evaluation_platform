@@ -19,6 +19,7 @@ from ai_eval_platform.schemas.events.common import (
 )
 from ai_eval_platform.schemas.events.lifecycle_events import (
     ERROR_TYPE_PATTERN,
+    WORKER_PRODUCER,
     StopReason,
 )
 from ai_eval_platform.storage.models import Event, Run
@@ -26,7 +27,6 @@ from ai_eval_platform.storage.repositories import EventRepository
 
 from .errors import EvaluationExecutionError
 
-WORKER_PRODUCER = "worker"
 PLATFORM_SYSTEM_ID = "ai-eval-platform"
 RUN_STATUS_RUNNING = "running"
 RUN_STATUS_COMPLETED = "completed"

@@ -18,6 +18,7 @@ from ai_eval_platform.evaluation.refusals import refusal_code_of
 from ai_eval_platform.observability.logging import log_event
 from ai_eval_platform.schemas.events.common import EventType
 from ai_eval_platform.schemas.events.context_events import ContextResource
+from ai_eval_platform.schemas.events.plan_memory_events import PlanStep
 
 from .agent_profiles import AgentProfileRepository
 from .completeness import Completeness
@@ -42,6 +43,11 @@ STAGE_EXECUTION = "execution"
 STAGE_AGENT_OUTPUT = "agent_output"
 NAMESPACED_TYPE_CODE = "NAMESPACED_TYPE"
 MAX_ID_LENGTH = 64
+NESTED_UNKNOWNS: dict[str, tuple[str, type[BaseModel]]] = {
+    EventType.CONTEXT_ASSEMBLED.value: ("resources", ContextResource),
+    EventType.PLAN_CREATED.value: ("steps", PlanStep),
+    EventType.PLAN_CHANGED.value: ("added_steps", PlanStep),
+}
 MAX_LOCK_WAIT = "2s"
 MAX_STATEMENT_TIME = "5s"
 
@@ -232,11 +238,13 @@ def declared_unknown_fields(event_type: str, payload: Any) -> tuple[str, ...]:
 
     names = _unknown_names(model, payload, event_type)
 
-    if event_type == EventType.CONTEXT_ASSEMBLED.value and isinstance(payload, dict):
-        for resource in payload.get("resources") or ():
-            names |= _unknown_names(
-                ContextResource, resource, f"{event_type}.resources"
-            )
+    nested = NESTED_UNKNOWNS.get(event_type)
+
+    if nested is not None and isinstance(payload, dict):
+        field, item_model = nested
+
+        for item in payload.get(field) or ():
+            names |= _unknown_names(item_model, item, f"{event_type}.{field}")
 
     return tuple(sorted(names))
 
@@ -280,13 +288,19 @@ def gaps_of_run(
     ]
 
 
+def _profile_versions(
+    session: Session, agent_version_id: str | None
+) -> tuple[str | None, str | None]:
+    if agent_version_id is None:
+        return None, None
+    return AgentProfileRepository(session).latest_versions(agent_version_id)
+
+
 def _of_run(
     session: Session, run: Run, occurrences: Iterable[GapOccurrence]
 ) -> list[GapOccurrence]:
-    profile_version = (
-        None
-        if run.agent_version_id is None
-        else AgentProfileRepository(session).latest_version(run.agent_version_id)
+    profile_version, adapter_version = _profile_versions(
+        session, run.agent_version_id
     )
     return [
         GapOccurrence(
@@ -298,6 +312,7 @@ def _of_run(
             tenant_id=run.tenant_id,
             agent_version_id=run.agent_version_id,
             profile_version=profile_version,
+            adapter_version=adapter_version,
         )
         for item in occurrences
     ]
@@ -438,6 +453,7 @@ def record_evaluation_refusal(
                 version = None
 
             known_id = None if version is None else version.agent_version_id
+            profile_version, adapter_version = _profile_versions(session, known_id)
             CoverageGapRepository(session).record(
                 [
                     GapOccurrence(
@@ -447,11 +463,8 @@ def record_evaluation_refusal(
                         source_key=source_key or new_id(),
                         tenant_id=tenant_id,
                         agent_version_id=known_id,
-                        profile_version=(
-                            None
-                            if known_id is None
-                            else AgentProfileRepository(session).latest_version(known_id)
-                        ),
+                        profile_version=profile_version,
+                        adapter_version=adapter_version,
                     )
                 ]
             )

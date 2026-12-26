@@ -69,6 +69,8 @@ class ContextEventHandler:
                 EventType.CONTEXT_ASSEMBLED
                 | EventType.CONTEXT_RESOURCE_USED
                 | EventType.CONTEXT_UPDATED
+                | EventType.MEMORY_READ
+                | EventType.MEMORY_WRITTEN
             ):
                 self._repository.insert_from_envelope(event)
 
@@ -93,6 +95,8 @@ class BehaviorEventHandler:
                 | EventType.ANSWER_REVISED
                 | EventType.ABSTENTION
                 | EventType.BEHAVIOR_PATTERN_DETECTED
+                | EventType.PLAN_CREATED
+                | EventType.PLAN_CHANGED
             ):
                 self._repository.insert_from_envelope(event)
 

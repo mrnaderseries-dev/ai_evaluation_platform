@@ -56,7 +56,7 @@ def _count(engine, model):
 
 
 def test_the_locked_types_and_payloads_are_unchanged():
-    assert len(EventType) == 29
+    assert len(EventType) == 33
     assert set(EVENT_MODELS) == set(EventType)
     assert UnregisteredEvent not in EVENT_MODELS.values()
 
@@ -125,7 +125,7 @@ def test_a_core_event_is_not_marked_and_still_projects(gap_engine):
     with Session(gap_engine) as session:
         assert session.get(Event, "m-1").registration is None
     assert _count(gap_engine, EventObservation) == 1
-    assert _count(gap_engine, PersistedSignal) == 1
+    assert _count(gap_engine, PersistedSignal) == 0
     assert _count(gap_engine, PersistedEvidenceRecord) >= 1
 
 

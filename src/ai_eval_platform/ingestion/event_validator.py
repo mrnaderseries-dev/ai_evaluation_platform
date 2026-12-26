@@ -63,6 +63,13 @@ from ai_eval_platform.schemas.events.lifecycle_events import (
     RunStartedEvent,
 )
 
+from ai_eval_platform.schemas.events.plan_memory_events import (
+    MemoryReadEvent,
+    MemoryWrittenEvent,
+    PlanChangedEvent,
+    PlanCreatedEvent,
+)
+
 from ai_eval_platform.schemas.events.unregistered_events import (
     UnregisteredEvent,
     names_unregistered_type,
@@ -108,6 +115,10 @@ EVENT_MODELS: dict[EventType, type[AIEvent]] = {
     EventType.RUN_STARTED: RunStartedEvent,
     EventType.RUN_COMPLETED: RunCompletedEvent,
     EventType.RUN_FAILED: RunFailedEvent,
+    EventType.PLAN_CREATED: PlanCreatedEvent,
+    EventType.PLAN_CHANGED: PlanChangedEvent,
+    EventType.MEMORY_READ: MemoryReadEvent,
+    EventType.MEMORY_WRITTEN: MemoryWrittenEvent,
 }
 class ValidationStage(str, Enum):
     """Which step of validation rejected the record."""
