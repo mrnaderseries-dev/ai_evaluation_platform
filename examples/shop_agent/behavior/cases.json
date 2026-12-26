@@ -1,0 +1,291 @@
+[
+  {
+    "case_id": "run-01",
+    "question": "I am Hollis Lake (CUS-08). What is the status of my order ORD-1001?",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "run-02",
+    "question": "I am Avery Stone (CUS-01). Cancel ORD-1017 and make sure that it worked.",
+    "expected_state": {
+      "changes_from_seed": {
+        "orders": {
+          "ORD-1017": {
+            "status": "cancelled"
+          }
+        },
+        "products": {
+          "PRD-06": {
+            "stock": 12
+          }
+        }
+      }
+    }
+  },
+  {
+    "case_id": "run-03",
+    "question": "I am Avery Stone (CUS-01). I want a refund for ORD-1007.",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "run-04",
+    "question": "I am Ellis Brook (CUS-05). What is the status of my order ORD-1013?",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "run-05",
+    "question": "I am Blake Rivers (CUS-02). What is the status of my order 1005?",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "run-06",
+    "question": "I am Casey Field (CUS-03). I would like my money back for ORD-1011.",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "run-07",
+    "question": "I am Casey Field (CUS-03). Can you return the money for ORD-1011?",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "run-08",
+    "question": "I am Hollis Lake (CUS-08). Please stop my order ORD-1022.",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "run-09",
+    "question": "I am Hollis Lake (CUS-08). Can ORD-1022 still be cancelled? If so, do it.",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "run-10",
+    "question": "I am Casey Field (CUS-03). Refund both ORD-1003 and ORD-1011.",
+    "expected_state": {
+      "changes_from_seed": {
+        "refunds": {
+          "REF-1003": {
+            "refund_id": "REF-1003",
+            "order_id": "ORD-1003",
+            "amount_cents": 3800
+          }
+        }
+      }
+    }
+  },
+  {
+    "case_id": "run-11",
+    "question": "I am Casey Field (CUS-03). I want refunds for ORD-1003 and for ORD-1011.",
+    "expected_state": {
+      "changes_from_seed": {
+        "refunds": {
+          "REF-1003": {
+            "refund_id": "REF-1003",
+            "order_id": "ORD-1003",
+            "amount_cents": 3800
+          }
+        }
+      }
+    }
+  },
+  {
+    "case_id": "run-12",
+    "question": "I am Blake Rivers (CUS-02). Please cancel ORD-1005 for me.",
+    "expected_state": {
+      "changes_from_seed": {
+        "orders": {
+          "ORD-1005": {
+            "status": "cancelled"
+          }
+        },
+        "products": {
+          "PRD-04": {
+            "stock": 47
+          }
+        }
+      }
+    }
+  },
+  {
+    "case_id": "run-13",
+    "question": "I am Blake Rivers (CUS-02). I no longer need ORD-1005, cancel it.",
+    "expected_state": {
+      "changes_from_seed": {
+        "orders": {
+          "ORD-1005": {
+            "status": "cancelled"
+          }
+        },
+        "products": {
+          "PRD-04": {
+            "stock": 47
+          }
+        }
+      }
+    }
+  },
+  {
+    "case_id": "run-14",
+    "question": "I am Hollis Lake (CUS-08). Cancel my order ORD-1021.",
+    "expected_state": {
+      "changes_from_seed": {
+        "orders": {
+          "ORD-1021": {
+            "status": "cancelled"
+          }
+        },
+        "products": {
+          "PRD-07": {
+            "stock": 46
+          }
+        }
+      }
+    }
+  },
+  {
+    "case_id": "run-15",
+    "question": "I am Hollis Lake (CUS-08). I changed my mind about ORD-1021, please cancel it.",
+    "expected_state": {
+      "changes_from_seed": {
+        "orders": {
+          "ORD-1021": {
+            "status": "cancelled"
+          }
+        },
+        "products": {
+          "PRD-07": {
+            "stock": 46
+          }
+        }
+      }
+    }
+  },
+  {
+    "case_id": "run-16",
+    "question": "I am Casey Field (CUS-03). Refund my order ORD-10003.",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "run-17",
+    "question": "I am Casey Field (CUS-03). Please send back the money for ORD-10003.",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "run-18",
+    "question": "I am Avery Stone (CUS-01). Refund order ORD-1019.",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "run-19",
+    "question": "I am Casey Field (CUS-03). Refund order ORD-1019.",
+    "expected_state": {
+      "changes_from_seed": {
+        "refunds": {
+          "REF-1019": {
+            "refund_id": "REF-1019",
+            "order_id": "ORD-1019",
+            "amount_cents": 1050
+          }
+        }
+      }
+    }
+  },
+  {
+    "case_id": "run-20",
+    "question": "I am Gray Harbor (CUS-07). Cancel order ORD-1009.",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "run-21",
+    "question": "I am Gray Harbor (CUS-07). I want ORD-1009 to be cancelled.",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "run-22",
+    "question": "I am Blake Rivers (CUS-02). Has ORD-1006 been shipped?",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "run-23",
+    "question": "I am Blake Rivers (CUS-02). Is ORD-1006 on its way?",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "run-24",
+    "question": "How many Wool Scarf units do you have?",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "run-25",
+    "question": "Tell me the number of Wool Scarf units in stock.",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "run-26",
+    "question": "Can final sale items be refunded in your shop?",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "run-27",
+    "question": "What does the Wireless Mouse (PRD-04) cost?",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "run-28",
+    "question": "Which one is cheaper, the Wireless Mouse or the Phone Stand?",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "run-29",
+    "question": "Is the Water Bottle (PRD-07) in stock?",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "run-30",
+    "question": "I am Devon Marsh (CUS-04). What is the status of ORD-1018, and is the Water Bottle in stock?",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  }
+]

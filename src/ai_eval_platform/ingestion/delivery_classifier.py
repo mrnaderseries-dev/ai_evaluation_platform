@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy.exc import IntegrityError
 
 from ai_eval_platform.storage.event_identity import EventIdentityConflictError
+from ai_eval_platform.storage.event_limits import EventLimitExceededError
 
 if TYPE_CHECKING:
     from .event_validator import ValidationFailure
@@ -103,6 +104,13 @@ class DeliveryClassifier:
                     "different content."
                 ),
                 code=EVENT_ID_CONFLICT_CODE,
+            )
+
+        if isinstance(error, EventLimitExceededError):
+            return DeliveryDecision(
+                DeliveryAction.DLQ,
+                "The event is above a limit of the agent profile.",
+                code=error.code,
             )
 
         if isinstance(error, IntegrityError):

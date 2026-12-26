@@ -45,6 +45,7 @@ from ai_eval_platform.evaluation.metric_semantics import (
     semantics_for,
     value_outside_declared_bounds,
 )
+from ai_eval_platform.evaluation.refusals import RefusalCode, refusal_code_of, refused
 from ai_eval_platform.ingestion.outbox import (
     decision_event_topic,
     release_decision_event,
@@ -65,6 +66,10 @@ from ai_eval_platform.policy.engine import (
     evaluate_release_policy,
     rules_content_hash,
     serialize_findings,
+)
+from ai_eval_platform.storage.coverage_gaps import (
+    STAGE_EXECUTION,
+    record_evaluation_refusal,
 )
 from ai_eval_platform.storage.models import (
     DatasetVersion,
@@ -423,6 +428,17 @@ class ReleaseEvaluationService:
         *,
         idempotency_key: str | None = None,
     ) -> PersistedPlanExecution:
+        try:
+            return self._execute_plan(plan_id, idempotency_key=idempotency_key)
+        except Exception as error:
+            record_evaluation_refusal(
+                self._session_factory, error, stage=STAGE_EXECUTION, plan_id=plan_id
+            )
+            raise
+
+    def _execute_plan(
+        self, plan_id: str, *, idempotency_key: str | None
+    ) -> PersistedPlanExecution:
         if idempotency_key is not None:
             with self._session_factory() as session:
                 existing = PersistedPlanExecutionRepository(
@@ -735,6 +751,30 @@ class ReleaseEvaluationService:
         the immutable basis of a decision, so changing the evidence behind it
         would silently rewrite the decision. Such a run needs a new execution.
         """
+        try:
+            return self._resume_execution(execution_id)
+        except Exception as error:
+            record_evaluation_refusal(
+                self._session_factory,
+                error,
+                stage=STAGE_EXECUTION,
+                source_key=execution_id,
+                plan_id=self._plan_id_of(execution_id, error),
+            )
+            raise
+
+    def _plan_id_of(self, execution_id: str, error: BaseException) -> str | None:
+        if refusal_code_of(error) is None:
+            return None
+
+        try:
+            with self._session_factory() as session:
+                row = PersistedPlanExecutionRepository(session).get(execution_id)
+                return None if row is None else str(row.plan_id)
+        except Exception:
+            return None
+
+    def _resume_execution(self, execution_id: str) -> ReleaseResult:
         with self._session_factory() as session:
             execution = PersistedPlanExecutionRepository(session).get_required(
                 execution_id
@@ -785,19 +825,26 @@ class ReleaseEvaluationService:
             )
 
         with self._session_factory() as session:
-            pinned_rules = self._load_pinned_rules(
-                session,
-                policy_version=matrix.policy_version,
-                policy_content_hash=matrix.policy_content_hash,
-            )
+            try:
+                pinned_rules = self._load_pinned_rules(
+                    session,
+                    policy_version=matrix.policy_version,
+                    policy_content_hash=matrix.policy_content_hash,
+                )
+            except PinnedPolicyError as exc:
+                refused(exc, RefusalCode.POLICY_NOT_PINNED)
+                raise
 
         if plan.policy_version != pinned_rules.policy_version:
-            raise PinnedPolicyError(
-                f"Plan '{plan.plan_id}' was produced under policy version "
-                f"'{plan.policy_version}' but execution '{execution_id}' is "
-                f"pinned to persisted policy version "
-                f"'{pinned_rules.policy_version}'; it cannot be resumed.",
-                requirement="matrix.policy_version",
+            raise refused(
+                PinnedPolicyError(
+                    f"Plan '{plan.plan_id}' was produced under policy version "
+                    f"'{plan.policy_version}' but execution '{execution_id}' is "
+                    f"pinned to persisted policy version "
+                    f"'{pinned_rules.policy_version}'; it cannot be resumed.",
+                    requirement="matrix.policy_version",
+                ),
+                RefusalCode.POLICY_NOT_PINNED,
             )
 
         attempt_token: int
@@ -1028,16 +1075,22 @@ class ReleaseEvaluationService:
     def _require_release_eligible_plan(plan: EvaluationPlan) -> None:
        
         if plan.status != "ready":
-            raise ReleaseExecutionError(
-                f"Plan '{plan.plan_id}' is not eligible for release execution: "
-                f"status is '{plan.status}', expected 'ready'."
+            raise refused(
+                ReleaseExecutionError(
+                    f"Plan '{plan.plan_id}' is not eligible for release execution: "
+                    f"status is '{plan.status}', expected 'ready'."
+                ),
+                RefusalCode.PLAN_NOT_READY,
             )
 
         if plan.coverage_gaps:
             gap_ids = sorted({gap.requirement_id for gap in plan.coverage_gaps})
-            raise ReleaseExecutionError(
-                f"Plan '{plan.plan_id}' has uncovered requirements and cannot be "
-                "used for a release decision: " + ", ".join(gap_ids)
+            raise refused(
+                ReleaseExecutionError(
+                    f"Plan '{plan.plan_id}' has uncovered requirements and cannot be "
+                    "used for a release decision: " + ", ".join(gap_ids)
+                ),
+                RefusalCode.PLAN_HAS_COVERAGE_GAPS,
             )
 
     def _pin_policy_version(self, plan: EvaluationPlan) -> str:
@@ -1051,32 +1104,43 @@ class ReleaseEvaluationService:
         expected_hash = rules_content_hash(self._rules)
 
         if plan.policy_version != self._rules.policy_version:
-            raise ReleaseExecutionError(
-                f"Plan '{plan.plan_id}' was produced under policy version "
-                f"'{plan.policy_version}' but this release service runs "
-                f"'{self._rules.policy_version}'; execution is refused before "
-                "any evaluation work starts."
+            raise refused(
+                ReleaseExecutionError(
+                    f"Plan '{plan.plan_id}' was produced under policy version "
+                    f"'{plan.policy_version}' but this release service runs "
+                    f"'{self._rules.policy_version}'; execution is refused before "
+                    "any evaluation work starts."
+                ),
+                RefusalCode.POLICY_NOT_PINNED,
             )
 
         refusal = case_outcome_metric_refusal(plan, self._rules)
         if refusal is not None:
-            raise ReleaseExecutionError(refusal)
+            raise refused(
+                ReleaseExecutionError(refusal), RefusalCode.METRIC_NEEDS_CASE_OUTCOMES
+            )
 
         with self._session_factory() as session:
             try:
                 persisted = ensure_policy_version(session, self._rules)
             except ValueError as exc:
-                raise ReleaseExecutionError(
-                    f"Policy version '{self._rules.policy_version}' could not "
-                    f"be pinned before execution: {exc}"
+                raise refused(
+                    ReleaseExecutionError(
+                        f"Policy version '{self._rules.policy_version}' could not "
+                        f"be pinned before execution: {exc}"
+                    ),
+                    RefusalCode.POLICY_NOT_PINNED,
                 ) from exc
 
             if persisted.content_hash != expected_hash:
-                raise ReleaseExecutionError(
-                    f"Policy version '{self._rules.policy_version}' is "
-                    f"persisted with content hash {persisted.content_hash!r} "
-                    f"but the running rules hash to {expected_hash!r}; "
-                    "execution is refused."
+                raise refused(
+                    ReleaseExecutionError(
+                        f"Policy version '{self._rules.policy_version}' is "
+                        f"persisted with content hash {persisted.content_hash!r} "
+                        f"but the running rules hash to {expected_hash!r}; "
+                        "execution is refused."
+                    ),
+                    RefusalCode.POLICY_NOT_PINNED,
                 )
 
         return expected_hash

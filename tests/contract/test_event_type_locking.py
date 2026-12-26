@@ -38,6 +38,12 @@ from ai_eval_platform.schemas.events.lifecycle_events import (
     RunFailedEvent,
     RunStartedEvent,
 )
+from ai_eval_platform.schemas.events.plan_memory_events import (
+    MemoryReadEvent,
+    MemoryWrittenEvent,
+    PlanChangedEvent,
+    PlanCreatedEvent,
+)
 from ai_eval_platform.schemas.events.policy_events import (
     HumanReviewRequestedEvent,
     PolicyAllowedEvent,
@@ -77,12 +83,22 @@ LOCKED_EVENT_TYPES = frozenset(
         EventType.RUN_STARTED,
         EventType.RUN_COMPLETED,
         EventType.RUN_FAILED,
+        EventType.PLAN_CREATED,
+        EventType.PLAN_CHANGED,
+        EventType.MEMORY_READ,
+        EventType.MEMORY_WRITTEN,
     }
 )
 
-LOCKED_EVENT_TYPE_COUNT = 29
+LOCKED_EVENT_TYPE_COUNT = 33
 
 LIFECYCLE_CLASSES = (RunStartedEvent, RunCompletedEvent, RunFailedEvent)
+PLAN_AND_MEMORY_CLASSES = (
+    PlanCreatedEvent,
+    PlanChangedEvent,
+    MemoryReadEvent,
+    MemoryWrittenEvent,
+)
 
 
 def test_the_locked_event_type_set_is_explicit_and_complete():
@@ -102,7 +118,7 @@ def base_fields(cls=None) -> dict:
         "run_id": "run-001",
         "timestamp": datetime.now(timezone.utc),
     }
-    if cls in LIFECYCLE_CLASSES:
+    if cls in LIFECYCLE_CLASSES + PLAN_AND_MEMORY_CLASSES:
         fields.update(
             schema_version="1.1", producer_id="worker", evidence_basis="OBSERVED"
         )
@@ -139,6 +155,10 @@ CASES = [
     (RunStartedEvent, EventType.RUN_STARTED, {}),
     (RunCompletedEvent, EventType.RUN_COMPLETED, {"stop_reason": "COMPLETED"}),
     (RunFailedEvent, EventType.RUN_FAILED, {"stop_reason": "AGENT_ERROR"}),
+    (PlanCreatedEvent, EventType.PLAN_CREATED, {"plan_id": "p", "steps": []}),
+    (PlanChangedEvent, EventType.PLAN_CHANGED, {"plan_id": "p", "added_steps": [], "removed_step_ids": [], "reordered_step_ids": [], "reason": "r"}),
+    (MemoryReadEvent, EventType.MEMORY_READ, {"memory_key": "k", "source": "s", "age_seconds": 0, "found": True}),
+    (MemoryWrittenEvent, EventType.MEMORY_WRITTEN, {"memory_key": "k", "source": "s", "replaced": False}),
 ]
 
 

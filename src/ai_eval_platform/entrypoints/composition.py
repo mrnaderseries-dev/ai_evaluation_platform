@@ -43,6 +43,7 @@ from ai_eval_platform.ingestion.handler import (
     ContextEventHandler,
     EvaluationEventHandler,
     ExecutionEventHandler,
+    UnregisteredEventHandler,
 )
 from ai_eval_platform.ingestion.kafka_consumer import KafkaEventConsumer
 from ai_eval_platform.ingestion.kafka_record import KafkaRecord
@@ -55,6 +56,7 @@ from ai_eval_platform.storage.postgres import (
     dispose_engine,
     session_scope,
 )
+from ai_eval_platform.storage.coverage_gaps import RefusedEventLedger
 from ai_eval_platform.storage.repositories import EventRepository
 
 if TYPE_CHECKING:
@@ -215,6 +217,7 @@ def _handler_factory(session: Any) -> Any:
         behavior_handler=BehaviorEventHandler(repository),
         evaluation_handler=EvaluationEventHandler(repository),
         agent_policy_handler=AgentPolicyEventHandler(repository),
+        unregistered_handler=UnregisteredEventHandler(repository),
     )
 
 
@@ -381,6 +384,7 @@ def build_event_consumer(settings: KafkaSettings) -> EventConsumerRuntime:
             ),
             retry_publisher=RetryPublisher(producer, settings.retry_topic),
             dlq=DeadLetterQueue(producer, settings.dlq_topic),
+            refused_events=RefusedEventLedger(session_scope),
         )
 
         return EventConsumerRuntime(
@@ -430,6 +434,7 @@ def build_retry_consumer(settings: KafkaSettings) -> RetryConsumerRuntime:
             main_topic=settings.input_topic,
             dlq_topic=settings.dlq_topic,
             max_attempts=settings.retry_max_attempts,
+            refused_events=RefusedEventLedger(session_scope),
         )
 
         return RetryConsumerRuntime(

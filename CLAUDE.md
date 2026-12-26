@@ -89,7 +89,7 @@ Implemented in the current tree:
 
 - evaluation worker runtime (`ai-eval-platform-evaluation-worker`) with pending job claiming, per-attempt lease renewal, retry scheduling and lease-token fencing;
 - durable pending-job boundary for API-triggered evaluations (`POST /evaluations/trigger` → pending row → worker);
-- 21 packaged SQL migrations (`0000`–`0020`), the migration runner and the tenancy-admin CLI;
+- 27 packaged SQL migrations (`0000`–`0026`), the migration runner and the tenancy-admin CLI;
 - statistical release gate (decision semantics 3.0.0: `statistics/paired_gate.py`, `policy/statistical_gate.py`, `release/statistical_gate.py`, evidence table from migration `0020`), wired into the release service but used only when the pinned ruleset configures `statistical_gate` (`AI_EVAL_POLICY_STATISTICAL_GATE` with `AI_EVAL_POLICY_VERSION`); it is not enabled by default, and without it decisions stay on 2.0.0;
 - `HttpAgentInvoker` production HTTP transport for the agent under evaluation.
 

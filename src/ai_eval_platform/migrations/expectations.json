@@ -2555,5 +2555,123 @@
         "name": "uq_event_run_sequence"
       }
     ]
+  },
+  "0025": {
+    "checksum": "08249eadf94d6053589dd540dd0dfb286a07bc934da4e6de923069c572d62f4d",
+    "objects": [
+      {
+        "kind": "table",
+        "name": "agent_profiles"
+      },
+      {
+        "kind": "table",
+        "name": "coverage_gap_occurrences"
+      },
+      {
+        "kind": "column",
+        "table": "events",
+        "name": "registration"
+      },
+      {
+        "kind": "index",
+        "name": "ix_events_run_started"
+      },
+      {
+        "kind": "index",
+        "name": "ix_agent_profiles_tenant_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_coverage_gap_occurrences_tenant_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_coverage_gap_occurrences_totals"
+      },
+      {
+        "kind": "index",
+        "name": "ix_coverage_gap_occurrences_run_id"
+      },
+      {
+        "kind": "constraint",
+        "table": "events",
+        "name": "ck_events_registration"
+      },
+      {
+        "kind": "constraint",
+        "table": "agent_profiles",
+        "name": "uq_agent_profiles_version"
+      },
+      {
+        "kind": "constraint",
+        "table": "agent_profiles",
+        "name": "ck_agent_profiles_content_hash"
+      },
+      {
+        "kind": "constraint",
+        "table": "coverage_gap_occurrences",
+        "name": "uq_coverage_gap_occurrences_source"
+      },
+      {
+        "kind": "constraint",
+        "table": "coverage_gap_occurrences",
+        "name": "ck_coverage_gap_occurrences_kind"
+      }
+    ]
+  },
+  "0026": {
+    "checksum": "8aac6710a849839435b532287d1a0a17a966a3650c8b8111873027024d251fe2",
+    "objects": [
+      {
+        "kind": "table",
+        "name": "coverage_gap_resolutions"
+      },
+      {
+        "kind": "column",
+        "table": "events",
+        "name": "derived_from"
+      },
+      {
+        "kind": "column",
+        "table": "runs",
+        "name": "event_count"
+      },
+      {
+        "kind": "column",
+        "table": "runs",
+        "name": "events_refused_by_limit"
+      },
+      {
+        "kind": "index",
+        "name": "ix_agent_profiles_newest"
+      },
+      {
+        "kind": "index",
+        "name": "ix_coverage_gap_occurrences_states"
+      },
+      {
+        "kind": "index",
+        "name": "ix_coverage_gap_resolutions_tenant_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_coverage_gap_resolutions_latest"
+      },
+      {
+        "kind": "constraint",
+        "table": "runs",
+        "name": "ck_runs_event_count"
+      },
+      {
+        "kind": "constraint",
+        "table": "coverage_gap_resolutions",
+        "name": "ck_coverage_gap_resolutions_kind"
+      },
+      {
+        "kind": "constraint",
+        "table": "coverage_gap_resolutions",
+        "name": "ck_coverage_gap_resolutions_resolution"
+      }
+    ]
   }
 }

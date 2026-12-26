@@ -63,6 +63,7 @@ from pydantic import ValidationError
 from .kafka_record import KafkaRecord
 from .producer import ConfirmedProducer, PublishError, TopicPosition
 from ai_eval_platform.observability.tracing import inject_headers
+from ai_eval_platform.storage.coverage_gaps import RefusedEventLedger
 
 from .retry_publisher import RETRY_SCHEMA_VERSION, RetryRecord
 
@@ -110,6 +111,7 @@ class RetryDispatcher:
         dlq_topic: str,
         max_attempts: int,
         clock: Callable[[], datetime] | None = None,
+        refused_events: RefusedEventLedger | None = None,
     ) -> None:
         if max_attempts < 1:
             raise ValueError("max_attempts must be at least 1")
@@ -125,6 +127,7 @@ class RetryDispatcher:
         self._dlq_topic = dlq_topic
         self._max_attempts = max_attempts
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._refused_events = refused_events
 
     # ------------------------------------------------------------------
     # parsing and pure decisions
@@ -282,7 +285,19 @@ class RetryDispatcher:
                 f"Retry budget exhausted at attempt {retry_record.attempt}."
             ),
             attempt=retry_record.attempt,
+            refused=retry_record,
         )
+
+    @staticmethod
+    def _refused_bytes(record: KafkaRecord, refused: RetryRecord | None) -> bytes:
+        if refused is None:
+            return record.value
+
+        try:
+            return refused.original_bytes()
+        except ValueError:
+            return record.value
+
     def _dead_letter(
         self,
         *,
@@ -291,6 +306,7 @@ class RetryDispatcher:
         code: str,
         error: BaseException,
         attempt: int | None,
+        refused: RetryRecord | None = None,
     ) -> DispatchOutcome:
         message = (str(error) or type(error).__name__)[:MAX_DLQ_MESSAGE_CHARS]
 
@@ -345,6 +361,11 @@ class RetryDispatcher:
                 record_position=record.position,
                 attempt=attempt,
                 reason=f"DLQ publish failed: {exc}",
+            )
+
+        if self._refused_events is not None:
+            self._refused_events.record(
+                self._refused_bytes(record, refused), code=code, stage=stage
             )
 
         logger.warning(

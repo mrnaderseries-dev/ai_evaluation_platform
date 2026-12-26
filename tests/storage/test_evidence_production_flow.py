@@ -140,6 +140,23 @@ def test_signal_evidence_is_persisted_and_event_evidence_is_compatible(session):
     assert repo.get(signal_to_evidence_record(persisted_signal).evidence_id).source == "signal"
     assert repo.get(event_record.evidence_id).source == "event"
 
+    later = PersistedSignal(
+        signal_id="signal-3",
+        origin="detector",
+        source_event_id="evt-1",
+        agent_id="agent-1",
+        signal_type="repeated_tool_usage",
+        scope="run",
+        run_id="run-1",
+        detected_at=persisted_signal.detected_at + timedelta(seconds=1),
+        payload={"tool_name": "search", "occurrence_count": 3, "sequence": ["search"] * 3},
+        payload_type="RepeatedToolUsagePayload",
+        detector_name="pattern",
+        dedupe_key="dedupe-3",
+    )
+    PersistedSignalRepository(session).insert_ignore_duplicates([later])
+    assert persist_signal_evidence(session, [later]) == 1
+
     result = RelationshipAnalysisService(session).analyze_subject(
         domain="monitoring",
         subject_type="agent",

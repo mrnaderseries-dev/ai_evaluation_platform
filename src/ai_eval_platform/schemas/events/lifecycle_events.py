@@ -7,6 +7,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from .common import AIEvent, EventType, PRODUCER_SCHEMA_VERSION, contract_error
 
+WORKER_PRODUCER = "worker"
+
 ERROR_TYPE_PATTERN = r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$"
 
 INPUT_TEXT_DATA_CLASSES = frozenset({"SYNTHETIC", "PUBLIC"})
@@ -304,4 +306,5 @@ __all__ = [
     "RunStartedEvent",
     "RunStartedPayload",
     "StopReason",
+    "WORKER_PRODUCER",
 ]

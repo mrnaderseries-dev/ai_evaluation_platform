@@ -37,7 +37,7 @@ def postgres_sessions():
         engine = create_engine(url, future=True)
         result = MigrationRunner(engine).upgrade()
         assert result.applied_versions == tuple(m.version for m in discover(DEFAULT_MIGRATIONS_DIR))
-        assert result.applied_versions[-1] == "0024"
+        assert result.applied_versions[-1] == "0026"
         engine.dispose()
         factory = SessionFactory(url)
         try:

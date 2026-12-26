@@ -19,6 +19,7 @@ from ai_eval_platform.schemas.events.common import (
 )
 from ai_eval_platform.schemas.events.lifecycle_events import (
     ERROR_TYPE_PATTERN,
+    WORKER_PRODUCER,
     StopReason,
 )
 from ai_eval_platform.storage.models import Event, Run
@@ -26,7 +27,6 @@ from ai_eval_platform.storage.repositories import EventRepository
 
 from .errors import EvaluationExecutionError
 
-WORKER_PRODUCER = "worker"
 PLATFORM_SYSTEM_ID = "ai-eval-platform"
 RUN_STATUS_RUNNING = "running"
 RUN_STATUS_COMPLETED = "completed"
@@ -39,9 +39,14 @@ _TRACEPARENT = re.compile(r"^[0-9a-f]{2}-([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}
 
 
 class EventContractViolation(ValueError):
-    def __init__(self, event_type: str, message: str) -> None:
+    def __init__(
+        self, event_type: str, message: str, *, code: str, raw_payload: bytes
+    ) -> None:
         super().__init__(f"{event_type} breaks the event contract: {message}")
         self.event_type = event_type
+        self.reason = message
+        self.code = code
+        self.raw_payload = raw_payload
 
 
 def agent_producer(agent_id: str) -> str:
@@ -92,7 +97,12 @@ def validated_event(document: Mapping[str, Any]) -> Any:
     result = _VALIDATOR.validate(raw)
 
     if not isinstance(result, ValidationSuccess):
-        raise EventContractViolation(str(document.get("event_type")), result.message)
+        raise EventContractViolation(
+            str(document.get("event_type")),
+            result.message,
+            code=result.code.value,
+            raw_payload=raw,
+        )
 
     return result.event
 

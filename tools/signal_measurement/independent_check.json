@@ -1,0 +1,27 @@
+{
+  "source": "The owner's briefs for parts C and D. Signals that an independent check expects.",
+  "behavior": {
+    "behavior.loop": [
+      "run-01",
+      "run-03"
+    ],
+    "behavior.continued_after_bad_result": [
+      "run-03",
+      "run-06",
+      "run-07",
+      "run-08",
+      "run-10",
+      "run-11",
+      "run-14",
+      "run-16",
+      "run-17"
+    ]
+  },
+  "default": {
+    "behavior.continued_after_bad_result": [
+      "refuse_second_refund",
+      "unknown_order",
+      "refund_tool_fails"
+    ]
+  }
+}

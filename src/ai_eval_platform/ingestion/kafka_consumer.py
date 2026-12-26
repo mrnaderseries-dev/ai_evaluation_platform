@@ -13,6 +13,9 @@ from ai_eval_platform.observability.logging import (
 from ai_eval_platform.observability.metrics import record_event_processed
 from ai_eval_platform.observability.tracing import span
 from ai_eval_platform.schemas.events.common import AIEvent
+from ai_eval_platform.storage.coverage_gaps import RefusedEventLedger
+from ai_eval_platform.storage.event_limits import EventLimitExceededError
+from ai_eval_platform.storage.repositories import EventRepository
 
 from .delivery_classifier import DeliveryAction, DeliveryClassifier
 from .dlq import DeadLetterQueue, DlqPublishError, FailureInfo, FailureStage
@@ -114,6 +117,7 @@ class KafkaEventConsumer:
         retry_policy: RetryPolicy,
         retry_publisher: RetryPublisher,
         dlq: DeadLetterQueue,
+        refused_events: RefusedEventLedger | None = None,
         config: ConsumerConfig | None = None,
         clock: Callable[[], datetime] | None = None,
         sleeper: Callable[[float], None] | None = None,
@@ -127,6 +131,7 @@ class KafkaEventConsumer:
         self._retry_policy = retry_policy
         self._retry_publisher = retry_publisher
         self._dlq = dlq
+        self._refused_events = refused_events
         self._config = config or ConsumerConfig()
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._sleeper = sleeper or time.sleep
@@ -294,8 +299,13 @@ class KafkaEventConsumer:
 
     def _process_event(self, event: AIEvent) -> None:
         
-        with self._session_factory() as session:
-            self._handler_factory(session).route(event)
+        try:
+            with self._session_factory() as session:
+                self._handler_factory(session).route(event)
+        except EventLimitExceededError as refusal:
+            with self._session_factory() as session:
+                EventRepository(session).mark_limit_refusal(refusal.run_id)
+            raise
 
     def _handle_validation_failure(
         self,
@@ -441,6 +451,9 @@ class KafkaEventConsumer:
                 attempt=attempt,
                 reason=f"DLQ publish failed: {exc}",
             )
+
+        if self._refused_events is not None:
+            self._refused_events.record(record.value, code=code, stage=stage.value)
 
         self._commit(record)
         logger.warning(

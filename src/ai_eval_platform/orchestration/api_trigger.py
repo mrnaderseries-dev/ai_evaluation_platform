@@ -57,12 +57,17 @@ from ai_eval_platform.policy.engine import (
     ensure_policy_version,
     rules_content_hash,
 )
+from ai_eval_platform.evaluation.refusals import RefusalCode, refused
 from ai_eval_platform.release.domain import ReleaseResult
 from ai_eval_platform.release.matrix import ComponentStatus, build_expected_matrix
 from ai_eval_platform.release.plan_admission import case_outcome_metric_refusal
 from ai_eval_platform.release.service import (
     DEFAULT_LEASE_TTL,
     ReleaseEvaluationService,
+)
+from ai_eval_platform.storage.coverage_gaps import (
+    STAGE_TRIGGER,
+    record_evaluation_refusal,
 )
 from ai_eval_platform.storage.models import (
     Agent,
@@ -101,6 +106,10 @@ _DATASET_COVERAGE_KEYS = (
 
 class TriggerNotReady(RuntimeError):
     """The version cannot start an evaluation, and the reason is reportable."""
+
+    def __init__(self, message: str, code: RefusalCode) -> None:
+        super().__init__(message)
+        refused(self, code)
 
 
 class _UnusedExecutor:
@@ -239,6 +248,27 @@ class ApiTriggerService:
         unowned: bool = False,
     ) -> EvaluationPlan:
         """Plan one version against its predecessor, or an empty baseline."""
+        try:
+            return self._plan_for(
+                agent_version_id, tenant_id=tenant_id, unowned=unowned
+            )
+        except TriggerNotReady as error:
+            record_evaluation_refusal(
+                self._session_factory,
+                error,
+                stage=STAGE_TRIGGER,
+                tenant_id=tenant_id,
+                agent_version_id=agent_version_id,
+            )
+            raise
+
+    def _plan_for(
+        self,
+        agent_version_id: str,
+        *,
+        tenant_id: str | None,
+        unowned: bool,
+    ) -> EvaluationPlan:
         with self._session_factory() as session:
             target = AgentVersionRepository(session).get(
                 agent_version_id, tenant_id=tenant_id, unowned=unowned
@@ -246,7 +276,8 @@ class ApiTriggerService:
 
             if target is None:
                 raise TriggerNotReady(
-                    f"Agent version '{agent_version_id}' does not exist."
+                    f"Agent version '{agent_version_id}' does not exist.",
+                    RefusalCode.AGENT_VERSION_NOT_FOUND,
                 )
 
             agent_id = str(target.agent_id)
@@ -256,7 +287,8 @@ class ApiTriggerService:
 
             if agent is None or agent.tenant_id != target.tenant_id:
                 raise TriggerNotReady(
-                    "The agent version and its agent do not share one tenant."
+                    "The agent version and its agent do not share one tenant.",
+                    RefusalCode.TENANT_MISMATCH,
                 )
 
             metadata = dict(agent.metadata_json or {})
@@ -288,7 +320,8 @@ class ApiTriggerService:
                 ):
                     raise TriggerNotReady(
                         "The declared parent version was not found for this "
-                        "agent and tenant."
+                        "agent and tenant.",
+                        RefusalCode.PARENT_VERSION_NOT_FOUND,
                     )
 
                 parent_artifacts = AgentVersionArtifactRepository(
@@ -308,7 +341,8 @@ class ApiTriggerService:
         if not agent_type:
             raise TriggerNotReady(
                 "Agent metadata does not declare 'agent_type', so no planning "
-                "strategy can produce requirements."
+                "strategy can produce requirements.",
+                RefusalCode.AGENT_TYPE_MISSING,
             )
 
         if declared_parent_id is not None and parent is not None:
@@ -348,7 +382,10 @@ class ApiTriggerService:
             detail = "; ".join(changes.limitations) or (
                 "the analyzer observed no difference from its baseline."
             )
-            raise TriggerNotReady(f"No change was detected: {detail}")
+            raise TriggerNotReady(
+                f"No change was detected: {detail}",
+                RefusalCode.NO_CHANGE_DETECTED,
+            )
 
         plan = self._planner.plan(
             PlanRequest(
@@ -479,6 +516,21 @@ class ApiTriggerService:
         The commit in the session block is the acceptance point: once
         ``begin`` returns, the job is durable and discoverable by a worker.
         """
+        try:
+            return self._begin(plan, tenant_id=tenant_id)
+        except TriggerNotReady as error:
+            record_evaluation_refusal(
+                self._session_factory,
+                error,
+                stage=STAGE_TRIGGER,
+                tenant_id=tenant_id,
+                agent_version_id=plan.to_agent_version_id,
+            )
+            raise
+
+    def _begin(
+        self, plan: EvaluationPlan, *, tenant_id: str | None
+    ) -> TriggerStart:
         if plan.status != "ready":
             reasons = [gap.reason for gap in plan.coverage_gaps]
             detail = "; ".join(reasons or plan.limitations) or (
@@ -486,12 +538,13 @@ class ApiTriggerService:
             )
             raise TriggerNotReady(
                 f"Plan status is '{plan.status}'; only a ready plan can be "
-                f"executed: {detail}"
+                f"executed: {detail}",
+                RefusalCode.PLAN_NOT_READY,
             )
 
         refusal = case_outcome_metric_refusal(plan, self._rules)
         if refusal is not None:
-            raise TriggerNotReady(refusal)
+            raise TriggerNotReady(refusal, RefusalCode.METRIC_NEEDS_CASE_OUTCOMES)
 
         plan_row = self._plans.persist_plan(plan, tenant_id=tenant_id)
         # A second accepted trigger for a plan that is already queued, retrying
@@ -672,7 +725,8 @@ class ApiTriggerService:
                 raise TriggerNotReady(
                     f"Policy version '{self._rules.policy_version}' is persisted "
                     "with a different content hash than the running ruleset; "
-                    "execution is refused."
+                    "execution is refused.",
+                    RefusalCode.POLICY_NOT_PINNED,
                 )
 
         return expected_hash

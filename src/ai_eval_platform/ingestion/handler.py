@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Protocol
 
 from ai_eval_platform.schemas.events.common import AIEvent, EventType
+from ai_eval_platform.schemas.events.unregistered_events import UnregisteredEvent
 
 
 class HandlerError(Exception):
@@ -68,6 +69,8 @@ class ContextEventHandler:
                 EventType.CONTEXT_ASSEMBLED
                 | EventType.CONTEXT_RESOURCE_USED
                 | EventType.CONTEXT_UPDATED
+                | EventType.MEMORY_READ
+                | EventType.MEMORY_WRITTEN
             ):
                 self._repository.insert_from_envelope(event)
 
@@ -92,6 +95,8 @@ class BehaviorEventHandler:
                 | EventType.ANSWER_REVISED
                 | EventType.ABSTENTION
                 | EventType.BEHAVIOR_PATTERN_DETECTED
+                | EventType.PLAN_CREATED
+                | EventType.PLAN_CHANGED
             ):
                 self._repository.insert_from_envelope(event)
 
@@ -99,6 +104,21 @@ class BehaviorEventHandler:
                 raise UnsupportedEventError(
                     f"Unsupported behavior event: {event.event_type.value}"
                 )
+
+
+class UnregisteredEventHandler:
+    """Persist namespaced events whose type is not in ``EventType``."""
+
+    def __init__(self, repository: EventRepository) -> None:
+        self._repository = repository
+
+    def handle(self, event: AIEvent) -> None:
+        if not isinstance(event, UnregisteredEvent):
+            raise UnsupportedEventError(
+                "The unregistered handler takes only unregistered events."
+            )
+
+        self._repository.insert_from_envelope(event)
 
 
 class EvaluationEventHandler:
