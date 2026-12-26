@@ -22,6 +22,7 @@ from ai_eval_platform.schemas.events.lifecycle_events import StopReason
 from ai_eval_platform.storage.event_order import order_events
 from ai_eval_platform.storage.models import (
     Base,
+    EvaluationCase,
     EvaluationResult,
     EvaluationRun,
     Event,
@@ -334,7 +335,7 @@ def test_the_lifecycle_leaves_every_metric_input_unchanged(session_factory, plan
             agent_id="agent-1",
             agent_version_id=run.agent_version_id,
             agent_version="",
-            question=run.input_text,
+            question=_question(session_factory, run),
         )
         before = builder.build(run, _pre_lifecycle_events(run, answer))
         after = builder.build(run, _events(session_factory, run.run_id))
@@ -342,6 +343,12 @@ def test_the_lifecycle_leaves_every_metric_input_unchanged(session_factory, plan
         assert after == before
         for evaluator in evaluators:
             assert evaluator.evaluate(after) == evaluator.evaluate(before)
+
+
+def _question(session_factory, run: Run) -> str:
+    with session_factory() as session:
+        started = session.get(Event, f"{run.run_id}:started")
+        return session.get(EvaluationCase, started.payload["evaluation_case_id"]).question
 
 
 def _pre_lifecycle_events(run: Run, answer: AgentAnswer) -> list[Event]:
@@ -361,7 +368,7 @@ def _pre_lifecycle_events(run: Run, answer: AgentAnswer) -> list[Event]:
             "context_assembled",
             {
                 "context_id": f"context:{run.run_id}",
-                "query_text": run.input_text,
+                "query_text": "What is 2 + 2?",
                 "resources": [{"resource_id": r} for r in answer.context_resources],
                 "citations": [{"source": s} for s in answer.citations],
             },

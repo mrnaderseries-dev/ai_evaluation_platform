@@ -2,6 +2,9 @@ from __future__ import annotations
 import hashlib
 from datetime import datetime, timezone
 from typing import Any
+from ai_eval_platform.schemas.events.lifecycle_events import (
+    payload_without_input_text,
+)
 from ..signals.models import Signal
 from ..signals.types import (
     EventObservationPayload,
@@ -99,7 +102,7 @@ def project_event(
         correlation_id=event.correlation_id,
         causation_id=event.causation_id,
         step_id=event.step_id,
-        attributes=dict(payload),
+        attributes=payload_without_input_text(event_type, payload),
     )
 
     signal_id = _stable_id(

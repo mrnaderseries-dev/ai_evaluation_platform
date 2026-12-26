@@ -88,6 +88,8 @@ ai-eval-platform-evaluation-worker = "ai_eval_platform.entrypoints.evaluation_wo
 ai-eval-platform-migrate = "ai_eval_platform.entrypoints.migrate:main"
 ai-eval-platform-health = "ai_eval_platform.entrypoints.health:main"
 ai-eval-platform-tenancy-admin = "ai_eval_platform.entrypoints.tenancy_admin:main"
+ai-eval-platform-input-retention = "ai_eval_platform.entrypoints.input_retention:main"
+ai-eval-platform-gap-report = "ai_eval_platform.entrypoints.gap_report:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -8,7 +8,7 @@ from enum import Enum
 from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
-from .coverage_gaps import GapKind
+from .coverage_gaps import CoverageGapRepository, GapKind, GapTotal
 from .models import (
     AgentVersion,
     CoverageGapOccurrence,
@@ -52,6 +52,19 @@ class GapState:
     reason: str | None = None
     resolved_by: str | None = None
     resolved_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class FrequentGaps:
+    rows: tuple[tuple[GapTotal, GapStatus], ...]
+    cut: bool
+
+
+def _worst(statuses: set[GapStatus]) -> GapStatus:
+    for status in (GapStatus.REGRESSED, GapStatus.OPEN):
+        if status in statuses:
+            return status
+    return GapStatus.CLOSED if statuses else GapStatus.OPEN
 
 
 def _short_text(value: str, label: str, limit: int) -> str:
@@ -138,7 +151,7 @@ class GapResolutionRepository:
         agent_version_id: str | None = None,
         tenant_id: str | None = None,
         unowned: bool = False,
-        limit: int = 100,
+        limit: int | None = 100,
     ) -> list[GapState]:
         gap = CoverageGapOccurrence
         seen = _tenant_scope(
@@ -215,8 +228,32 @@ class GapResolutionRepository:
             )
         return states
 
+    def frequent(self, tenant_id: str, *, limit: int) -> FrequentGaps:
+        """
+        One tenant's gaps by kind and code, most frequent first.
+
+        A resolution belongs to one agent version. A line that covers several
+        versions shows the worst of their states: REGRESSED, OPEN, CLOSED.
+        """
+        totals = CoverageGapRepository(self.session).totals(
+            tenant_id=tenant_id, limit=limit + 1
+        )
+        statuses: dict[tuple[str, str], set[GapStatus]] = {}
+
+        for state in self.states(tenant_id=tenant_id, limit=None):
+            statuses.setdefault((state.kind, state.code), set()).add(state.status)
+
+        return FrequentGaps(
+            rows=tuple(
+                (total, _worst(statuses.get((total.kind, total.code), set())))
+                for total in totals[:limit]
+            ),
+            cut=len(totals) > limit,
+        )
+
 
 __all__ = [
+    "FrequentGaps",
     "GapResolutionRepository",
     "GapState",
     "GapStatus",

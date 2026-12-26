@@ -8,6 +8,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from ai_eval_platform.schemas.events.common import EventType
+from ai_eval_platform.schemas.events.lifecycle_events import input_sha256
 
 from ai_eval_platform.datasets.lifecycle import verify_finalized
 from ai_eval_platform.evaluation.domain import EvaluationCriteria
@@ -15,6 +16,11 @@ from ai_eval_platform.evaluation.evaluators.groundedness import (
     GroundednessEvaluator,
 )
 from ai_eval_platform.evaluation.plan_executor import default_evaluators
+from ai_eval_platform.evaluation.run_inputs import (
+    INPUT_SHA256_METADATA_KEY,
+    RunInputs,
+    storable_input_text,
+)
 from ai_eval_platform.evaluation.service import EvaluationService
 from ai_eval_platform.planning.domain import EvaluationPlan
 from ai_eval_platform.storage.models import (
@@ -222,7 +228,8 @@ class FixtureAgentExecutor:
         )
 
         with session_factory() as session:
-            verify_finalized(session, dataset_version_id)
+            dataset_version = verify_finalized(session, dataset_version_id)
+            data_class = RunInputs.from_rows(None, dataset_version).data_class
 
             evaluation_run = EvaluationRunRepository(session).create(
                 EvaluationRun(
@@ -277,6 +284,7 @@ class FixtureAgentExecutor:
                 plan=plan,
                 version_id=version_id,
                 question=question,
+                data_class=data_class,
                 answer=answer,
                 session_factory=session_factory,
             )
@@ -330,9 +338,12 @@ class FixtureAgentExecutor:
         plan: EvaluationPlan,
         version_id: str,
         question: str,
+        data_class: str | None,
         answer: str | None,
         session_factory: Callable[[], Any],
     ) -> str:
+        stored_text = storable_input_text(data_class, question)
+
         with session_factory() as session:
             run = RunRepository(session).create(
                 Run(
@@ -340,12 +351,20 @@ class FixtureAgentExecutor:
                     agent_id=plan.agent_id,
                     agent_version_id=version_id,
                     status="completed",
-                    input_text=question,
+                    input_text=stored_text,
                     final_answer=answer,
                     duration_ms=FIXTURE_LATENCY_MS,
                     started_at=self._clock(),
                     completed_at=self._clock(),
-                    metadata_json={"fixture": True, "plan_id": plan.plan_id},
+                    metadata_json={
+                        "fixture": True,
+                        "plan_id": plan.plan_id,
+                        **(
+                            {INPUT_SHA256_METADATA_KEY: input_sha256(question)}
+                            if stored_text is None
+                            else {}
+                        ),
+                    },
                 )
             )
             run_id = run.run_id

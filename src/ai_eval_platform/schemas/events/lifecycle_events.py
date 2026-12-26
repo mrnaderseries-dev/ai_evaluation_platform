@@ -64,6 +64,15 @@ def input_sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def payload_without_input_text(event_type: str, payload: Any) -> dict[str, Any]:
+    copy = dict(payload or {})
+
+    if event_type == EventType.RUN_STARTED.value:
+        copy.pop("input_text", None)
+
+    return copy
+
+
 def _count(number: int, singular: str, plural: str) -> str:
     return f"{number} {singular if number == 1 else plural}"
 
@@ -298,6 +307,7 @@ __all__ = [
     "RUN_INPUT_FIELDS",
     "RUN_SETTING_NAMES",
     "input_sha256",
+    "payload_without_input_text",
     "run_setting_value_is_recordable",
     "RunCompletedEvent",
     "RunCompletedPayload",

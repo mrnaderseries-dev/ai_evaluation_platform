@@ -95,6 +95,12 @@ def _started(session_factory, run: Run) -> dict:
     return event.payload
 
 
+def _question_of(session_factory, run: Run) -> str:
+    case_id = _started(session_factory, run)["evaluation_case_id"]
+    with session_factory() as session:
+        return session.get(EvaluationCase, case_id).question
+
+
 def _execute(session_factory, plan, invoker):
     return make_executor(plan, invoker).execute(
         plan=plan, execution_id="exec-1", session_factory=session_factory
@@ -137,13 +143,15 @@ def test_run_started_records_what_the_agent_received(session_factory, plan):
 
     for run in runs:
         payload = _started(session_factory, run)
+        question = _question_of(session_factory, run)
+        assert run.input_text is None
         assert payload == {
             "agent_id": "agent-1",
             "agent_version_id": run.agent_version_id,
-            "input_sha256": hashlib.sha256(run.input_text.encode("utf-8")).hexdigest(),
+            "input_sha256": hashlib.sha256(question.encode("utf-8")).hexdigest(),
             "input_text": None,
             "input_data_class": None,
-            "evaluation_case_id": _case_of(session_factory, run.input_text),
+            "evaluation_case_id": _case_of(session_factory, question),
             "dataset_version_id": DATASET_VERSION_ID,
             "requested_model_name": "m-a",
             "requested_model_version": "2026-01",
@@ -156,7 +164,7 @@ def test_run_started_records_what_the_agent_received(session_factory, plan):
         }
 
     questions = {question for _, question in invoker.calls}
-    assert {run.input_text for run in runs} == questions
+    assert {_question_of(session_factory, run) for run in runs} == questions
 
 
 def test_no_secret_from_the_config_is_stored(session_factory, plan):
@@ -217,6 +225,7 @@ def test_the_input_text_is_stored_for_synthetic_or_public_data(
     for run in _runs(session_factory):
         payload = _started(session_factory, run)
         assert payload["input_text"] == run.input_text
+        assert run.input_text == _question_of(session_factory, run)
         assert payload["input_data_class"] == data_class
         assert "input_data_class" not in payload["unknown_fields"]
 
@@ -228,17 +237,19 @@ def test_otherwise_only_the_hash_is_stored(session_factory, plan, data_class):
 
     for run in _runs(session_factory):
         payload = _started(session_factory, run)
+        question = _question_of(session_factory, run)
         assert payload["input_text"] is None
         assert payload["input_sha256"] == hashlib.sha256(
-            run.input_text.encode("utf-8")
+            question.encode("utf-8")
         ).hexdigest()
-        assert run.input_text in ("What is 2 + 2?", "What is 3 + 3?")
+        assert question in ("What is 2 + 2?", "What is 3 + 3?")
+        assert run.input_text is None
         expected_class = data_class if isinstance(data_class, str) else None
         assert payload["input_data_class"] == expected_class
         with_text = json.dumps(
             [e.payload for e in _events(session_factory, run.run_id) if e.event_type == "run_started"]
         )
-        assert run.input_text not in with_text
+        assert question not in with_text
 
 
 def test_the_data_class_is_outside_the_dataset_content_hash(session_factory):
@@ -448,7 +459,7 @@ def test_a_refusal_whose_text_matches_the_answer_is_not_measured(
     _execute(session_factory, plan, AnswerInvoker(answer))
 
     matching = {
-        run.run_id for run in _runs(session_factory) if run.input_text == "What is 2 + 2?"
+        run.run_id for run in _runs(session_factory) if _question_of(session_factory, run) == "What is 2 + 2?"
     }
     exact = [
         result

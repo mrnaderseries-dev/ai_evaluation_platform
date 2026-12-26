@@ -850,9 +850,14 @@ class EventRepository:
         run = self.session.get(Run, event.run_id)
 
         if run is not None:
-            from .coverage_gaps import gaps_of_event, record_with_run
+            from .coverage_gaps import (
+                gaps_of_event,
+                record_undeclared_tool,
+                record_with_run,
+            )
 
             record_with_run(self.session, run, gaps_of_event(event))
+            record_undeclared_tool(self.session, run, event)
 
         return inserted
 

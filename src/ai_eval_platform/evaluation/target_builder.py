@@ -214,6 +214,7 @@ class EvaluationTargetBuilder:
         run: Run,
         events: Sequence[Event],
         criteria: EvaluationCriteria | None = None,
+        question: str | None = None,
     ) -> EvaluationTarget:
         ordered_events = order_events(events).events
 
@@ -349,7 +350,7 @@ class EvaluationTargetBuilder:
         )
 
         context = EvaluationContext(
-            input=run.input_text,
+            input=run.input_text if question is None else question,
             output=output,
             model=(
                 _model_info(model_outputs[-1] if model_outputs else None)

@@ -22,6 +22,7 @@ class RefusalCode(str, Enum):
     DATASET_NOT_FINALIZED = "DATASET_NOT_FINALIZED"
     CASE_COUNT_MISMATCH = "CASE_COUNT_MISMATCH"
     NO_CASES = "NO_CASES"
+    CASE_TEXT_CHANGED = "CASE_TEXT_CHANGED"
 
 
 def refused(error: E, code: RefusalCode) -> E:

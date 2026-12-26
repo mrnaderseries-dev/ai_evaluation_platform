@@ -10,10 +10,14 @@ from sqlalchemy.orm import Session
 
 from ai_eval_platform.datasets.lifecycle import verify_finalized
 from ai_eval_platform.datasets.status import DatasetLifecycleError, is_finalized
+from ai_eval_platform.schemas.events.lifecycle_events import input_sha256
 from ai_eval_platform.storage.models import (
     DatasetVersion,
+    EvaluationCase,
     EvaluationResult,
     EvaluationRun,
+    Event,
+    Run,
 )
 from ai_eval_platform.storage.repositories import (
     EvaluationCaseRepository,
@@ -37,7 +41,9 @@ from .errors import (
 )
 from .evaluator import Evaluator
 from .manifest import EVALUATOR_SET_METRICS_KEY, EvaluatorManifest, manifest_for
+from .refusals import RefusalCode, refused
 from .result_mapper import measurement_to_result
+from .run_inputs import recorded_input_hashes
 from .runner import EvaluationRunner
 from .target_builder import EvaluationTargetBuilder
 
@@ -148,6 +154,30 @@ def _summarize(
             "metric_summaries": metric_summaries,
         },
     )
+
+
+def _question_of_case(
+    run: Run, events: Sequence[Event], case: EvaluationCase
+) -> str | None:
+    recorded = recorded_input_hashes(run, events)
+
+    if not recorded:
+        return None
+
+    question = str(case.question)
+
+    if recorded != {input_sha256(question)}:
+        raise refused(
+            InvalidEvaluationTargetError(
+                f"The text of case '{case.case_id}' no longer matches the "
+                f"SHA-256 that run '{run.run_id}' stored for its input, so the "
+                "evaluators would judge another question than the agent "
+                "answered; the evaluation is refused."
+            ),
+            RefusalCode.CASE_TEXT_CHANGED,
+        )
+
+    return question
 
 
 def ensure_manifests(
@@ -367,6 +397,7 @@ class EvaluationService:
                     )
 
         resolved_criteria = criteria
+        question: str | None = None
 
         if case_id is not None:
             case = EvaluationCaseRepository(session).get_required(case_id)
@@ -382,15 +413,21 @@ class EvaluationService:
                     f"version of evaluation run '{evaluation_run_id}'."
                 )
 
+            question = _question_of_case(run, events, case)
+
             if resolved_criteria is None:
                 resolved_criteria = self._target_builder.criteria_from_case(
                     case
                 )
 
+        if question is None:
+            return self._target_builder.build(run, events, resolved_criteria)
+
         return self._target_builder.build(
             run,
             events,
             resolved_criteria,
+            question=question,
         )
 
     def _resolve_evaluators(

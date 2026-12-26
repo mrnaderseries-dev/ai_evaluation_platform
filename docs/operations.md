@@ -240,6 +240,8 @@ package. One-off development scratchpad files are excluded from the wheel.
 | `ai-eval-platform-migrate` | applies migrations; `--check` lists pending ones (requires `DATABASE_URL`) |
 | `ai-eval-platform-health` | configuration and import probe |
 | `ai-eval-platform-tenancy-admin` | tenant creation and legacy ownership attestation CLI |
+| `ai-eval-platform-input-retention` | removes stored input text older than `--older-than-days` and keeps its SHA-256; dry run unless `--apply`; nothing starts it automatically |
+| `ai-eval-platform-gap-report` | read-only list of one tenant's most frequent refusals and coverage gaps |
 
 Exit codes: 0 clean shutdown, 2 invalid configuration, 1 runtime failure.
 

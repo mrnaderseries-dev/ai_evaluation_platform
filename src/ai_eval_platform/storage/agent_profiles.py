@@ -112,6 +112,15 @@ class AgentProfileRepository:
         ).first()
         return (None, None) if row is None else (row[0], row[1].get("adapter_version"))
 
+    def latest_tool_names(self, agent_version_id: str) -> frozenset[str] | None:
+        content = self.session.scalar(
+            self._newest(agent_version_id, AgentProfileRecord.content)
+        )
+
+        if content is None:
+            return None
+        return frozenset(tool["name"] for tool in content.get("tools") or ())
+
     def latest_limits(self, agent_version_id: str) -> RunLimits:
         content = self.session.scalar(
             self._newest(agent_version_id, AgentProfileRecord.content)

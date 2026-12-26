@@ -16,6 +16,7 @@ from ai_eval_platform.policy.engine import PolicyRules
 from ai_eval_platform.policy.rule_catalog import PolicyOutcome
 from ai_eval_platform.release.service import ReleaseEvaluationService
 from ai_eval_platform.schemas.events.lifecycle_events import StopReason
+from ai_eval_platform.schemas.events.lifecycle_events import input_sha256
 from ai_eval_platform.storage.models import EvaluationResult, EvaluationRun, Event, Run
 
 from tests.release.conftest import CANDIDATE_VERSION, build_plan
@@ -71,13 +72,21 @@ SEMANTICS = [
 ]
 
 
+def _refused_run_ids(session):
+    return [
+        event.run_id
+        for event in session.scalars(select(Event).where(Event.event_type == "run_started"))
+        if event.payload["input_sha256"] == input_sha256(REFUSED_QUESTION)
+    ]
+
+
 def _refused_results(session_factory):
     with session_factory() as session:
         run_ids = set(
             session.scalars(
                 select(Run.run_id).where(
                     Run.agent_version_id == CANDIDATE_VERSION,
-                    Run.input_text == REFUSED_QUESTION,
+                    Run.run_id.in_(_refused_run_ids(session)),
                 )
             )
         )
@@ -207,7 +216,7 @@ def _reported(run, answer):
         )
 
     for event_type, payload in _agent_steps(
-        run_id=run.run_id, question="q", answer=answer
+        run_id=run.run_id, answer=answer
     ):
         add(event_type, payload)
     return tuple(entries)
@@ -250,7 +259,7 @@ def _event_count(session_factory):
             .join(Run, Run.run_id == Event.run_id)
             .where(
                 Run.agent_version_id == CANDIDATE_VERSION,
-                Run.input_text == REFUSED_QUESTION,
+                Run.run_id.in_(_refused_run_ids(session)),
             )
         )
 

@@ -8,6 +8,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from ai_eval_platform.schemas.events.common import EventType
+from ai_eval_platform.schemas.events.lifecycle_events import (
+    payload_without_input_text,
+)
 
 from ai_eval_platform.monitoring.adapters import (
     AdapterUnavailable,
@@ -479,7 +482,7 @@ def event_to_evidence_record(
         parent_span_id=None,
         component_id=None,
         observed_at=event.occurred_at,
-        attributes=dict(event.payload or {}),
+        attributes=payload_without_input_text(event.event_type, event.payload),
         limitations=[
             "Event evidence is descriptive only; it does not establish causation or statistical significance.",
         ],

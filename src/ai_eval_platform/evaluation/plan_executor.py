@@ -80,7 +80,12 @@ from ai_eval_platform.storage.repositories import (
 from .domain import EvaluationStatus
 from .refusals import RefusalCode, refused
 from .errors import EvaluationConfigurationError, EvaluationExecutionError
-from .run_inputs import RunInputs, run_started_payload
+from .run_inputs import (
+    RunInputs,
+    run_started_payload,
+    storable_input_text,
+    without_question,
+)
 from .run_lifecycle import (
     RUN_STATUS_COMPLETED,
     RUN_STATUS_RUNNING,
@@ -891,7 +896,6 @@ class EvaluationPlanExecutor:
                 plan=plan,
                 run_id=run_id,
                 version_id=version_id,
-                question=question,
                 answer=answer,
                 started_at=started_at,
                 answered_at=answered_at,
@@ -900,6 +904,7 @@ class EvaluationPlanExecutor:
             )
         except BaseException as error:
             reason = stop_reason_for(error)
+            shown = _error_without_question(error, question, inputs or RunInputs())
 
             if answered and getattr(error, "stop_reason", None) is None and (
                 isinstance(error, Exception)
@@ -922,6 +927,8 @@ class EvaluationPlanExecutor:
                     session_factory=session_factory,
                     trace_id=trace_id,
                 )
+                if shown is not error:
+                    raise shown from None
                 raise
 
             self._fail_run(
@@ -932,6 +939,8 @@ class EvaluationPlanExecutor:
                 session_factory=session_factory,
                 trace_id=trace_id,
             )
+            if shown is not error:
+                raise shown from None
             raise
 
         return run_id
@@ -964,7 +973,9 @@ class EvaluationPlanExecutor:
                     agent_version_id=version_id,
                     status=RUN_STATUS_RUNNING,
                     tenant_id=tenant_id,
-                    input_text=question,
+                    input_text=storable_input_text(
+                        (inputs or RunInputs()).data_class, question
+                    ),
                     started_at=started_at,
                     metadata_json={
                         "source": "change_trigger_evaluation",
@@ -1005,7 +1016,6 @@ class EvaluationPlanExecutor:
         plan,
         run_id: str,
         version_id: str,
-        question: str,
         answer: AgentAnswer,
         started_at: datetime,
         answered_at: datetime,
@@ -1072,7 +1082,7 @@ class EvaluationPlanExecutor:
             else:
                 last_step, last_number = self._store_built_steps(
                     session,
-                    _agent_steps(run_id=run_id, question=question, answer=answer),
+                    _agent_steps(run_id=run_id, answer=answer),
                     document=document,
                     producer=producer,
                     started_at=started_at,
@@ -1410,7 +1420,7 @@ class _EvaluatorSetIdentity:
 
 
 def _agent_steps(
-    *, run_id: str, question: str, answer: "AgentAnswer"
+    *, run_id: str, answer: "AgentAnswer"
 ) -> list[tuple[str, dict[str, Any]]]:
     steps: list[tuple[str, dict[str, Any]]] = []
 
@@ -1455,7 +1465,6 @@ def _agent_steps(
                 EventType.CONTEXT_ASSEMBLED.value,
                 {
                     "context_id": f"context:{run_id}",
-                    "query_text": question,
                     "resources": [
                         {
                             **resource,
@@ -1497,6 +1506,30 @@ def _agent_steps(
         )
 
     return steps
+
+
+def _error_without_question(
+    error: BaseException, question: str, inputs: RunInputs
+) -> BaseException:
+    if (
+        not isinstance(error, Exception)
+        or storable_input_text(inputs.data_class, question) is not None
+    ):
+        return error
+
+    message = str(error)
+    cleaned = without_question(message, question)
+
+    if cleaned == message:
+        return error
+
+    shown = EvaluationExecutionError(cleaned, stop_reason=stop_reason_for(error))
+
+    for name in ("refusal_code", "refused_event", "refused_by_limit"):
+        if hasattr(error, name):
+            setattr(shown, name, getattr(error, name))
+
+    return shown
 
 
 def _refuse_unusable_stop_reason(answer: "AgentAnswer") -> None:

@@ -42,6 +42,10 @@ STAGE_TRIGGER = "trigger"
 STAGE_EXECUTION = "execution"
 STAGE_AGENT_OUTPUT = "agent_output"
 NAMESPACED_TYPE_CODE = "NAMESPACED_TYPE"
+TOOL_NOT_IN_PROFILE = "TOOL_NOT_IN_PROFILE"
+TOOL_USE_TYPES = frozenset(
+    {EventType.TOOL_CALLED.value, EventType.TOOL_COMPLETED.value}
+)
 MAX_ID_LENGTH = 64
 NESTED_UNKNOWNS: dict[str, tuple[str, type[BaseModel]]] = {
     EventType.CONTEXT_ASSEMBLED.value: ("resources", ContextResource),
@@ -351,20 +355,65 @@ def _limit_transaction(session: Session) -> None:
 def record_with_run(
     session: Session, run: Run, occurrences: Sequence[GapOccurrence]
 ) -> None:
-    if not occurrences:
-        return
+    if occurrences:
+        _record_in_savepoint(session, run, lambda: occurrences)
 
+
+def _record_in_savepoint(
+    session: Session, run: Run, find: Callable[[], Sequence[GapOccurrence]]
+) -> None:
     session.flush()
 
     try:
         with session.begin_nested():
             previous = _limit_waits(session)
-            CoverageGapRepository(session).record(_of_run(session, run, occurrences))
+            occurrences = find()
+
+            if occurrences:
+                CoverageGapRepository(session).record(
+                    _of_run(session, run, occurrences)
+                )
 
             if previous is not None:
                 _set_local(session, "lock_timeout", previous)
     except Exception as error:
         _log_failure(error)
+
+
+def _undeclared_tool(
+    session: Session, run: Run, tool_name: str
+) -> list[GapOccurrence]:
+    declared = AgentProfileRepository(session).latest_tool_names(
+        str(run.agent_version_id)
+    )
+
+    if declared is None or tool_name in declared:
+        return []
+
+    return [
+        GapOccurrence(
+            kind=GapKind.TOOL_UNDECLARED,
+            code=TOOL_NOT_IN_PROFILE,
+            stage=STAGE_STORAGE,
+            source_key=raw_sha256(json.dumps([run.run_id, tool_name]).encode("utf-8")),
+        )
+    ]
+
+
+def record_undeclared_tool(session: Session, run: Run, event: Event) -> None:
+    if (
+        event.event_type not in TOOL_USE_TYPES
+        or event.registration is not None
+        or run.agent_version_id is None
+    ):
+        return
+
+    tool_name = (event.payload or {}).get("tool_name")
+
+    if isinstance(tool_name, str):
+        _record_in_savepoint(
+            session, run, lambda: _undeclared_tool(session, run, tool_name)
+        )
 
 
 def raw_sha256(raw: bytes) -> str:
@@ -487,5 +536,6 @@ __all__ = [
     "gaps_of_run",
     "raw_sha256",
     "record_evaluation_refusal",
+    "record_undeclared_tool",
     "record_with_run",
 ]

@@ -1,4 +1,9 @@
-"""An agent that sends no events is recorded and measured exactly as before this phase."""
+"""
+An agent that sends no events is recorded and measured exactly as before step events.
+
+Since phase 5C, ``context_assembled`` no longer copies the question. The test puts
+the question of the case back there, so the recorded hash proves that nothing else changed.
+"""
 
 from __future__ import annotations
 
@@ -8,7 +13,7 @@ import json
 from sqlalchemy import select
 
 from ai_eval_platform.evaluation.plan_executor import AgentAnswer, AgentModelCall, AgentToolCall
-from ai_eval_platform.storage.models import CoverageGapOccurrence, EvaluationResult, Event, Run
+from ai_eval_platform.storage.models import CoverageGapOccurrence, EvaluationCase, EvaluationResult, Event, Run
 
 from tests.evaluation.test_run_lifecycle import (  # noqa: F401
     AnswerInvoker,
@@ -44,6 +49,17 @@ def recorded(session_factory):
         numbers = {run.run_id: str(index) for index, run in enumerate(runs)}
         labels = {key: f"{numbers[r.run_id]}/{r.producer_id}/{r.sequence_number}" for key, r in rows.items()}
 
+        questions = {
+            row.run_id: session.get(EvaluationCase, row.payload["evaluation_case_id"]).question
+            for row in rows.values() if row.event_type == "run_started"
+        }
+        assert not any("query_text" in row.payload for row in rows.values())
+
+        def payload(row):
+            if row.event_type != "context_assembled":
+                return row.payload
+            return {**row.payload, "query_text": questions[row.run_id]}
+
         def clean(value):
             text = json.dumps(value, sort_keys=True, default=str)
             for run_id, number in numbers.items():
@@ -52,7 +68,7 @@ def recorded(session_factory):
 
         shown = sorted(
             [labels[key], labels.get(row.parent_event_id), row.event_type, row.evidence_basis, str(row.occurred_at),
-             row.schema_version, row.system_id, row.system_version, row.trace_id, row.derived_from, clean(row.payload)]
+             row.schema_version, row.system_id, row.system_version, row.trace_id, row.derived_from, clean(payload(row))]
             for key, row in rows.items()
         )
         results = sorted(

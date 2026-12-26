@@ -22,6 +22,7 @@ from ai_eval_platform.observability.tracing import inject_headers
 
 import base64
 import binascii
+import hashlib
 import json
 import uuid
 from datetime import datetime, timezone
@@ -30,7 +31,8 @@ from typing import Any, Callable
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from ai_eval_platform.schemas.events.common import AIEvent
+from ai_eval_platform.schemas.events.common import AIEvent, EventType
+from ai_eval_platform.schemas.events.lifecycle_events import INPUT_TEXT_DATA_CLASSES
 
 from .event_validator import DLQ_ENVELOPE_BUDGET, ValidationFailure
 from .kafka_record import KafkaRecord
@@ -177,6 +179,41 @@ class DlqRecord(BaseModel):
         return json.dumps(self.event.event, separators=(",", ":")).encode(
             "utf-8"
         )
+def without_private_input(raw: bytes) -> bytes:
+    """A refused ``run_started`` without a question its data class forbids.
+
+    Every other record, and one that is not readable JSON, is returned as sent.
+    """
+    try:
+        document = json.loads(raw)
+    except (ValueError, RecursionError):
+        return raw
+
+    payload = document.get("payload") if isinstance(document, dict) else None
+
+    if (
+        not isinstance(payload, dict)
+        or document.get("event_type") != EventType.RUN_STARTED.value
+        or payload.get("input_text") is None
+    ):
+        return raw
+
+    data_class = payload.get("input_data_class")
+
+    if isinstance(data_class, str) and data_class in INPUT_TEXT_DATA_CLASSES:
+        return raw
+
+    question = payload["input_text"]
+
+    if not payload.get("input_sha256") and isinstance(question, str):
+        payload["input_sha256"] = hashlib.sha256(
+            question.encode("utf-8", "surrogatepass")
+        ).hexdigest()
+
+    payload["input_text"] = None
+    return json.dumps(document).encode("utf-8")
+
+
 def _truncate(message: str) -> str:
     if len(message) <= MAX_ERROR_MESSAGE_CHARS:
         return message
@@ -262,7 +299,7 @@ class DeadLetterQueue:
         if event is not None:
             original_event = self._event_from_envelope(event)
         else:
-            raw_bytes = (
+            raw_bytes = without_private_input(
                 validation_failure.raw_payload
                 if validation_failure is not None
                 else record.value
