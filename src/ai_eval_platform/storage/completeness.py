@@ -115,7 +115,7 @@ def assess_completeness(
         if any(number > last for number in present):
             contradictions.add(NUMBER_ABOVE_LAST)
 
-        if set(range(1, last + 1)) - present:
+        if sum(1 for number in present if 1 <= number <= last) < last:
             missing.add(SEQUENCE_MISSING)
 
     for producer, last in last_sequence.items():

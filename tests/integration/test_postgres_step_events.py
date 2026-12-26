@@ -1,0 +1,90 @@
+"""Step events on real PostgreSQL, where a parent is a foreign key and an id is unique across runs."""
+
+from __future__ import annotations
+
+import threading
+
+import pytest
+from sqlalchemy import create_engine
+
+from ai_eval_platform.evaluation.errors import EvaluationExecutionError
+from ai_eval_platform.migrations import MigrationRunner
+
+from tests.evaluation.step_support import AGENT, StepAgent, events, execute, gap_rows, healthy, model, runs
+from tests.evaluation.test_run_lifecycle import plan, seeded  # noqa: F401
+from tests.integration.postgres_support import SessionFactory, fresh_database, requires_postgres
+
+pytestmark = requires_postgres
+
+
+@pytest.fixture()
+def session_factory():
+    with fresh_database("ai_eval_5a") as url:
+        engine = create_engine(url, future=True)
+        MigrationRunner(engine).upgrade()
+        engine.dispose()
+        factory = SessionFactory(url)
+        try:
+            yield factory
+        finally:
+            factory.dispose()
+
+
+def test_children_listed_before_their_parents_are_stored(session_factory, plan):
+    execute(plan, session_factory, StepAgent(lambda run: list(reversed(healthy(run)))))
+    for run in runs(session_factory):
+        assert run.completeness == "COMPLETE"
+        assert [row.sequence_number for row in events(session_factory, run.run_id, AGENT)] == [1, 2, 3, 4, 5, 6]
+
+
+@pytest.mark.parametrize(
+    ("changes", "code"),
+    [
+        ({"parent_event_id": "nowhere"}, "PARENT_NOT_FOUND"),
+        ({"event_id": "a\x00b"}, "INVALID_ENVELOPE"),
+        ({"event_id": "x" * 65}, "INVALID_ENVELOPE"),
+        ({"sequence_number": 2**31}, "INVALID_ENVELOPE"),
+        ({"derived_from": ["a", "a"]}, "INVALID_ENVELOPE"),
+        ({"payload": {"model_id": "m", "output_id": "o", "metadata": {"x": float("inf")}}}, "INVALID_JSON"),
+    ],
+)
+def test_a_bad_event_after_good_ones_stores_nothing(session_factory, plan, changes, code):
+    def build(run):
+        items = healthy(run)
+        items[-1] = {**model("last", 6), **changes}
+        return items
+    with pytest.raises(EvaluationExecutionError):
+        execute(plan, session_factory, StepAgent(build))
+    (run,) = runs(session_factory)
+    assert [row.event_type for row in events(session_factory, run.run_id)] == ["run_started", "run_failed"]
+    assert ("EVENT_REFUSED", code, "agent_output") in gap_rows(session_factory)
+
+
+def test_two_runs_racing_for_one_event_id_store_it_once(session_factory, plan):
+    barrier = threading.Barrier(2, timeout=30)
+
+    def build(run):
+        barrier.wait()
+        return [model("shared", 1)]
+
+    errors = []
+
+    def work(name):
+        try:
+            execute(plan, session_factory, StepAgent(build), name)
+        except EvaluationExecutionError as error:
+            errors.append(error.stop_reason.value)
+        except threading.BrokenBarrierError:
+            pass
+        finally:
+            barrier.abort()
+
+    threads = [threading.Thread(target=work, args=(f"exec-{index}",)) for index in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=60)
+    owners = [run.run_id for run in runs(session_factory) if events(session_factory, run.run_id, AGENT)]
+    assert len(owners) == 1
+    assert errors == ["INVALID_OUTPUT"]
+    assert ("EVENT_REFUSED", "EVENT_ID_REUSED", "agent_output") in gap_rows(session_factory)

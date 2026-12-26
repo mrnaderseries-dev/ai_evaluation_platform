@@ -44,6 +44,7 @@ class EventContractViolation(ValueError):
     ) -> None:
         super().__init__(f"{event_type} breaks the event contract: {message}")
         self.event_type = event_type
+        self.reason = message
         self.code = code
         self.raw_payload = raw_payload
 
