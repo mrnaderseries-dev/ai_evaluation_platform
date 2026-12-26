@@ -9,6 +9,7 @@ from sqlalchemy import create_engine
 
 from ai_eval_platform.evaluation.errors import EvaluationExecutionError
 from ai_eval_platform.migrations import MigrationRunner
+from ai_eval_platform.schemas.events.lifecycle_events import StopReason
 
 from tests.evaluation.step_support import AGENT, StepAgent, events, execute, gap_rows, healthy, model, runs
 from tests.evaluation.test_run_lifecycle import plan, seeded  # noqa: F401
@@ -88,3 +89,32 @@ def test_two_runs_racing_for_one_event_id_store_it_once(session_factory, plan):
     assert len(owners) == 1
     assert errors == ["INVALID_OUTPUT"]
     assert ("EVENT_REFUSED", "EVENT_ID_REUSED", "agent_output") in gap_rows(session_factory)
+
+
+def test_step_limit_keeps_the_steps_and_fails_the_run_in_one_transaction(session_factory, plan):
+    agent = StepAgent(lambda run: list(reversed(healthy(run))), stop_reason=StopReason.STEP_LIMIT)
+    with pytest.raises(EvaluationExecutionError) as caught:
+        execute(plan, session_factory, agent)
+    assert caught.value.stop_reason is StopReason.STEP_LIMIT
+    (run,) = runs(session_factory)
+    assert (run.status, run.completeness, run.final_answer) == ("failed", "COMPLETE", None)
+    assert len(events(session_factory, run.run_id, AGENT)) == 6
+    assert "answer_generated" not in [row.event_type for row in events(session_factory, run.run_id)]
+
+
+def test_a_step_refused_by_the_database_rolls_back_and_leaves_one_gap(session_factory, plan):
+    def build(run):
+        return [*healthy(run), model("shared", 7)]
+
+    for name in ("exec-1", "exec-2"):
+        with pytest.raises(EvaluationExecutionError) as caught:
+            execute(plan, session_factory, StepAgent(build, stop_reason=StopReason.STEP_LIMIT), name)
+        assert caught.value.stop_reason is StopReason.STEP_LIMIT
+
+    first, second = sorted(runs(session_factory), key=lambda run: run.event_count, reverse=True)
+    assert (first.event_count, second.event_count) == (7, 0)
+    stored = events(session_factory, second.run_id)
+    assert [row.event_type for row in stored] == ["run_started", "run_failed"]
+    assert stored[-1].payload["stop_reason"] == "STEP_LIMIT"
+    refused = [row for row in gap_rows(session_factory) if row[0] == "EVENT_REFUSED"]
+    assert refused == [("EVENT_REFUSED", "EVENT_ID_REUSED", "agent_output")]

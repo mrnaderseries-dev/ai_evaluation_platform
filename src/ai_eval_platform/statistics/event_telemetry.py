@@ -4,7 +4,7 @@ from numbers import Real
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
-from ai_eval_platform.storage.models import Event
+from ai_eval_platform.storage.models import Event, Run
 from ai_eval_platform.storage.repositories import EventRepository
 
 from .analyzer import StatisticalAnalyzer
@@ -38,7 +38,12 @@ class EventMetricStatistics(BaseModel):
 
 
 class EventTelemetryStatisticsService:
-    """Describe explicitly numeric event payload fields within one run."""
+    """
+    Describe explicitly numeric event payload fields within one run.
+
+    A run that ended as failed is not measured: each summary then counts
+    nothing and says why in its limitations.
+    """
 
     PAGE_SIZE = 250
 
@@ -47,6 +52,7 @@ class EventTelemetryStatisticsService:
         session: Session,
         analyzer: StatisticalAnalyzer | None = None,
     ) -> None:
+        self._session = session
         self._events = EventRepository(session)
         self._analyzer = analyzer or StatisticalAnalyzer()
 
@@ -54,6 +60,8 @@ class EventTelemetryStatisticsService:
         if not isinstance(run_id, str) or not run_id.strip():
             raise ValueError("run_id must not be empty")
 
+        run = self._session.get(Run, run_id)
+        run_failed = run is not None and run.status == "failed"
         events = self._load_all(run_id)
         groups: dict[tuple[str, str], dict[str, object]] = {}
         for event in events:
@@ -68,7 +76,8 @@ class EventTelemetryStatisticsService:
                 )
                 value = payload.get(metric_name)
                 if (
-                    isinstance(value, bool)
+                    run_failed
+                    or isinstance(value, bool)
                     or not isinstance(value, Real)
                     or not isfinite(float(value))
                     or value < 0
@@ -87,7 +96,12 @@ class EventTelemetryStatisticsService:
                 "Descriptive within-run event observations only; repeated calls may be dependent.",
                 "No significance, causal effect, or cross-run comparison is inferred.",
             ]
-            if excluded_count:
+            if run_failed:
+                limitations.append(
+                    "The run ended as failed; none of its "
+                    f"{excluded_count} event(s) are counted."
+                )
+            elif excluded_count:
                 limitations.append(
                     f"Excluded {excluded_count} missing or invalid {metric_name} value(s)."
                 )

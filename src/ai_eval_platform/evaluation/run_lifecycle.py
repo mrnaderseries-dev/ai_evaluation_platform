@@ -176,6 +176,7 @@ def fail_open_run(
     system_version: str | None = None,
     trace_id: str | None = None,
     report_last_sequence: bool = True,
+    agent_last_sequence: Mapping[str, int] | None = None,
 ) -> bool:
     run = locked_run(session, run_id)
 
@@ -198,7 +199,10 @@ def fail_open_run(
     if error is not None:
         payload["error_type"] = safe_error_type(error)
     if report_last_sequence:
-        payload["last_sequence"] = {WORKER_PRODUCER: sequence}
+        payload["last_sequence"] = {
+            WORKER_PRODUCER: sequence,
+            **(agent_last_sequence or {}),
+        }
 
     run.status = RUN_STATUS_FAILED
     run.error_type = None if error is None else type(error).__name__[:255]

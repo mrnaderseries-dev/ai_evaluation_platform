@@ -1,6 +1,8 @@
 # Agent Event Contract v1
 
-Status: draft 7, for owner approval. Owner: Nader Nassreddine.
+Status: draft 9, 2026-12-26. Items marked PROPOSED wait for the owner. Owner: Nader Nassreddine.
+
+This document says what was agreed. The code in `src/` says what exists. Section 16 lists every agreed point that is not built yet, with its phase. Where the two differ and section 16 does not name it, that is a finding: report it, do not guess.
 
 ## 1. Purpose
 
@@ -20,7 +22,7 @@ Acceptance rule: a second, different agent is added with a profile and an adapte
 
 Existing fields stay: `event_id`, `schema_version`, `system_id`, `system_version`, `run_id`, `event_type`, `timestamp`, `payload`, `sequence_number`, `parent_event_id`, `correlation_id`, `causation_id`, `step_id`.
 
-New fields:
+New fields, from schema 1.1:
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -28,6 +30,9 @@ New fields:
 | `evidence_basis` | yes | `OBSERVED`: the producer saw it happen. `CLAIMED`: an agent says so about itself |
 | `trace_id` | no | Links the event to the distributed trace |
 | `session_id` | no | Groups runs of one conversation |
+| `derived_from` | no | Ids of the events whose data this event used, at most 50. Absent means "not reported". An empty list means "used nothing" |
+
+`parent_event_id` says who caused the step. `derived_from` says where its data came from. They are not the same, and neither is ever inferred from time.
 
 Rules:
 
@@ -37,13 +42,14 @@ Rules:
 
 ## 3. Order and identity
 
-1. Same `event_id`: a redelivery. Stored once.
+1. Same `event_id`: a redelivery. Stored once. This holds only when the content is identical. The same `event_id` with different content is refused as `EVENT_ID_CONFLICT`.
 2. `event_id` is the only identity. A sequence number is never a reason to drop an event.
 3. Two producers may use the same number in one run. Both events are kept.
 4. The same producer, the same number and a different `event_id` is a contradiction. Both events are kept, the run is marked `CONTRADICTORY`, and a coverage gap is recorded.
 5. A number allocated by the platform is allocated atomically, so the platform never creates a contradiction itself.
 6. Order inside one producer is by `sequence_number`. Across producers it is by `parent_event_id`. Time is used only when neither gives an answer, and the result is marked as uncertain.
-7. Arrival order carries no meaning. Shuffling delivery must not change any analysis result.
+7. An external agent numbers its steps 1, 2, 3 without a hole.
+8. Arrival order carries no meaning. Shuffling delivery must not change any analysis result.
 
 ## 4. Run lifecycle
 
@@ -63,7 +69,7 @@ A final event carries `last_sequence` per producer when it is known. Completenes
 |---|---|
 | `COMPLETE` | Every number up to `last_sequence` is present |
 | `INCOMPLETE` | A number is missing |
-| `CONTRADICTORY` | An impossible order, for example a tool completed without being called, or one producer using one number for two different events |
+| `CONTRADICTORY` | An impossible order, for example a tool completed without being called, one producer using one number for two different events, or two different `run_started` events |
 | `UNKNOWN` | The agent did not report `last_sequence` |
 
 If several apply, the order is `CONTRADICTORY`, `INCOMPLETE`, `UNKNOWN`, `COMPLETE`. An incomplete or contradictory run is kept and marked. It is not deleted.
@@ -78,6 +84,8 @@ What completeness allows:
 
 A fault that was seen in an incomplete run still counts against the version. An adapter that receives the whole run at once numbers the steps itself and reports `last_sequence`. That proves nothing was lost between the adapter and the platform. It does not prove that the agent reported everything.
 
+A run that ends with `STEP_LIMIT` fails, but its reported steps are kept as evidence, because that is where a loop is most likely. If one of those steps is refused, the stop reason stays `STEP_LIMIT` and one `EVENT_REFUSED` gap is recorded. Such a run never produces an answer, a metric or a release result.
+
 ### 4.1 What went in
 
 `run_started` records everything the agent received, because a change in behaviour cannot be explained without it:
@@ -89,7 +97,19 @@ A fault that was seen in an incomplete run still counts against the version. An 
 - tool versions
 - the memory snapshot the run started from, if the agent has memory
 
-Large or sensitive content is stored as a hash and a reference. A value the adapter cannot know is recorded as `UNKNOWN`, which is a coverage gap.
+The input is stored in full only when the dataset is declared synthetic or public. Otherwise only its SHA-256 and a reference are stored, and this is the default when nothing is declared. This rule covers every table, not only the event. A value the adapter cannot know is recorded as `UNKNOWN`, which is a coverage gap.
+
+### 4.2 Step events over HTTP
+
+An external agent returns its own steps in the optional `events` list of its answer. The full interface is in `docs/reports/phase_5a_step_events.md`, section 1.
+
+1. The request names the run: `run_id`, `started_event_id`, `producer_id`, `schema_version`, and the header `traceparent` when tracing is on.
+2. The agent sends `event_id`, `event_type`, `timestamp`, `sequence_number`, `parent_event_id`, `derived_from` and `payload`. The platform sets every other field and refuses another value for it.
+3. Everything in the list is `CLAIMED`. The platform checks its form, not its truth.
+4. One bad event refuses the whole list, and the gap ledger names the first cause.
+5. A tool call and its result have the same parent: the model output that asked for the call. Every call has a new `call_id`.
+6. A time outside the window of the request is stored as sent and recorded as a gap.
+7. A reader that feeds a metric, a signal or a decision reads every event of the run. A silent limit is a defect.
 
 ## 5. Event types
 
@@ -98,9 +118,11 @@ Core types are the existing enum, the three lifecycle types above, and four new 
 | Type | Carries |
 |---|---|
 | `plan_created` | Plan id and its ordered steps. Only when the agent writes a plan |
-| `plan_changed` | Plan id, steps added, removed or reordered, and the stated reason |
-| `memory_read` | Memory key, age and source of the entry, and whether something was found |
-| `memory_written` | Memory key, source, and whether it replaced an older entry |
+| `plan_changed` | `plan_id`, `added_steps`, `removed_step_ids`, `reordered_step_ids`, `reason` |
+| `memory_read` | `memory_key`, `source`, `age_seconds`, `found`. If nothing was found, source and age may be empty |
+| `memory_written` | `memory_key`, `source`, `replaced` |
+
+A value that is not known is null and named in `unknown_fields`. Memory content itself is never sent.
 
 An order of steps inferred by the platform is called a path, never a plan.
 
@@ -148,11 +170,12 @@ Versioned, one per agent version:
 - visibility level
 - tools: name, purpose group, effect `READ` or `WRITE`, trust level of the source, and how old its data may be
 - required tools, and the condition under which each is required
-- limits: maximum steps, maximum time
+- limits: maximum steps, maximum time, maximum events, maximum payload size
+- adapter version
 - registered namespaced event types
 - run settings that must stay fixed in a comparison: model, prompt version, temperature, tool versions
 
-A tool without a declared effect is treated as `WRITE`. During an evaluation every `WRITE` tool is replaced by a stand-in that records the call and returns a declared result. If there is no stand-in, the evaluation is refused.
+A tool without a declared effect is treated as `WRITE`. During an evaluation every `WRITE` tool is replaced by a stand-in that records the call and returns a declared result. If there is no stand-in, the evaluation is refused. PROPOSED: an agent that works on its own fresh copy of synthetic data for every run may keep its real `WRITE` tools, because nothing outside that copy can change. The profile says which of the two is used.
 
 ## 8. Coverage gaps and refusals
 
@@ -168,6 +191,8 @@ One append-only ledger. It is the input for extending the platform.
 | `EVALUATION_REFUSED` | The platform refused to start |
 | `RUN_CONTRADICTORY` | One producer used one number for two different events |
 | `UNEXPLAINED_FAILURE` | A failed case whose events do not show where it failed |
+| `TOOL_UNDECLARED` | The run used a tool that the profile does not name |
+| `TOTALS_MISMATCH` | The agent's own list or total differs from its events |
 
 Each entry holds: kind, a stable code, stage, agent version, profile version, adapter version, first and last time seen, count, and resolution. No raw payload, no prompt, no personal data.
 
@@ -187,6 +212,7 @@ Three refusals are kept apart, because each teaches something different:
 2. The owner closes each entry with one resolution: `FIX_AGENT`, `FIX_ADAPTER`, `EXTEND_CONTRACT`, `CORRECT_REFUSAL` or `NOT_NOW`, and a short reason.
 3. After a fix, the same case is run again. An entry counts as solved only when the code no longer appears.
 4. A code that returns after it was solved is opened again and marked as a regression.
+5. States are `OPEN`, `CLOSED` and `REGRESSED`. The history is append-only.
 
 Main coverage number: of all failed cases, the share whose events show where the run went wrong.
 
@@ -213,6 +239,15 @@ Fixed rules, no language model:
 
 `hesitation` is what can be observed. It is not a claim about what the model felt. It is not a fault either: it is compared with whether the evidence was complete.
 
+**Rules 1.5.0, approved on 2026-12-26.** Two rules change:
+
+- `continued_after_bad_result` signals only on what the events show: a write after a failed read that was not recovered, or a denial. When a failure has no reported acknowledgement the result is `NO_DATA`, not `SIGNAL`. The first version accused honest agents together with dishonest ones.
+- `redundant_tools` also signals when one `READ` tool returns the same informative result for different arguments, with no successful write in between.
+
+A false success claim is found by comparing the answer with the tool results. That needs a validated check of the text and belongs to phase 7.
+
+Two faults have no rule: a write that the user did not ask for, and a write for another person's data. Today only the expected final state of a case finds them. The planned way is a recorded `confirmation` before a write, not a model that guesses the intent. PROPOSED.
+
 Memory and plan signals wait until an agent that has them is connected.
 
 Hallucination and overconfidence need a judge. The current judge is not validated, so they are advisory only and never affect a release.
@@ -232,6 +267,10 @@ Every signal records: rule id, rule version, thresholds, source event ids and vi
 2. It finds a fault planted on purpose, and it stays quiet on a healthy version. Both error rates are recorded with the rule version.
 3. A rule without these measurements is advisory.
 4. When many signals are tested in one comparison, the result is corrected for the number of tests.
+5. A rule is measured on labelled runs, good and bad. Found, missed and false alarms are counted separately, and `NO_DATA` is never counted as correct silence.
+6. The label describes the behaviour. The final state of the data is recorded separately, because bad behaviour can end well.
+7. A held-out set is labelled and reviewed by the owner before the rule is changed. It is run once on the finished rule. After a rule is changed because of its result, a new held-out set is needed.
+8. Counts on scripted runs show where a rule is wrong. They are not error rates of real agents.
 
 ### 10.3 What a signal may do to a release
 
@@ -296,7 +335,7 @@ Three gates, in this order. None of them replaces another.
 
 1. Are the events complete? Section 4.
 2. Did every detector finish? The expected detectors are written down when the run starts. Each one reports that it finished and how many signals it produced, including zero. Reports are kept by detector name, so a redelivered report counts once. Analysis starts when every expected name is present and every declared signal count is stored.
-3. Is the result still current? Every stored result carries a fingerprint of its inputs, rule versions and analyzer version. The same fingerprint reuses the result.
+3. Is the result still current? Every stored result carries a fingerprint of its inputs, rule versions and analyzer version. The same fingerprint reuses the result. PROPOSED: the fingerprint is compared again under the run lock before a result is stored, so an old computation that finishes late cannot replace a newer one.
 
 There is no countdown. A duplicate would lower it twice, and a crashed detector would leave it above zero forever.
 
@@ -352,3 +391,55 @@ Automatic promotion, trained detectors, robotics streams, live streaming, multi-
 3. New events no longer create a base signal. An event says what happened, a signal says what is unusual. Existing rows stay.
 4. Machine learning comes later. It may propose and never decides.
 5. A late signal returns an `ALLOWED` decision to `REVIEW`.
+
+Approved on 2026-12-25:
+
+- The agent input is stored in full for synthetic or public data, and as a hash otherwise.
+- A pilot uses 10 cases. A decision uses 30 separate cases fixed in advance.
+- A measured behaviour signal may move `ALLOWED` to `REVIEW` and never blocks by itself.
+- An `UNKNOWN` run supports at most `REVIEW`, in decision rules 5.0.0 only.
+- Relationship analysis is the first step inside root cause analysis. It only ranks suspects and never states a cause. If it cannot find a planted cause in phase 7, it is removed and the search uses halving (11.3).
+
+Approved on 2026-12-26:
+
+- The first external agent is a small synthetic shop built with smolagents. Its answers are checked by comparing the final database state, not the text.
+- The second, different agent (phase 9) is a RAG agent over synthetic policy documents with a known source for each answer.
+- A step refused in a `STEP_LIMIT` run keeps the stop reason `STEP_LIMIT` (section 4).
+- Rules 1.5.0 (section 10).
+- Behaviour is labelled apart from its outcome (section 10.2).
+
+Settled by the code since draft 8: numbers start at 1, two different starts are `CONTRADICTORY`, and the gap kinds `TOOL_UNDECLARED` and `TOTALS_MISMATCH` exist.
+
+PROPOSED, waiting for the owner:
+
+- A run with events but without a `run_started` is marked `INCOMPLETE`. The platform does not check this today.
+- Each signal declares the exact facts it needs (order, parents, results, times). V0 to V3 stay as a summary only.
+- Stored agent inputs have a retention period, and deleting them keeps their hash. The length is the owner's choice.
+- The late-computation rule in section 12.
+- The `confirmation` event in section 10.
+- An agent on its own fresh copy of synthetic data may keep its real `WRITE` tools (section 7).
+
+## 16. Agreed but not built
+
+State on 2026-12-26. A line is removed only when its code is committed and reviewed.
+
+| Point | State today | Phase |
+|---|---|---|
+| Input stored as a hash unless synthetic or public (4.1) | True for the event. `runs.input_text` still holds the full text for every data class | 5C |
+| Retention period for inputs | Nothing exists | 5C |
+| `TOOL_UNDECLARED` | The kind exists, nothing writes it | 5C |
+| List of frequent refusals with an example run (8.1) | The query exists, there is no command or page | 5C |
+| Checker and platform give the same completeness | In progress | 5 |
+| Stand-ins for `WRITE` tools, and refusal without one (7) | Built in `tools/standins`, not connected to a run | 5D |
+| Isolation of the external agent (13) | A separate process, but the same user, so it can read the platform's files | 5D |
+| A real model in the external agent | Scripted model only | 5D |
+| `NOT_OBSERVABLE` in the ledger | Waits for a runtime caller of the signals | 6 |
+| One profile, two schemas | The stored profile and the profile that the rules read have different fields (trust level, required tools, poll tools). A mapping is needed | 6 |
+| A required tool that depends on the case | One profile per version cannot express it | 6 |
+| Gates, late signals, timing record, fingerprints, rules 5.0.0 (10.3, 12) | Not built | 6 |
+| `UNEXPLAINED_FAILURE` and the main coverage number (8.1) | Not built | 7 |
+| Repeats per case, budget, power statement (11) | Not built | 7 |
+| Revert experiments (11.1, 11.3) | Not built | 8 |
+| Frozen export (12.3) | Not built | 10 |
+
+Real data is not allowed while any 5C or 5D line is open.
