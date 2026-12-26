@@ -234,7 +234,7 @@ def load_run_monitoring_context(
             "expected 'completed'."
         )
 
-    events = EventRepository(session).list_for_run(run_id)
+    events = EventRepository(session).list_for_run(run_id, registered_only=True)
     run_record = run_record_from_run(run)
 
     tool_calls, measurements = build_run_records(

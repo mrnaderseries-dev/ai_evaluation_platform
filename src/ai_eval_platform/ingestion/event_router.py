@@ -5,6 +5,7 @@ from enum import Enum
 from typing import Protocol
 
 from ai_eval_platform.schemas.events.common import AIEvent, EventType
+from ai_eval_platform.schemas.events.unregistered_events import UnregisteredEvent
 
 
 class RouterError(Exception):
@@ -165,13 +166,24 @@ class EventRouter:
     def __init__(
         self,
         registry: RouteRegistry,
+        unregistered_handler: EventHandler | None = None,
     ) -> None:
         self._registry = registry
+        self._unregistered_handler = unregistered_handler
 
     def route(
         self,
         event: AIEvent,
     ) -> None:
+        if isinstance(event, UnregisteredEvent):
+            if self._unregistered_handler is None:
+                raise MissingRouteError(
+                    "No route registered for unregistered event types."
+                )
+
+            self._unregistered_handler.handle(event)
+            return
+
         route = self._registry.get(event.event_type)
 
         if route is None:
@@ -220,6 +232,7 @@ def build_event_router(
     behavior_handler: EventHandler,
     evaluation_handler: EventHandler,
     agent_policy_handler: EventHandler,
+    unregistered_handler: EventHandler | None = None,
 ) -> EventRouter:
     registry = build_route_registry(
         execution_handler=execution_handler,
@@ -229,4 +242,4 @@ def build_event_router(
         agent_policy_handler=agent_policy_handler,
     )
 
-    return EventRouter(registry)
+    return EventRouter(registry, unregistered_handler)

@@ -29,6 +29,8 @@ EXPECTED_TABLES = {
     "policy_versions",
     "agent_policies",
     "events",
+    "agent_profiles",
+    "coverage_gap_occurrences",
     "event_observations",
     "persisted_signals",
     "evidence_records",

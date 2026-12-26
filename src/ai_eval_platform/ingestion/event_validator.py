@@ -63,6 +63,11 @@ from ai_eval_platform.schemas.events.lifecycle_events import (
     RunStartedEvent,
 )
 
+from ai_eval_platform.schemas.events.unregistered_events import (
+    UnregisteredEvent,
+    names_unregistered_type,
+)
+
 from ai_eval_platform.schemas.events.agent_behavior_events import (
     AbstentionEvent,
     AgentActionEvent,
@@ -301,8 +306,13 @@ class EventValidator:
         data: dict[str, Any],
         raw_bytes: bytes,
     ) -> ValidationResult:
+        unregistered = names_unregistered_type(
+            data.get("event_type"), data.get("schema_version")
+        )
+        envelope_model = UnregisteredEvent if unregistered else AIEvent
+
         try:
-            envelope = AIEvent.model_validate(data)
+            envelope = envelope_model.model_validate(data)
         except ValidationError as exc:
             only_contract = all(
                 error["type"] == CONTRACT_ERROR_TYPE
@@ -322,6 +332,9 @@ class EventValidator:
 
         if self._unsupported(envelope.schema_version):
             return self._unsupported_failure(envelope.schema_version, raw_bytes)
+
+        if unregistered:
+            return ValidationSuccess(event=envelope, raw_payload=raw_bytes)
 
         event_model = EVENT_MODELS.get(envelope.event_type)
 

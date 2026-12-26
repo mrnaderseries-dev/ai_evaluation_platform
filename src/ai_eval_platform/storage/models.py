@@ -235,6 +235,16 @@ class Event(TenantOwnedMixin, Base):
             "evidence_basis IS NULL OR evidence_basis IN ('OBSERVED', 'CLAIMED')",
             name="ck_events_evidence_basis",
         ),
+        CheckConstraint(
+            "registration IS NULL OR registration = 'UNREGISTERED'",
+            name="ck_events_registration",
+        ),
+        Index(
+            "ix_events_run_started",
+            "run_id",
+            postgresql_where=text("event_type = 'run_started'"),
+            sqlite_where=text("event_type = 'run_started'"),
+        ),
         Index("ix_events_run_time", "run_id", "occurred_at"),
         Index("ix_events_type_time", "event_type", "occurred_at"),
         Index("ix_events_correlation", "correlation_id"),
@@ -258,6 +268,7 @@ class Event(TenantOwnedMixin, Base):
     evidence_basis: Mapped[str | None] = mapped_column(String(16))
     trace_id: Mapped[str | None] = mapped_column(String(128))
     session_id: Mapped[str | None] = mapped_column(String(128))
+    registration: Mapped[str | None] = mapped_column(String(16))
 
     run: Mapped[Run] = relationship(back_populates="events")
     parent_event: Mapped[Event | None] = relationship(remote_side=[event_id], back_populates="child_events")
@@ -266,6 +277,49 @@ class Event(TenantOwnedMixin, Base):
     context_detail: Mapped[ContextEvent | None] = relationship(back_populates="event", cascade="all, delete-orphan", uselist=False)
     execution_detail: Mapped[ExecutionEvent | None] = relationship(back_populates="event", cascade="all, delete-orphan", uselist=False)
     policy_decisions: Mapped[list[PolicyDecision]] = relationship(back_populates="event")
+
+
+class AgentProfileRecord(TenantOwnedMixin, Base):
+    __tablename__ = "agent_profiles"
+    __table_args__ = (
+        UniqueConstraint("agent_version_id", "profile_version", name="uq_agent_profiles_version"),
+        CheckConstraint("length(content_hash) = 64", name="ck_agent_profiles_content_hash"),
+    )
+
+    profile_id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
+    agent_version_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_versions.agent_version_id", ondelete="RESTRICT"), nullable=False
+    )
+    profile_version: Mapped[str] = mapped_column(String(100), nullable=False)
+    content: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class CoverageGapOccurrence(TenantOwnedMixin, Base):
+    __tablename__ = "coverage_gap_occurrences"
+    __table_args__ = (
+        UniqueConstraint("kind", "code", "source_key", name="uq_coverage_gap_occurrences_source"),
+        CheckConstraint(
+            "kind IN ('EVENT_REFUSED', 'EVENT_UNREGISTERED', 'FIELD_MISSING', 'NOT_OBSERVABLE', "
+            "'RUN_INCOMPLETE', 'EVALUATION_REFUSED', 'RUN_CONTRADICTORY', 'UNEXPLAINED_FAILURE', "
+            "'TOOL_UNDECLARED', 'TOTALS_MISMATCH')",
+            name="ck_coverage_gap_occurrences_kind",
+        ),
+        Index("ix_coverage_gap_occurrences_totals", "tenant_id", "kind", "code"),
+        Index("ix_coverage_gap_occurrences_run_id", "run_id"),
+    )
+
+    gap_id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    code: Mapped[str] = mapped_column(String(128), nullable=False)
+    stage: Mapped[str] = mapped_column(String(32), nullable=False)
+    agent_version_id: Mapped[str | None] = mapped_column(String(64))
+    profile_version: Mapped[str | None] = mapped_column(String(100))
+    adapter_version: Mapped[str | None] = mapped_column(String(100))
+    run_id: Mapped[str | None] = mapped_column(String(64))
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    source_key: Mapped[str] = mapped_column(String(64), nullable=False)
 
 
 class EventObservation(TenantOwnedMixin, Base):

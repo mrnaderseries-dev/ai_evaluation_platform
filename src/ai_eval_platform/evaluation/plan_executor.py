@@ -49,6 +49,13 @@ from ai_eval_platform.schemas.events.common import (
 )
 from ai_eval_platform.schemas.events.lifecycle_events import StopReason
 
+from ai_eval_platform.storage.coverage_gaps import (
+    STAGE_AGENT_OUTPUT,
+    GapKind,
+    GapOccurrence,
+    raw_sha256,
+    record_with_run,
+)
 from ai_eval_platform.storage.models import (
     EvaluationRun,
     Run,
@@ -63,6 +70,7 @@ from ai_eval_platform.storage.repositories import (
 )
 
 from .domain import EvaluationStatus
+from .refusals import RefusalCode, refused
 from .errors import EvaluationConfigurationError, EvaluationExecutionError
 from .run_inputs import RunInputs, run_started_payload
 from .run_lifecycle import (
@@ -358,6 +366,24 @@ def evaluators_from_environment(
     )
 
 
+def _refused_agent_steps(violation: EventContractViolation) -> EvaluationExecutionError:
+    error = EvaluationExecutionError(
+        f"The agent's reported steps break the event contract: {violation}",
+        stop_reason=StopReason.INVALID_OUTPUT,
+    )
+    setattr(
+        error,
+        "refused_event",
+        GapOccurrence(
+            kind=GapKind.EVENT_REFUSED,
+            code=violation.code,
+            stage=STAGE_AGENT_OUTPUT,
+            source_key=raw_sha256(violation.raw_payload),
+        ),
+    )
+    return error
+
+
 class EvaluationPlanExecutor:
     """Invoke the agent for every case, persist it, then run the evaluators."""
 
@@ -492,9 +518,12 @@ class EvaluationPlanExecutor:
         dataset_version_ids = sorted(plan.selected_dataset_version_ids)
 
         if not dataset_version_ids:
-            raise EvaluationExecutionError(
-                f"Plan '{plan.plan_id}' selected no dataset version; there is "
-                "nothing to evaluate."
+            raise refused(
+                EvaluationExecutionError(
+                    f"Plan '{plan.plan_id}' selected no dataset version; there is "
+                    "nothing to evaluate."
+                ),
+                RefusalCode.NO_DATASET_SELECTED,
             )
 
         manifests = {
@@ -563,20 +592,26 @@ class EvaluationPlanExecutor:
                 f"{metric} — {capabilities.explain(metric)}"
                 for metric in missing
             )
-            raise EvaluationConfigurationError(
-                "Plan "
-                f"'{plan.plan_id}' requires metric(s) this executor cannot "
-                "produce: "
-                + detail
-                + ". Configured metrics: "
-                + ", ".join(sorted(self._by_metric))
-                + "."
+            raise refused(
+                EvaluationConfigurationError(
+                    "Plan "
+                    f"'{plan.plan_id}' requires metric(s) this executor cannot "
+                    "produce: "
+                    + detail
+                    + ". Configured metrics: "
+                    + ", ".join(sorted(self._by_metric))
+                    + "."
+                ),
+                RefusalCode.METRIC_NOT_AVAILABLE,
             )
 
         if not declared:
-            raise EvaluationConfigurationError(
-                f"Plan '{plan.plan_id}' declares no measurable metric; there is "
-                "nothing an evaluator could produce."
+            raise refused(
+                EvaluationConfigurationError(
+                    f"Plan '{plan.plan_id}' declares no measurable metric; there is "
+                    "nothing an evaluator could produce."
+                ),
+                RefusalCode.NO_MEASURABLE_METRIC,
             )
 
         return tuple(declared)
@@ -619,15 +654,21 @@ class EvaluationPlanExecutor:
                     and row is not None
                     and row.tenant_id not in (None, tenant_id)
                 ):
-                    raise EvaluationExecutionError(
-                        f"The {label} does not belong to the execution's "
-                        "tenant; cross-tenant evaluation is refused."
+                    raise refused(
+                        EvaluationExecutionError(
+                            f"The {label} does not belong to the execution's "
+                            "tenant; cross-tenant evaluation is refused."
+                        ),
+                        RefusalCode.TENANT_MISMATCH,
                     )
 
             try:
                 verify_finalized(session, dataset_version_id)
             except (DatasetLifecycleError, EntityNotFoundError) as exc:
-                raise EvaluationExecutionError(str(exc)) from exc
+                raise refused(
+                    EvaluationExecutionError(str(exc)),
+                    RefusalCode.DATASET_NOT_FINALIZED,
+                ) from exc
 
             inputs = RunInputs.from_rows(agent_version, dataset_version)
             ensure_manifests(session, tuple(identity.manifests.values()))
@@ -669,27 +710,36 @@ class EvaluationPlanExecutor:
 
         if stored_case_count != len(case_specs):
             service.fail_evaluation_run(evaluation_run_id)
-            raise EvaluationExecutionError(
-                f"Dataset version '{dataset_version_id}' returned "
-                f"{len(case_specs)} case(s) but stores "
-                f"{stored_case_count}; the case population could not be "
-                "read completely, so the run cannot be treated as complete."
+            raise refused(
+                EvaluationExecutionError(
+                    f"Dataset version '{dataset_version_id}' returned "
+                    f"{len(case_specs)} case(s) but stores "
+                    f"{stored_case_count}; the case population could not be "
+                    "read completely, so the run cannot be treated as complete."
+                ),
+                RefusalCode.CASE_COUNT_MISMATCH,
             )
 
         if declared_case_count and declared_case_count != stored_case_count:
             service.fail_evaluation_run(evaluation_run_id)
-            raise EvaluationExecutionError(
-                f"Dataset version '{dataset_version_id}' declares "
-                f"{declared_case_count} case(s) but stores "
-                f"{stored_case_count}; the declared and stored populations "
-                "disagree, so the run cannot be treated as complete."
+            raise refused(
+                EvaluationExecutionError(
+                    f"Dataset version '{dataset_version_id}' declares "
+                    f"{declared_case_count} case(s) but stores "
+                    f"{stored_case_count}; the declared and stored populations "
+                    "disagree, so the run cannot be treated as complete."
+                ),
+                RefusalCode.CASE_COUNT_MISMATCH,
             )
 
         if not case_specs:
             service.fail_evaluation_run(evaluation_run_id)
-            raise EvaluationExecutionError(
-                f"Dataset version '{dataset_version_id}' has no evaluation "
-                "cases; the plan cannot be executed against it."
+            raise refused(
+                EvaluationExecutionError(
+                    f"Dataset version '{dataset_version_id}' has no evaluation "
+                    "cases; the plan cannot be executed against it."
+                ),
+                RefusalCode.NO_CASES,
             )
 
         service.start_evaluation_run(evaluation_run_id)
@@ -919,11 +969,7 @@ class EvaluationPlanExecutor:
                 try:
                     validated_event(item)
                 except EventContractViolation as exc:
-                    raise EvaluationExecutionError(
-                        "The agent's reported steps break the event contract: "
-                        f"{exc}",
-                        stop_reason=StopReason.INVALID_OUTPUT,
-                    ) from None
+                    raise _refused_agent_steps(exc) from None
 
             for item in agent_documents:
                 store(session, item, keep_payload=True)
@@ -1008,6 +1054,13 @@ class EvaluationPlanExecutor:
                     system_version=version_id,
                     trace_id=trace_id,
                 )
+                refused_event = getattr(error, "refused_event", None)
+
+                if isinstance(refused_event, GapOccurrence):
+                    run = session.get(Run, run_id)
+
+                    if run is not None:
+                        record_with_run(session, run, [refused_event])
         except Exception as exc:
             log_event(
                 logger,

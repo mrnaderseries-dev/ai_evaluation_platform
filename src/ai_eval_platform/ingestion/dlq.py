@@ -384,7 +384,7 @@ class DeadLetterQueue:
         return OriginalEvent(
             event_id=event.event_id,
             run_id=event.run_id,
-            event_type=event.event_type.value,
+            event_type=getattr(event.event_type, "value", event.event_type),
             schema_version=event.schema_version,
             event=json.loads(event.model_dump_json()),
             sequence_number=event.sequence_number,

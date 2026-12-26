@@ -113,6 +113,7 @@ class EventTelemetryStatisticsService:
                 run_id,
                 limit=self.PAGE_SIZE,
                 offset=offset,
+                registered_only=True,
             )
             records.extend(page)
             if len(page) < self.PAGE_SIZE:

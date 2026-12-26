@@ -40,13 +40,13 @@ def _statements() -> str:
     return " ".join(" ".join(lines).split())
 
 
-def test_0024_follows_0023_is_the_latest_and_its_checksum_matches():
+def test_0024_follows_0023_is_followed_by_0025_and_its_checksum_matches():
     migration = _migration()
     versions = sorted(m.version for m in discover(DEFAULT_MIGRATIONS_DIR))
 
     assert migration.filename == "0024_event_producers.sql"
     assert versions[versions.index("0023") + 1] == MIGRATION
-    assert versions[-1] == MIGRATION
+    assert versions[versions.index(MIGRATION) + 1] == "0025"
     assert migration.is_transactional
     assert _manifest()[MIGRATION].checksum == read_migration(migration.path).checksum
 

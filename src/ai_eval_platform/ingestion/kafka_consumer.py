@@ -13,6 +13,7 @@ from ai_eval_platform.observability.logging import (
 from ai_eval_platform.observability.metrics import record_event_processed
 from ai_eval_platform.observability.tracing import span
 from ai_eval_platform.schemas.events.common import AIEvent
+from ai_eval_platform.storage.coverage_gaps import RefusedEventLedger
 
 from .delivery_classifier import DeliveryAction, DeliveryClassifier
 from .dlq import DeadLetterQueue, DlqPublishError, FailureInfo, FailureStage
@@ -114,6 +115,7 @@ class KafkaEventConsumer:
         retry_policy: RetryPolicy,
         retry_publisher: RetryPublisher,
         dlq: DeadLetterQueue,
+        refused_events: RefusedEventLedger | None = None,
         config: ConsumerConfig | None = None,
         clock: Callable[[], datetime] | None = None,
         sleeper: Callable[[float], None] | None = None,
@@ -127,6 +129,7 @@ class KafkaEventConsumer:
         self._retry_policy = retry_policy
         self._retry_publisher = retry_publisher
         self._dlq = dlq
+        self._refused_events = refused_events
         self._config = config or ConsumerConfig()
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._sleeper = sleeper or time.sleep
@@ -441,6 +444,9 @@ class KafkaEventConsumer:
                 attempt=attempt,
                 reason=f"DLQ publish failed: {exc}",
             )
+
+        if self._refused_events is not None:
+            self._refused_events.record(record.value, code=code, stage=stage.value)
 
         self._commit(record)
         logger.warning(
