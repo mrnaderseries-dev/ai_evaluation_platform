@@ -14,9 +14,17 @@ from .agent import run_agent
 from .events import MAX_RUN_ID_LENGTH, EventRecorder
 from .models import (
     ModelFactory,
+    ProviderError,
+    RequestLimitReachedError,
     UnscriptedQuestionError,
     load_scripts,
     scripted_model_factory,
+)
+from .provider import (
+    KEY_VARIABLE,
+    ProviderConfigurationError,
+    ProviderSettings,
+    provider_model_factory,
 )
 from .runs import RunStore
 from .script_sets import DEFAULT_SET, SCRIPT_SETS
@@ -26,6 +34,8 @@ HOST = "127.0.0.1"
 PATH = "/invoke"
 SCHEMA_VERSION = "1.1"
 MAX_BODY_BYTES = 1_000_000
+SCRIPTED = "scripted"
+OPENAI_COMPATIBLE = "openai-compatible"
 DEFAULT_RUNS_ROOT = Path(__file__).resolve().parent.parent / "runs"
 
 
@@ -133,6 +143,17 @@ class _Handler(BaseHTTPRequestHandler):
             self._reply(400, {"error": "INVALID_REQUEST", "message": str(error)})
         except UnscriptedQuestionError as error:
             self._reply(422, {"error": "UNSCRIPTED_QUESTION", "message": str(error)})
+        except RequestLimitReachedError as error:
+            print(f"request limit reached: {error}", file=sys.stderr, flush=True)
+            self._reply(403, {"error": "REQUEST_LIMIT_REACHED", "message": str(error)})
+        except ProviderError as error:
+            print(f"provider error: {error}", file=sys.stderr, flush=True)
+            status, code = (
+                (503, "PROVIDER_UNAVAILABLE")
+                if error.repeatable
+                else (424, "PROVIDER_REJECTED")
+            )
+            self._reply(status, {"error": code, "message": str(error)})
         except Exception:
             traceback.print_exc(file=sys.stderr)
             self._reply(500, {"error": "AGENT_FAILED"})
@@ -170,31 +191,79 @@ class AgentServer(ThreadingHTTPServer):
         self,
         *,
         port: int,
+        host: str = HOST,
         runs_root: Path = DEFAULT_RUNS_ROOT,
         model_factory: ModelFactory | None = None,
     ) -> None:
         self.service = AgentService(
             runs_root, model_factory or scripted_model_factory()
         )
-        super().__init__((HOST, port), _Handler)
+        super().__init__((host, port), _Handler)
 
     @property
     def url(self) -> str:
-        return f"http://{HOST}:{self.server_address[1]}{PATH}"
+        return f"http://{self.server_address[0]}:{self.server_address[1]}{PATH}"
+
+
+def _model_factory(
+    parser: argparse.ArgumentParser, arguments: argparse.Namespace
+) -> ModelFactory:
+    provider = {
+        "--base-url": arguments.base_url,
+        "--model-id": arguments.model_id,
+        "--max-requests": arguments.max_requests,
+    }
+
+    if arguments.model == SCRIPTED:
+        given = [name for name, value in provider.items() if value is not None]
+
+        if given:
+            parser.error(f"{', '.join(given)} needs --model {OPENAI_COMPATIBLE}")
+
+        scripts = SCRIPT_SETS[arguments.scripts or DEFAULT_SET].scripts
+        return scripted_model_factory(load_scripts(scripts))
+
+    if arguments.scripts is not None:
+        parser.error(f"--scripts needs --model {SCRIPTED}")
+
+    missing = [name for name, value in provider.items() if value is None]
+
+    if missing:
+        parser.error(f"--model {OPENAI_COMPATIBLE} needs {', '.join(missing)}")
+
+    try:
+        return provider_model_factory(
+            ProviderSettings(
+                base_url=arguments.base_url,
+                model_id=arguments.model_id,
+                max_requests=arguments.max_requests,
+            ),
+            os.environ.get(KEY_VARIABLE),
+        )
+    except ProviderConfigurationError as error:
+        parser.error(str(error))
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(prog="shop_agent.server")
+    parser.add_argument("--host", default=HOST)
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--runs-root", type=Path, default=DEFAULT_RUNS_ROOT)
-    parser.add_argument("--scripts", choices=SCRIPT_SETS, default=DEFAULT_SET)
+    parser.add_argument("--scripts", choices=SCRIPT_SETS)
+    parser.add_argument(
+        "--model", choices=(SCRIPTED, OPENAI_COMPATIBLE), default=SCRIPTED
+    )
+    parser.add_argument("--base-url")
+    parser.add_argument("--model-id")
+    parser.add_argument("--max-requests", type=int)
     arguments = parser.parse_args()
-    scripts = load_scripts(SCRIPT_SETS[arguments.scripts].scripts)
+    model_factory = _model_factory(parser, arguments)
 
     with AgentServer(
+        host=arguments.host,
         port=arguments.port,
         runs_root=arguments.runs_root,
-        model_factory=scripted_model_factory(scripts),
+        model_factory=model_factory,
     ) as server:
         print(f"shop agent listening on {server.url}", flush=True)
 

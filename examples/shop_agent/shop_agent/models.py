@@ -27,6 +27,23 @@ class ScriptExhaustedError(Exception):
     pass
 
 
+class RequestLimitReachedError(Exception):
+    pass
+
+
+class ProviderError(Exception):
+    def __init__(self, message: str, *, repeatable: bool) -> None:
+        super().__init__(message)
+        self.repeatable = repeatable
+
+
+@dataclass(frozen=True)
+class AnsweredCall:
+    model_id: str | None
+    requests: int
+    latency_ms: float
+
+
 @dataclass(frozen=True)
 class AgentModel:
     model: Model

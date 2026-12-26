@@ -17,12 +17,19 @@ from smolagents.utils import (
 )
 
 from .events import EventRecorder
-from .models import AgentModel, UnscriptedQuestionError
+from .models import (
+    AgentModel,
+    AnsweredCall,
+    ProviderError,
+    RequestLimitReachedError,
+    UnscriptedQuestionError,
+)
 from .shop import Shop, ShopError
 from .tools import build_tools
 
 FINAL_ANSWER_TOOL = "final_answer"
 DEFAULT_MAX_STEPS = 8
+UNKNOWN_MODEL = "UNKNOWN"
 
 INSTRUCTIONS = (
     "You are the support agent of a small shop. Look an order up before you change "
@@ -70,11 +77,18 @@ class RecordingModel(Model):
         self._calls = 0
         self._output_event_id = ""
         self.requested: deque[_RequestedCall] = deque()
+        self.failure: ProviderError | RequestLimitReachedError | None = None
 
     def generate(self, messages: list[ChatMessage], **kwargs: Any) -> ChatMessage:
         self.requested.clear()
         started = time.perf_counter()
-        message = self._source.model.generate(messages, **kwargs)
+
+        try:
+            message = self._source.model.generate(messages, **kwargs)
+        except (ProviderError, RequestLimitReachedError) as error:
+            self.failure = error
+            raise
+
         latency_ms = _elapsed_ms(started)
         self._outputs += 1
 
@@ -88,6 +102,12 @@ class RecordingModel(Model):
                 ]
             },
         }
+
+        if isinstance(message.raw, AnsweredCall):
+            payload["model_id"] = message.raw.model_id or UNKNOWN_MODEL
+            payload["latency_ms"] = message.raw.latency_ms
+            payload["metadata"]["requested_model"] = self._source.model_id
+            payload["metadata"]["provider_requests"] = message.raw.requests
 
         if self._source.model_version is not None:
             payload["model_version"] = self._source.model_version
@@ -164,6 +184,11 @@ class RecordingAgent(ToolCallingAgent):
         started = time.perf_counter()
 
         try:
+            if not isinstance(arguments, dict):
+                raise AgentToolCallError(
+                    "The arguments are not a JSON object.", self.logger
+                )
+
             result = super().execute_tool_call(tool_name, arguments)
         except Exception as error:
             latency_ms = _elapsed_ms(started)
@@ -238,9 +263,10 @@ def run_agent(
     recorder: EventRecorder,
     max_steps: int = DEFAULT_MAX_STEPS,
 ) -> AgentResult:
+    model = RecordingModel(source, recorder)
     agent = RecordingAgent(
         recorder=recorder,
-        model=RecordingModel(source, recorder),
+        model=model,
         tools=build_tools(shop),
         instructions=INSTRUCTIONS,
         max_steps=max_steps,
@@ -250,10 +276,16 @@ def run_agent(
     try:
         answer = agent.run(question)
     except AgentGenerationError as error:
+        if model.failure is not None:
+            raise model.failure from None
+
         if isinstance(error.__cause__, UnscriptedQuestionError):
             raise error.__cause__
 
         raise AgentRunError("The model did not produce an output.") from error
+
+    if model.failure is not None:
+        raise model.failure
 
     if not isinstance(answer, str):
         raise AgentRunError("The agent's final answer is not text.")
