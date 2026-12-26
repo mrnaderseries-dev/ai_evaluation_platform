@@ -15,11 +15,12 @@ Interpreter: `C:\Users\user\AppData\Local\Programs\Python\Python312\python.exe`.
 - `tests/conformance/test_conformance.py`
 - `tests/conformance/conftest.py` (follow-up: loads the current worktree package)
 - `tests/conformance/test_checks_in_process.py` (follow-up: 124 in-process survivor tests)
-- `tests/conformance/test_platform_agreement.py` (follow-up: platform completeness agreement)
-- `tests/conformance/fixtures/` (30 synthetic JSON/JSONL fixture files: 22 original plus 8 platform-valid schema `1.1` fixtures)
+- `tests/conformance/test_platform_agreement.py` (follow-up: platform completeness agreement; phase 3B: every `READY` fixture line must be validator-valid except documented known differences)
+- `tests/conformance/test_plan_executor_conformance.py` (phase 3B: end-to-end SQLite executor export through `EventValidator` and checker)
+- `tests/conformance/fixtures/` (30 synthetic JSON/JSONL fixture files: 22 original plus 8 platform-valid schema `1.1` fixtures; phase 3B canonicalized `v3_clean.jsonl`, `defect_duplicate_equal.jsonl`, and `defect_unknown_event_type.jsonl`, and updated `v3_profile.json`)
 - `docs/reports/adapter_conformance.md`
 
-The initial implementation modified no existing file; the follow-up changes are confined to `tests/conformance/` and this report. No database, worker, or ingestion module is imported by the checker; the checker uses only the Python standard library plus `ai_eval_platform.schemas.events.common.EventType`. No new dependencies, no code comments, no model calls, no network calls, and no Git commands were used.
+The initial implementation modified no existing file; the follow-up and phase 3B changes are confined to `tools/conformance/`, `tests/conformance/`, and this report. No database, worker, or ingestion module is imported by the checker; the checker uses only the Python standard library plus `ai_eval_platform.schemas.events.common.EventType`. The new executor conformance test uses the platform package, SQLite, the executor, and the checker; no worker runtime is imported. No new dependencies, no code comments, no model calls, no network calls, and no Git commands were used.
 
 ## CLI Usage
 
@@ -47,6 +48,9 @@ Exit codes: `0` (`READY`), `1` (`USABLE_WITH_GAPS`), `2` (`NOT_USABLE`), `3` (un
 | Follow-up stand-ins suite, run 2: `pytest tests/standins -q --tb=short -rs` | 18 passed, 0 failed in 0.10s | TESTED AND PASSED |
 | Follow-up combined suite, run 1: `pytest tests/standins tests/conformance -q --tb=short -rs` | 174 passed, 0 failed in 23.97s (18 stand-ins + 156 conformance) | TESTED AND PASSED |
 | Follow-up combined suite, run 2: `pytest tests/standins tests/conformance -q --tb=short -rs` | 174 passed, 0 failed in 23.61s | TESTED AND PASSED |
+| Phase 3B final combined suite, run 1: `pytest tests/standins tests/conformance -q --tb=short -rs` | 178 passed, 0 failed in 18.78s (18 stand-ins + 160 conformance: 30 CLI + 126 in-process + 3 platform agreement + 1 executor E2E) | TESTED AND PASSED |
+| Phase 3B final combined suite, run 2 (after the final code/test edits): `pytest tests/standins tests/conformance -q --tb=short -rs` | 178 passed, 0 failed in 21.97s (18 stand-ins + 160 conformance) | TESTED AND PASSED |
+| Phase 3B targeted mutation rerun (6 changed/added conditions; copied worktree, in-memory-equivalent full conformance tests, exact byte restore) | 6/6 caught (`exit 1`), 0 equivalent survivors, 0 timeouts; restored `checks.py` SHA-256 `40c73b61ba21d60c5e01be166082a6e6c101cc0e895ebbb5a562f377706b5faa`, `RESTORED_EXACT=True` | TESTED AND PASSED |
 | Follow-up mutation rerun with updated suite (`mutate_run.py`, 4 workers, 191 conditions) | Initial rerun 189 caught, 2 survivors (`042`, `132`), 0 timeouts; added `test_132_repeated_identical_tool_calls_are_counted`; targeted retest of `132` failed as expected (`exit 1`); final 190 caught, 1 explained equivalent survivor (`042`), 0 timeouts | TESTED AND PASSED |
 | Platform agreement across all `EventValidator`-accepted fixtures | 8 new fixtures plus the accepted empty fixture; all four completeness values covered; exactly one known disagreement (`platform_duplicate_start.jsonl`) | TESTED AND PASSED |
 | `python -m tools.packaging.import_check` | 290 found, 290 imported, 0 failures, 13 excluded scratchpad modules (`RESULT: OK`) — not re-run after Part A edits | INSPECTED ONLY (stale after Part A; previously TESTED AND PASSED) |
@@ -63,7 +67,7 @@ Exit codes: `0` (`READY`), `1` (`USABLE_WITH_GAPS`), `2` (`NOT_USABLE`), `3` (un
 | 4b | Extended lifecycle pairings | `retrieval_completed` without start, `recovery_completed` without attempt, `human_review_completed` without request, `parent_event_id` cycles, `max_events` limit | TESTED AND PASSED (follow-up in-process survivor tests) |
 | 5 | Completeness per run | `COMPLETE`, `INCOMPLETE`, `CONTRADICTORY`, `UNKNOWN` with strict precedence `CONTRADICTORY > INCOMPLETE > UNKNOWN > COMPLETE` and section 4 release limits (`ANY`, `REVIEW`, `NOT_ALLOWED`, `counts_as_passed`) | TESTED AND PASSED |
 | 6 | Payload fields & model | Section 5 mandatory fields on `tool_completed` (`success`, `error_code`, `latency_ms`), `context_assembled` (`resource_count`, `token_count`), `model_output` (`model_id`/`model_name`, `model_version`, `provider`, tokens), `answering_model_named`, section 4.1 `run_started` fields | TESTED AND PASSED |
-| 6b | Extended payload checks | `plan_created`, `plan_changed`, `memory_read`, `memory_written` field validation; `max_payload_bytes` limit; section 9 `reported_totals` mismatch | TESTED AND PASSED (follow-up in-process survivor tests; `plan_created` and `memory_read` valid cases also exercised in `v3_clean.jsonl`) |
+| 6b | Extended payload checks | `plan_created`, `plan_changed`, `memory_read`, `memory_written` field validation; `max_payload_bytes` limit; section 9 `reported_totals` mismatch | TESTED AND PASSED (follow-up in-process survivor tests; phase 3B moved `plan_created`/`memory_read` coverage to synthetic in-process events because platform `v3_clean.jsonl` uses retrieval events) |
 | 7 | Visibility | Observed level derived from evidence (`NONE`, `V0`, `V1`, `V2`, `V3`), compared with declared profile level, effective level set to `min(declared, observed)`, mismatch and direction reported | TESTED AND PASSED |
 | 7b | Under-declared visibility | `declared < observed` case | TESTED AND PASSED (follow-up in-process survivor tests) |
 | 8 | Signals (section 10) | Eligibility assessment only (no signal detection implemented) for `loop`, `continued_after_bad_result`, `premature_answer`, `used_weak_source`, `redundant_tools`, `hesitation` returning `CAN_RUN`, `NOT_OBSERVABLE`, `NO_DATA`, or `NOT_APPLICABLE` with reason | TESTED AND PASSED |
@@ -376,4 +380,39 @@ The 8 new schema `1.1` fixtures cover all four platform completeness values and 
 | `platform_duplicate_start.jsonl` | `COMPLETE` | `CONTRADICTORY` (known disagreement) |
 
 `defect_empty.jsonl` is also accepted by `EventValidator`; it has no run or completeness status in either implementation and produces no disagreement. The known-disagreement set is compared for exact equality, so the agreement test fails if a new disagreement appears or the documented duplicate-start disagreement disappears.
+
+## Phase 3B: Platform Schema Alignment, Valid Fixtures and Executor E2E
+
+### Checker and fixture alignment
+
+The checker now validates payload names that the platform schemas actually define, and the fixtures contain only platform-validator-accepted events except for one explicitly documented event-type exception.
+
+| Discrepancy found | Platform schema fact | Phase 3B resolution |
+|---|---|---|
+| `run_started` legacy aliases | `RunStartedPayload` requires canonical values for `input_data_class`, `evaluation_case_id`, `dataset_version_id`, `requested_model_name`, `requested_model_version`, `requested_model_provider`, `prompt_version`, `code_hash`, `run_settings` (object), `tool_versions` (object), and `input_sha256`; `input_text` is optional and `unknown_fields` is declared nullable. | Checker validates these canonical fields only; `input_sha256` must be a 64-character lowercase hexadecimal string (`SHA256_RE`), and missing/null fields are reported as `FIELD_MISSING:run_started.<field>` gaps using `RUN_STARTED_REQUIRED_FIELDS`, not as envelope errors or `EVENT_REFUSED`. |
+| `run_started` legacy fallbacks | Platform has no `input`, `requested_model`, `model_version`, `provider`, `settings`, `prompt_hash`, or `memory_snapshot` compatibility fields on `RunStartedPayload`; those names do not satisfy the canonical requirements. | Removed all fallback lookups: `input` no longer substitutes for required `input_sha256`; `model_id`/`model_name` no longer substitute for `requested_model_name`; `prompt_hash` no longer substitutes for `prompt_version`; `settings` no longer substitutes for object `run_settings`; `memory_snapshot` is no longer conditional or required even when profile planning/memory capabilities are `YES`. |
+| `run_started` declared unknown fields | `unknown_fields` may list a field that the payload cannot supply (for example, a platform schema version without that field). | A declared missing field with `unknown_fields` is a completeness gap (`FIELD_MISSING`, `error_count == 0`, verdict `USABLE_WITH_GAPS`), not an error or refusal (`test_200_declared_unknown_run_started_field_is_gap_not_error`). |
+| `model_output` model name | `ModelOutputPayload` has `model_id`, not `model_name`; the contract prose says “model name”. | Checker requires known non-empty canonical `model_id` and emits `FIELD_MISSING:model_output.model_id`; legacy `model_name` does not substitute (`test_095_legacy_model_name_does_not_substitute_for_model_id`). |
+| Visibility model identity | Visibility must be based on platform `model_id` evidence, not the legacy `model_name` alias. | `_assess_run_visibility` uses `model_id` only; `test_153_model_name_does_not_substitute_for_model_id_in_visibility` proves a `model_name`-only output does not raise observed visibility to `V3`. |
+| Custom namespaced event types | The platform `EventType` enum is locked to supported event types and rejects custom namespaced types such as `demo-agent.mystery_event`; the checker still checks the namespaced envelope shape. | Retained the checker's custom-event coverage, but converted `defect_unknown_event_type.jsonl` to schema `1.1` with canonical payloads and documented its custom-event line as the sole expected `READY` fixture exception. `EventValidator` rejects that line (`INVALID_ENVELOPE`); all other fixture lines validate. |
+| `run_completed.reported_totals` | Platform `RunCompletedPayload` has `stop_reason`, `last_sequence`, optional `answering_models`, and `unknown_fields`; it has no `reported_totals`. | Kept as an intentional checker-only contract-section-9 mismatch check; platform fixtures omit `reported_totals`. This remains a documented platform/checker difference rather than a fixture defect. |
+| `model_output` token shape | Platform uses `input_tokens`, `output_tokens`, and `total_tokens`; contract section 5 accepts split or total token counts. | Checker accepts either non-negative `total_tokens` or both non-negative split counts, matching the existing ambiguity note. |
+
+Fixture changes:
+
+- `v3_clean.jsonl` is schema `1.1` and uses platform-valid canonical `run_started`, retrieval start/completion, context, answer, model output, tool, and `run_completed` payloads; it contains no `plan_created` or `memory_read` events. It remains `READY` / `V3` under `v3_profile.json` and keeps the secret-exclusion assertions.
+- `defect_duplicate_equal.jsonl` is schema `1.1` with canonical payloads while preserving the exact duplicate event identity needed for the duplicate test.
+- `defect_unknown_event_type.jsonl` is schema `1.1` with canonical payloads while preserving the custom namespaced event line as the known platform unsupported-type disagreement.
+- `v3_profile.json` declares planning and memory capabilities `NO`; synthetic in-process helpers inject `plan_created`/`memory_read` only for checker coverage.
+
+### Platform agreement and executor E2E
+
+- `test_platform_agreement.py` now has 3 tests, including `test_every_ready_fixture_line_is_platform_valid_except_known_event_types`: every line of every `READY` fixture must pass `EventValidator` except the one documented custom namespaced event line.
+- `test_plan_executor_conformance.py` executes `EvaluationPlanExecutor` against an in-memory SQLite store with a scripted invoker reporting `tool_calls` and `model_calls`: the executor returns `2` evaluation runs while the invoker executes `4` case/runs; persisted `Event` rows are exported to JSONL; every exported line passes `EventValidator`; the checker reports `4` run IDs, no refused lines, no duplicate conflicts, no `RUN_CONTRADICTORY`, no `RUN_INCOMPLETE`, four `COMPLETE` statuses, and a non-`NOT_USABLE` verdict.
+
+### Phase 3B verification
+
+- Final combined runs: `178 passed` twice (`18` stand-ins + `160` conformance; `160` conformance = `30` CLI + `126` in-process + `3` platform agreement + `1` executor E2E), labels `TESTED AND PASSED`.
+- Targeted mutation verification: six mutations covering the changed/added conditions — `model_output` `model_id` condition, `model_output` legacy `model_name` fallback, run-start SHA condition, run-start field-kind condition, run-start missing-field condition, and visibility legacy `model_name` fallback — all six were caught (`exit 1`). The copied `checks.py` was restored byte-for-byte (`RESTORED_EXACT=True`; SHA-256 `40c73b61ba21d60c5e01be166082a6e6c101cc0e895ebbb5a562f377706b5faa`), with no survivors or timeouts.
+- Full repository suite: intentionally not run per instructions (`NOT TESTED`); `tools.packaging.import_check` remains stale and was not re-run (`INSPECTED ONLY`).
 

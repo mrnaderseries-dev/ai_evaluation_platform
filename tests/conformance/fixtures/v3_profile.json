@@ -7,8 +7,8 @@
   "capabilities": {
     "tools": "YES",
     "retrieval": "YES",
-    "planning": "YES",
-    "memory": "YES",
+    "planning": "NO",
+    "memory": "NO",
     "multi_turn": "NO",
     "multi_agent": "NO"
   },

@@ -13,7 +13,9 @@ from .models import (
     REQUIRED_ENVELOPE_FIELDS,
     RUN_COMPLETED_STOP_REASONS,
     RUN_FAILED_STOP_REASONS,
+    RUN_STARTED_REQUIRED_FIELDS,
     SCHEMA_VERSION_RE,
+    SHA256_RE,
     STOP_REASONS,
     VISIBILITY_ORDER,
     AgentProfile,
@@ -758,12 +760,9 @@ def _check_payload_for_run(
                 gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
 
         elif ev.event_type == "model_output":
-            model_name = payload.get("model_id")
-            if not is_known_str(model_name):
-                model_name = payload.get("model_name")
-            if not is_known_str(model_name):
+            if not is_known_str(payload.get("model_id")):
                 answering_model_named = False
-                code = "FIELD_MISSING:model_output.model_name"
+                code = "FIELD_MISSING:model_output.model_id"
                 missing_section5.add(code)
                 gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
             if not is_known_str(payload.get("model_version")):
@@ -857,40 +856,19 @@ def _check_payload_for_run(
                 gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
 
         elif ev.event_type == "run_started":
-            if "input" not in payload or payload["input"] is None or (
-                isinstance(payload["input"], str) and not is_known_str(payload["input"])
-            ):
-                code = "FIELD_MISSING:run_started.input"
+            sha = payload.get("input_sha256")
+            if not isinstance(sha, str) or not SHA256_RE.match(sha):
+                code = "FIELD_MISSING:run_started.input_sha256"
                 missing_section41.add(code)
                 gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
-            req_model = payload.get("requested_model")
-            if req_model is None:
-                req_model = payload.get("model_id")
-            if req_model is None:
-                req_model = payload.get("model_name")
-            if not is_known_str(req_model):
-                code = "FIELD_MISSING:run_started.requested_model"
-                missing_section41.add(code)
-                gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
-            prompt_ver = payload.get("prompt_version")
-            if prompt_ver is None:
-                prompt_ver = payload.get("prompt_hash")
-            if not is_known_str(prompt_ver):
-                code = "FIELD_MISSING:run_started.prompt_version"
-                missing_section41.add(code)
-                gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
-            if not isinstance(payload.get("settings"), dict):
-                code = "FIELD_MISSING:run_started.settings"
-                missing_section41.add(code)
-                gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
-            if not isinstance(payload.get("tool_versions"), dict):
-                code = "FIELD_MISSING:run_started.tool_versions"
-                missing_section41.add(code)
-                gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
-            if profile.capabilities.get("memory") == "YES":
-                snap = payload.get("memory_snapshot")
-                if snap is None or (isinstance(snap, str) and not is_known_str(snap)):
-                    code = "FIELD_MISSING:run_started.memory_snapshot"
+            for field_name in RUN_STARTED_REQUIRED_FIELDS:
+                value = payload.get(field_name)
+                if field_name in {"run_settings", "tool_versions"}:
+                    present = isinstance(value, dict)
+                else:
+                    present = is_known_str(value)
+                if not present:
+                    code = f"FIELD_MISSING:run_started.{field_name}"
                     missing_section41.add(code)
                     gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
 
@@ -1010,7 +988,7 @@ def _assess_run_visibility(run_events: list[ParsedEvent], profile: AgentProfile)
         for ev in tool_completions
     )
     model_details_present = all(
-        (is_known_str(ev.payload.get("model_id")) or is_known_str(ev.payload.get("model_name")))
+        is_known_str(ev.payload.get("model_id"))
         and (
             "output_text" in ev.payload
             or is_non_negative_int(ev.payload.get("output_tokens"))

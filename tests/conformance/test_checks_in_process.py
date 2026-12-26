@@ -22,7 +22,17 @@ def _fixture_events(name: str) -> list[dict[str, Any]]:
 
 
 def _clean_events() -> list[dict[str, Any]]:
-    return _fixture_events("v3_clean.jsonl")
+    events = _fixture_events("v3_clean.jsonl")
+    _find(events, "e2")["event_type"] = "plan_created"
+    _find(events, "e2")["payload"] = {"plan_id": "plan-1", "steps": ["search", "answer"]}
+    _find(events, "e3")["event_type"] = "memory_read"
+    _find(events, "e3")["payload"] = {
+        "memory_key": "user_pref",
+        "age_seconds": 10,
+        "source": "session",
+        "found": True,
+    }
+    return events
 
 
 def _find(events: list[dict[str, Any]], event_id: str) -> dict[str, Any]:
@@ -73,14 +83,17 @@ def _signal(report: dict[str, Any], name: str) -> dict[str, Any]:
 
 def _started_payload(**overrides: Any) -> dict[str, Any]:
     payload = {
-        "input": "p",
-        "requested_model": "gpt-test-1",
-        "model_version": "2026-01",
-        "provider": "openai",
+        "input_sha256": "478a1716b3792a4add9a0eecf54514c210e22a87e9061c1b83ef32afbd480e6e",
+        "input_data_class": "SYNTHETIC",
+        "evaluation_case_id": "case-1",
+        "dataset_version_id": "ds-1",
+        "requested_model_name": "gpt-test-1",
+        "requested_model_version": "2026-01",
+        "requested_model_provider": "openai",
         "prompt_version": "p1",
-        "settings": {},
+        "code_hash": "code-hash-1",
+        "run_settings": {},
         "tool_versions": {"search_docs": "1.0"},
-        "memory_snapshot": "m0",
     }
     payload.update(overrides)
     return payload
@@ -959,14 +972,14 @@ def test_089_invalid_tool_error_code_is_missing_field() -> None:
     assert "FIELD_MISSING:tool_completed.error_code" in _run(report)["payload"]["missing_section5_fields"]
 
 
-def test_095_model_name_fallback_is_used_for_answering_model() -> None:
+def test_095_legacy_model_name_does_not_substitute_for_model_id() -> None:
     events = _clean_events()
     payload = _find(events, "e8")["payload"]
     payload.pop("model_id", None)
     payload["model_name"] = "gpt-test-1"
     report = _evaluate(events)
-    assert _run(report)["payload"]["answering_model_named"] is True
-    assert "FIELD_MISSING:model_output.model_name" not in _codes(report)
+    assert _run(report)["payload"]["answering_model_named"] is False
+    assert "FIELD_MISSING:model_output.model_id" in _codes(report)
 
 
 def test_100_plan_created_payload_fields_are_checked() -> None:
@@ -1131,49 +1144,52 @@ def test_118_run_started_payload_fields_are_checked() -> None:
     events = _clean_events()
     _find(events, "e1")["payload"] = {}
     report = _evaluate(events)
-    assert _entries(report)[("FIELD_MISSING", "FIELD_MISSING:run_started.input")] == 1
+    assert _entries(report)[("FIELD_MISSING", "FIELD_MISSING:run_started.input_sha256")] == 1
 
 
-def test_119_run_started_input_must_be_known() -> None:
+def test_119_run_started_input_sha256_is_required_and_legacy_input_is_not_used() -> None:
     events = _clean_events()
-    payload = _without(_started_payload(), "input")
+    payload = _without(_started_payload(), "input_sha256")
+    payload["input"] = "p"
     _find(events, "e1")["payload"] = payload
     report = _evaluate(events)
-    assert "FIELD_MISSING:run_started.input" in _run(report)["payload"]["missing_section41_fields"]
+    assert "FIELD_MISSING:run_started.input_sha256" in _run(report)["payload"]["missing_section41_fields"]
 
 
-def test_120_run_started_requested_model_falls_back_to_model_id() -> None:
+def test_120_run_started_requested_model_name_does_not_fall_back_to_model_id() -> None:
     events = _clean_events()
-    payload = _without(_started_payload(), "requested_model")
+    payload = _without(_started_payload(), "requested_model_name")
     payload["model_id"] = "gpt-test-1"
     _find(events, "e1")["payload"] = payload
     report = _evaluate(events)
-    assert "FIELD_MISSING:run_started.requested_model" not in _codes(report)
+    assert "FIELD_MISSING:run_started.requested_model_name" in _codes(report)
 
 
-def test_121_run_started_requested_model_falls_back_to_model_name() -> None:
+def test_121_run_started_requested_model_name_does_not_fall_back_to_model_name() -> None:
     events = _clean_events()
-    payload = _without(_started_payload(), "requested_model")
+    payload = _without(_started_payload(), "requested_model_name")
     payload["model_name"] = "gpt-test-1"
     _find(events, "e1")["payload"] = payload
     report = _evaluate(events)
-    assert "FIELD_MISSING:run_started.requested_model" not in _codes(report)
+    assert "FIELD_MISSING:run_started.requested_model_name" in _codes(report)
 
 
-def test_122_run_started_requested_model_must_be_known() -> None:
+def test_122_run_started_requested_model_name_must_be_known() -> None:
     events = _clean_events()
-    _find(events, "e1")["payload"] = _started_payload(requested_model="UNKNOWN")
+    _find(events, "e1")["payload"] = _started_payload(
+        requested_model_name="UNKNOWN"
+    )
     report = _evaluate(events)
-    assert _entries(report)[("FIELD_MISSING", "FIELD_MISSING:run_started.requested_model")] == 1
+    assert _entries(report)[("FIELD_MISSING", "FIELD_MISSING:run_started.requested_model_name")] == 1
 
 
-def test_123_run_started_prompt_version_falls_back_to_prompt_hash() -> None:
+def test_123_run_started_prompt_version_does_not_fall_back_to_prompt_hash() -> None:
     events = _clean_events()
     payload = _without(_started_payload(), "prompt_version")
     payload["prompt_hash"] = "p1"
     _find(events, "e1")["payload"] = payload
     report = _evaluate(events)
-    assert "FIELD_MISSING:run_started.prompt_version" not in _codes(report)
+    assert "FIELD_MISSING:run_started.prompt_version" in _codes(report)
 
 
 def test_124_run_started_prompt_version_must_be_known() -> None:
@@ -1183,11 +1199,13 @@ def test_124_run_started_prompt_version_must_be_known() -> None:
     assert _entries(report)[("FIELD_MISSING", "FIELD_MISSING:run_started.prompt_version")] == 1
 
 
-def test_125_run_started_settings_must_be_object() -> None:
+def test_125_run_started_run_settings_must_be_object() -> None:
     events = _clean_events()
-    _find(events, "e1")["payload"] = _without(_started_payload(), "settings")
+    payload = _without(_started_payload(), "run_settings")
+    payload["settings"] = {}
+    _find(events, "e1")["payload"] = payload
     report = _evaluate(events)
-    assert _entries(report)[("FIELD_MISSING", "FIELD_MISSING:run_started.settings")] == 1
+    assert _entries(report)[("FIELD_MISSING", "FIELD_MISSING:run_started.run_settings")] == 1
 
 
 def test_126_run_started_tool_versions_must_be_object() -> None:
@@ -1197,18 +1215,38 @@ def test_126_run_started_tool_versions_must_be_object() -> None:
     assert _entries(report)[("FIELD_MISSING", "FIELD_MISSING:run_started.tool_versions")] == 1
 
 
-def test_127_run_started_memory_snapshot_required_when_memory_capable() -> None:
+def test_127_run_started_input_text_is_optional() -> None:
+    events = _clean_events()
+    payload = _started_payload()
+    payload["input_text"] = None
+    _find(events, "e1")["payload"] = payload
+    report = _evaluate(events)
+    assert "FIELD_MISSING:run_started.input_text" not in _codes(report)
+    assert _run(report)["payload"]["missing_section41_fields"] == []
+
+
+def test_128_run_started_memory_snapshot_is_not_required_by_platform() -> None:
     events = _clean_events()
     _find(events, "e1")["payload"] = _without(_started_payload(), "memory_snapshot")
-    report = _evaluate(events)
-    assert _entries(report)[("FIELD_MISSING", "FIELD_MISSING:run_started.memory_snapshot")] == 1
+    report = _evaluate(
+        events,
+        _profile(capabilities=_capabilities(planning="YES", memory="YES")),
+    )
+    assert "FIELD_MISSING:run_started.memory_snapshot" not in _codes(report)
+    assert _run(report)["payload"]["missing_section41_fields"] == []
 
 
-def test_128_run_started_memory_snapshot_must_be_known() -> None:
+def test_200_declared_unknown_run_started_field_is_gap_not_error() -> None:
     events = _clean_events()
-    _find(events, "e1")["payload"] = _started_payload(memory_snapshot="UNKNOWN")
+    payload = _without(_started_payload(), "requested_model_version")
+    payload["unknown_fields"] = ["requested_model_version"]
+    _find(events, "e1")["payload"] = payload
     report = _evaluate(events)
-    assert _entries(report)[("FIELD_MISSING", "FIELD_MISSING:run_started.memory_snapshot")] == 1
+    assert _entries(report)[
+        ("FIELD_MISSING", "FIELD_MISSING:run_started.requested_model_version")
+    ] == 1
+    assert report["summary"]["error_count"] == 0
+    assert report["verdict"] == "USABLE_WITH_GAPS"
 
 
 def test_129_derived_tool_calls_count_observed_tool_called_events() -> None:
@@ -1391,7 +1429,10 @@ def test_143_tool_called_events_contribute_to_visibility() -> None:
             timestamp="2026-12-25T10:00:03Z",
         ),
     ]
-    report = _evaluate(events)
+    report = _evaluate(
+        events,
+        _profile(capabilities=_capabilities(planning="YES", memory="YES")),
+    )
     assert _run(report)["visibility"]["observed"] == "V2"
 
 
@@ -1442,7 +1483,10 @@ def test_144_tool_completed_events_contribute_to_visibility() -> None:
             timestamp="2026-12-25T10:00:03Z",
         ),
     ]
-    report = _evaluate(events)
+    report = _evaluate(
+        events,
+        _profile(capabilities=_capabilities(planning="YES", memory="YES")),
+    )
     assert _run(report)["visibility"]["observed"] == "V2"
 
 
@@ -1684,6 +1728,55 @@ def test_152_missing_model_details_are_reported_in_visibility_reasons() -> None:
     ]
 
 
+def test_153_model_name_does_not_substitute_for_model_id_in_visibility() -> None:
+    events = [
+        _event(
+            "s",
+            "run_started",
+            _started_payload(),
+            sequence_number=0,
+            producer_id="worker",
+            timestamp="2026-12-25T10:00:00Z",
+        ),
+        _event(
+            "m",
+            "model_output",
+            {"model_name": "gpt-test-1", "output_text": "ans"},
+            sequence_number=0,
+            parent_event_id="s",
+            timestamp="2026-12-25T10:00:01Z",
+        ),
+        _event(
+            "a",
+            "answer_generated",
+            {"answer_id": "a1", "answer_type": "final", "content": "ans"},
+            sequence_number=1,
+            parent_event_id="m",
+            timestamp="2026-12-25T10:00:02Z",
+        ),
+        _event(
+            "e",
+            "run_completed",
+            {
+                "stop_reason": "COMPLETED",
+                "last_sequence": {"worker": 1, "agent:demo-agent": 1},
+            },
+            sequence_number=1,
+            producer_id="worker",
+            parent_event_id="s",
+            timestamp="2026-12-25T10:00:03Z",
+        ),
+    ]
+    report = _evaluate(
+        events,
+        _profile(capabilities=_capabilities(planning="NO", memory="NO")),
+    )
+    assert _run(report)["visibility"]["observed"] == "V1"
+    assert _run(report)["visibility"]["reasons"] == [
+        "model_output events lack model identity or output details"
+    ]
+
+
 def test_154_unknown_time_basis_is_reported_in_visibility_reasons() -> None:
     events = _clean_events()
     _find(events, "e1")["payload"]["time_basis"] = "UNKNOWN"
@@ -1720,7 +1813,10 @@ def test_157_missing_plan_or_memory_events_reported_in_visibility_reasons() -> N
     events = _clean_events()
     _find(events, "e2")["event_type"] = "agent_action"
     _find(events, "e3")["event_type"] = "agent_action"
-    report = _evaluate(events)
+    report = _evaluate(
+        events,
+        _profile(capabilities=_capabilities(planning="YES", memory="YES")),
+    )
     assert _run(report)["visibility"]["observed"] == "V2"
     assert _run(report)["visibility"]["reasons"] == [
         "expected plan or memory events are absent"

@@ -1,9 +1,16 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
-from ai_eval_platform.ingestion.event_validator import EventValidator, ValidationSuccess
+from ai_eval_platform.ingestion.event_validator import (
+    EventValidator,
+    ValidationCode,
+    ValidationFailure,
+    ValidationSuccess,
+)
+from ai_eval_platform.schemas.events.common import PRODUCER_SCHEMA_VERSION
 from ai_eval_platform.storage.completeness import compute_completeness
 from ai_eval_platform.storage.repositories import event_from_envelope
 from tools.conformance.models import load_profile
@@ -11,6 +18,9 @@ from tools.conformance.report import evaluate_conformance
 
 FIXTURES = Path(__file__).parent / "fixtures"
 PROFILE = FIXTURES / "v3_profile.json"
+KNOWN_UNSUPPORTED_READY_EVENT_TYPES: dict[str, frozenset[str]] = {
+    "defect_unknown_event_type.jsonl": frozenset({"demo-agent.mystery_event"}),
+}
 PLATFORM_FIXTURES = frozenset(
     {
         "platform_complete.jsonl",
@@ -111,3 +121,35 @@ def test_platform_fixtures_cover_every_completeness_value() -> None:
                 values.add(status)
 
     assert values == {"COMPLETE", "INCOMPLETE", "CONTRADICTORY", "UNKNOWN"}
+
+
+def test_every_ready_fixture_line_is_platform_valid_except_known_event_types() -> None:
+    validator = EventValidator()
+    ready_files = []
+    for path in sorted(FIXTURES.glob("*.jsonl")):
+        lines = _lines(path)
+        if not lines:
+            continue
+        report = evaluate_conformance(lines, load_profile(PROFILE))
+        if report["verdict"] == "READY":
+            ready_files.append(path.name)
+
+    assert {"v3_clean.jsonl", "defect_duplicate_equal.jsonl"} <= set(ready_files)
+    for name in ready_files:
+        allowed_custom = KNOWN_UNSUPPORTED_READY_EVENT_TYPES.get(name, frozenset())
+        for line_number, line in enumerate(_lines(FIXTURES / name), start=1):
+            event_type = json.loads(line)["event_type"]
+            result = validator.validate(line)
+            if event_type in allowed_custom:
+                assert isinstance(result, ValidationFailure), (name, line_number)
+                assert result.code in {
+                    ValidationCode.INVALID_ENVELOPE,
+                    ValidationCode.UNKNOWN_EVENT_TYPE,
+                }
+                continue
+            assert isinstance(result, ValidationSuccess), (
+                name,
+                line_number,
+                event_type,
+                result,
+            )

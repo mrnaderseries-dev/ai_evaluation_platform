@@ -299,7 +299,7 @@ def test_missing_required_payload_fields_are_reported(tmp_path: Path) -> None:
     assert "FIELD_MISSING:tool_completed.latency_ms" in codes
     assert "FIELD_MISSING:context_assembled.resource_count" in codes
     assert "FIELD_MISSING:context_assembled.token_count" in codes
-    assert "FIELD_MISSING:model_output.model_name" in codes
+    assert "FIELD_MISSING:model_output.model_id" in codes
     assert "FIELD_MISSING:model_output.model_version" in codes
     assert "FIELD_MISSING:model_output.provider" in codes
     assert "FIELD_MISSING:model_output.tokens" in codes

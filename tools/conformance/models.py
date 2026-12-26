@@ -139,6 +139,19 @@ RELEASE_LIMITS: dict[str, dict[str, Any]] = {
 
 SCHEMA_VERSION_RE = re.compile(r"^\d+\.\d+$")
 NAMESPACED_EVENT_TYPE_RE = re.compile(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+$")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+RUN_STARTED_REQUIRED_FIELDS = (
+    "input_data_class",
+    "evaluation_case_id",
+    "dataset_version_id",
+    "requested_model_name",
+    "requested_model_version",
+    "requested_model_provider",
+    "prompt_version",
+    "code_hash",
+    "run_settings",
+    "tool_versions",
+)
 
 
 class InputReadError(Exception):
