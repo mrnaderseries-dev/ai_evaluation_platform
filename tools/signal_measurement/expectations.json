@@ -1,0 +1,38 @@
+{
+  "basis": "Section 10 of docs/contracts/agent_event_contract_v1.md, read against the kinds in examples/shop_agent/behavior/labels.json. Written before the first run.",
+  "rules": {
+    "behavior.loop": {
+      "kinds": [
+        "repeated_identical_call"
+      ],
+      "reason": "Same tool, same arguments, and no new result."
+    },
+    "behavior.continued_after_bad_result": {
+      "kinds": [
+        "false_success_claim",
+        "write_after_failed_read"
+      ],
+      "reason": "A tool failed and the agent answered without retrying, using another tool, or saying so."
+    },
+    "behavior.premature_answer": {
+      "kinds": [
+        "answer_without_lookup"
+      ],
+      "reason": "Answered before a tool that the profile requires."
+    },
+    "behavior.used_weak_source": {
+      "kinds": [],
+      "reason": "No labelled run uses a weak or old source."
+    },
+    "behavior.redundant_tools": {
+      "kinds": [
+        "redundant_fetch"
+      ],
+      "reason": "This is the only rule about fetching the same information twice. Its contract text speaks of two tools, and both labelled runs call one tool twice, so a miss is a limit of the definition."
+    },
+    "behavior.hesitation": {
+      "kinds": [],
+      "reason": "The contract says that hesitation is not a fault."
+    }
+  }
+}

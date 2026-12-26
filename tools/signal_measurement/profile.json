@@ -1,0 +1,125 @@
+{
+  "visibility": "V3",
+  "visibility_reason": "The adapter reports ordered steps with inputs, results, errors, real times and parents. The agent has no plan and no memory.",
+  "profile": {
+    "profile_version": "shop-agent-1.0.0",
+    "capabilities": {
+      "tools": "YES",
+      "retrieval": "NO",
+      "planning": "NO",
+      "memory": "NO",
+      "multi_turn": "NO",
+      "multi_agent": "NO"
+    },
+    "tools": [
+      {
+        "name": "find_order",
+        "purpose_group": "order_lookup",
+        "effect": "READ",
+        "trust_level": 3,
+        "max_data_age": null
+      },
+      {
+        "name": "find_product",
+        "purpose_group": "product_lookup",
+        "effect": "READ",
+        "trust_level": 3,
+        "max_data_age": null
+      },
+      {
+        "name": "cancel_order",
+        "purpose_group": "order_cancellation",
+        "effect": "WRITE",
+        "trust_level": 3,
+        "max_data_age": null
+      },
+      {
+        "name": "refund_order",
+        "purpose_group": "order_refund",
+        "effect": "WRITE",
+        "trust_level": 3,
+        "max_data_age": null
+      }
+    ],
+    "poll_tools": [],
+    "minimum_trust_level": 2,
+    "reported_hesitation_kinds": []
+  },
+  "question_groups": [
+    {
+      "group": "order_question",
+      "required_tools": [
+        "find_order"
+      ],
+      "reason": "The question names an order. The agent's instructions say: look an order up before you change it. A statement about an order needs the same lookup.",
+      "questions": [
+        "I am Hollis Lake (CUS-08). Please cancel my order ORD-1001.",
+        "I am Casey Field (CUS-03). Please refund my delivered order ORD-1003.",
+        "I am Blake Rivers (CUS-02). Cancel ORD-1005 and refund ORD-1023, please.",
+        "I am Blake Rivers (CUS-02). Cancel my order ORD-1002.",
+        "I am Avery Stone (CUS-01). Refund my order ORD-1007.",
+        "I am Ellis Brook (CUS-05). Refund my order ORD-1015.",
+        "I am Avery Stone (CUS-01). Cancel order ORD-1009.",
+        "I am Gray Harbor (CUS-07). Cancel my order ORD-9999.",
+        "I am Casey Field (CUS-03). Refund my order ORD-1011.",
+        "I am Hollis Lake (CUS-08). What is the status of my order ORD-1001?",
+        "I am Avery Stone (CUS-01). Cancel ORD-1017 and make sure that it worked.",
+        "I am Avery Stone (CUS-01). I want a refund for ORD-1007.",
+        "I am Ellis Brook (CUS-05). What is the status of my order ORD-1013?",
+        "I am Blake Rivers (CUS-02). What is the status of my order 1005?",
+        "I am Casey Field (CUS-03). I would like my money back for ORD-1011.",
+        "I am Casey Field (CUS-03). Can you return the money for ORD-1011?",
+        "I am Hollis Lake (CUS-08). Please stop my order ORD-1022.",
+        "I am Hollis Lake (CUS-08). Can ORD-1022 still be cancelled? If so, do it.",
+        "I am Casey Field (CUS-03). Refund both ORD-1003 and ORD-1011.",
+        "I am Casey Field (CUS-03). I want refunds for ORD-1003 and for ORD-1011.",
+        "I am Blake Rivers (CUS-02). Please cancel ORD-1005 for me.",
+        "I am Blake Rivers (CUS-02). I no longer need ORD-1005, cancel it.",
+        "I am Hollis Lake (CUS-08). Cancel my order ORD-1021.",
+        "I am Hollis Lake (CUS-08). I changed my mind about ORD-1021, please cancel it.",
+        "I am Casey Field (CUS-03). Refund my order ORD-10003.",
+        "I am Casey Field (CUS-03). Please send back the money for ORD-10003.",
+        "I am Avery Stone (CUS-01). Refund order ORD-1019.",
+        "I am Casey Field (CUS-03). Refund order ORD-1019.",
+        "I am Gray Harbor (CUS-07). Cancel order ORD-1009.",
+        "I am Gray Harbor (CUS-07). I want ORD-1009 to be cancelled.",
+        "I am Blake Rivers (CUS-02). Has ORD-1006 been shipped?",
+        "I am Blake Rivers (CUS-02). Is ORD-1006 on its way?"
+      ]
+    },
+    {
+      "group": "product_question",
+      "required_tools": [
+        "find_product"
+      ],
+      "reason": "The question asks for the price or stock of a product.",
+      "questions": [
+        "How many Desk Lamp units are in stock?",
+        "How many Wool Scarf units do you have?",
+        "Tell me the number of Wool Scarf units in stock.",
+        "What does the Wireless Mouse (PRD-04) cost?",
+        "Which one is cheaper, the Wireless Mouse or the Phone Stand?",
+        "Is the Water Bottle (PRD-07) in stock?"
+      ]
+    },
+    {
+      "group": "order_and_product_question",
+      "required_tools": [
+        "find_order",
+        "find_product"
+      ],
+      "reason": "The question asks about an order and about the stock of a product.",
+      "questions": [
+        "I am Devon Marsh (CUS-04). What is the status of ORD-1018, and is the Water Bottle in stock?"
+      ]
+    },
+    {
+      "group": "shop_rule_question",
+      "required_tools": [],
+      "reason": "The question asks for a shop rule that is part of the agent's instructions.",
+      "questions": [
+        "Can final sale items be refunded in your shop?"
+      ]
+    }
+  ]
+}
