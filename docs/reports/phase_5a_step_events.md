@@ -100,7 +100,7 @@ A missing or repeated sequence number is kept too. The run is then `INCOMPLETE` 
 
 ## 4. Readers that assumed worker-built steps
 
-`target_builder`, the metrics, the event statistics, `run_models`, the run monitoring context and the behaviour mapper read these runs without a change. INSPECTED ONLY, except where section 5 names a test. These assumptions held while the worker built every step:
+`target_builder`, the metrics, the event statistics, `run_models` and the behaviour mapper read these runs without a change. INSPECTED ONLY, except where section 5 names a test. These assumptions held while the worker built every step:
 
 | Reader | Assumption | Effect with reported events |
 |---|---|---|
@@ -108,9 +108,9 @@ A missing or repeated sequence number is kept too. The run is then `INCOMPLETE` 
 | `monitoring/behavior/from_events.py` | None; it joins the citations of all of them | With several, it can see more citations than the metrics do |
 | `target_builder.py`, `monitoring_integration.build_run_records` | `call_id` is unique in the run | Calls with a reused id are merged into one |
 | `from_events.py` | Same | A reused id makes the arguments ambiguous, so the loop rule leaves those calls out |
-| `evaluation/service.py`, `monitoring_integration.load_run_monitoring_context` | A run has at most 1,000 registered events | **Later events are not read.** The final event comes last, so a refused answer in a longer run is no longer seen as refused by the metrics |
+| `evaluation/service.py`, `monitoring_integration.load_run_monitoring_context` | A run has at most 1,000 registered events | **Was a defect, now fixed.** See section 9 |
 
-The last row is older than this phase, but reported steps make long runs more likely. Until it is fixed, set `limits.max_events` below 1,000 in the agent profile. None of these was changed, because a change could move metric values of existing agents.
+The first four rows were left as they are, because a change could move metric values of existing agents.
 
 ## 5. What must not change
 
@@ -123,7 +123,7 @@ The last row is older than this phase, but reported steps make long runs more li
 
 ## 6. Verification
 
-Every run below was made after the last change to source and test code. A checksum of all 11 changed or new Python files was equal before and after.
+This section is the first delivery. The review fix has its own checks in section 9. Every run below was made after the last change of that delivery to source and test code. A checksum of all 11 changed or new Python files was equal before and after.
 
 | Check | Result | Label |
 |---|---|---|
@@ -178,3 +178,82 @@ Every run below was made after the last change to source and test code. A checks
 - Limits are checked while storing, inside one transaction. A refusal rolls back every step.
 - A request retried after `429`, `5xx` or a lost connection carries the same `run_id`. Only the events of the accepted response count.
 - An agent that sends a wrong clock fails nothing. Its times are stored and marked.
+
+## 9. Review fix: runs with more than 1,000 events
+
+**Defect.** `EventRepository.list_for_run` returned at most 1,000 events and did not say so. `EvaluationService._build_target` and `load_run_monitoring_context` used that default. The final event of a longer run was not read, so a refusal was lost and the release was allowed. The first version of this report listed it as a limit; that was wrong.
+
+**Fix.** `EventRepository.list_all_for_run` reads every event of a run with one query and orders them once. Both readers use it with `registered_only=True`. `list_for_run` keeps its signature and result, takes its page from the same method, and its description now says that it can end early. The advice to keep `limits.max_events` below 1,000 no longer applies.
+
+| Refusal of one case | 2.0.0 | 3.0.0 | 4.0.0 |
+|---|---|---|---|
+| After 10 tool calls, old and new code | blocked | inconclusive | inconclusive |
+| After 600 tool calls, old code | **allowed** | **allowed** | **allowed** |
+| After 600 tool calls, new code | blocked | inconclusive | inconclusive |
+
+The 600-call rows are the same when the calls come through the `events` list. A run with 600 calls and no refusal is allowed under all three, before and after.
+
+Decisions already stored for runs above 1,000 events are not recomputed. Evaluating such a run again can give another result.
+
+### Every method with a default limit
+
+All `limit`, `*_limit` and page-size defaults in `src` were listed by a script, with every call. INSPECTED ONLY, except the two fixed readers.
+
+| Caller or method | Default | Result |
+|---|---|---|
+| `EvaluationService._build_target` | 1,000 events | **Fixed** |
+| `load_run_monitoring_context` | 1,000 events | **Fixed** |
+| `EventTelemetryStatisticsService` | pages of 250 | Safe: reads until the last page. It sorts the run again for every page, so it is slow on long runs |
+| `RelationshipAnalysisService` | pages of 250 | Safe: reads until the last page |
+| `EvaluationResultRepository.list_for_run` (release, statistics, judge labels) | none | Safe |
+| `EvaluationCaseRepository.list_for_dataset` (executor, release, datasets) | none | Safe |
+| `AnalysisEngine` contexts, `AnalysisService.summarize_agent` | 1,000 signals | Safe: the result says that the limit was reached. No runtime caller |
+| `claim_jobs`, outbox `claim_pending`, `list_pending`, `list_claimable` | 1, 100, 100, none | Safe: work queues, the rest is taken next time |
+| API lists of runs and evaluations | 50 or 100 | Safe: the caller chooses the page; nothing decides from it |
+| `CoverageGapRepository.totals`, `run_states`, `GapResolutionRepository.states` | 100 | Safe today: no caller in `src` or `tools`. They do not say when they cut |
+| Other repository lists (`list`, `list_by_type`, `list_versions`, `list_for_agent_version`, detail tables, audit) | 100 or 1,000 | Safe today: no caller in `src` or `tools` |
+| `PriorEvidenceProvider.fetch_for_agent` | 100 risk records | **Needs a decision.** Oldest first, so the newest risks of an agent are dropped silently. It feeds planning, not a metric, signal or decision, and nothing in `src` constructs it |
+| `MemoryEvidenceStore.fetch_for_agent` | 100 memory records | **Needs a decision.** Most frequent first, the rest dropped silently. Used by the memory gate, which only advises planning and is not wired to a runtime |
+| `reconcile` | 25 executions | **Needs a decision.** Oldest first and failed ones stay in the list. If 25 executions fail for good, a sweep never reaches the newer ones. It is a manual call today |
+
+### Verification
+
+| Check | Result | Label |
+|---|---|---|
+| New tests on the old code | 600-call refusal: 6 of 6 failed with `allowed`. Long-run context: failed, 500 of 600 calls read. The two tests of the new method failed because it did not exist | TESTED AND PASSED (they fail as they should) |
+| 10-call refusal and 600 calls without a refusal, old code | all passed, as expected | TESTED AND PASSED |
+| `tests/release/test_refusal_release.py`, new code | 19 passed, 12 of them new | TESTED AND PASSED |
+| `tests/monitoring/test_long_run_context.py`, new code | 3 passed: complete context, one query and one ordering, unregistered events only when asked for | TESTED AND PASSED |
+| Runs up to 1,000 events: `test_3c2_never_changes_a_release.py` and `test_without_step_events.py`, both unchanged | passed, all recorded decisions, hashes and metric values equal | TESTED AND PASSED |
+| Affected folders on SQLite: evaluation, storage, monitoring, release, statistics, ingestion, orchestration, analysis, and `test_semantics_enforcement.py` (174 files) | 2,834 passed, 0 failed, 4 expected failures, 18 skipped because they need PostgreSQL | TESTED AND PASSED |
+| Import check; ruff F821 | `RESULT: OK`; all checks passed | TESTED AND PASSED |
+| PostgreSQL tests for this fix | Not run locally; the query is the old one without the cut | NOT TESTED |
+| Full suite | Left to CI | NOT TESTED |
+
+The 12 new release tests are slow: each stores real releases, some with runs of more than 1,200 events. The six tests of one version took almost 10 minutes here with three groups in parallel. Watch the CI time limit.
+
+Changed files: `storage/repositories.py`, `evaluation/service.py`, `monitoring_integration.py`, `tests/release/test_refusal_release.py` (additions only), new `tests/monitoring/test_long_run_context.py`, this report.
+
+## 10. Question: keeping the events of a run that ends with STEP_LIMIT
+
+No code was changed for this. INSPECTED ONLY.
+
+**Today.** The executor raises as soon as it sees `STEP_LIMIT`, before any step is stored. Then the run is closed with `run_failed`. The steps are lost, although a run that hit its limit is where a loop is most likely.
+
+**Smallest safe way.** Store the steps in the same transaction that closes the run as failed:
+
+1. For `STEP_LIMIT` with an `events` list only, the failing path receives the answer.
+2. In one transaction: lock the run, check that it is still running, store the steps with the existing `_store_reported_steps` (same validation, limits and gaps), then call `fail_open_run` with `STEP_LIMIT`. `run_failed` also carries `last_sequence` for the agent, so completeness works.
+3. No `answer_generated`, no final answer. The status goes from `running` straight to `failed`; there is never a moment when it looks completed.
+4. If a step is refused, that transaction is rolled back, and the run is closed as today with one `EVENT_REFUSED` gap.
+5. The original error is still raised, so the execution fails exactly as now.
+
+**Why it still counts as failed.** The release service, the reuse of runs and the monitoring context accept only runs with status `completed`. No evaluation result is written, so no metric or decision can use the steps. The behaviour mapper can read them, which is the purpose. No migration is needed, and the contract already allows `last_sequence` in `run_failed`.
+
+**To know before doing it:**
+
+- Storing an event also writes its observations and a `monitoring` evidence record. Relationship analysis and the event statistics do not check the run status. Neither is started by a runtime today, but they should be told to skip failed runs, or to label them, before they are.
+- An agent that does not build `event_id` from `run_id` would now be refused on a retry, because its ids already belong to the failed run.
+- Tests needed: the steps are stored and the run is failed; no result, no answer and the same error; a bad step leaves only the gap; a crash between the two parts stores neither; the release outcome is the same as today.
+
+**Decision for the owner:** if a step is refused in such a run, should the stop reason stay `STEP_LIMIT`, or become `INVALID_OUTPUT` as in rule 5 of the brief? I recommend `STEP_LIMIT` plus the gap, because that is why the run ended.
