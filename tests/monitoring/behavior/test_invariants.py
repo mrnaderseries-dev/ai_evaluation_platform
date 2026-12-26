@@ -1,4 +1,5 @@
 from ai_eval_platform.monitoring.behavior import (
+    Acknowledgement,
     Condition,
     ConditionKind,
     HesitationKind,
@@ -38,7 +39,7 @@ def mixed_faults_run():
             tool_step("e4", tool_name="calc", arguments={"expr": "bad"}, result=None, success=False, error_code="TIMEOUT"),
             tool_step("e5", tool_name="weak_search", result="r5", success=True, source_ids=("src-1",), data_age=10.0),
             tool_step("e6", tool_name="lookup", parent="p1", result="r6", success=True),
-            structured_step("e7", "verification_attempted", hesitation_kind=HesitationKind.VERIFICATION),
+            structured_step("e7", "verification_attempted", hesitation_kind=HesitationKind.VERIFICATION, acknowledgement=Acknowledgement.DENIED),
         ],
         visibility=Visibility.V3,
         profile=profile,

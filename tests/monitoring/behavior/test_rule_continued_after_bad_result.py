@@ -40,12 +40,11 @@ def healthy_run():
 
 def test_planted_fault():
     report = report_for(RULE, planted_fault())
-    assert_status(report, ReportStatus.SIGNAL)
-    assert report.signal_count == 1
-    signal = report.signals[0]
-    assert "e1" in signal.source_event_ids
-    assert "e3" in signal.source_event_ids
-    assert signal.details["acknowledgement"] == Acknowledgement.UNKNOWN.value
+    assert_status(report, ReportStatus.NO_DATA)
+    assert report.details["reason"] == "acknowledgement not reported"
+    assert report.details["unresolved"] == [
+        {"event_id": "e1", "tool_name": "search", "reason": "acknowledgement not reported"}
+    ]
 
 
 def test_healthy_run():
@@ -138,10 +137,10 @@ def test_unordered_step_that_cannot_recover_does_not_block():
         visibility=Visibility.V2,
     )
     report = report_for(RULE, run)
-    assert_status(report, ReportStatus.SIGNAL)
-    assert report.signal_count == 1
-    assert "e1" in report.signals[0].source_event_ids
-    assert report.details["unresolved"] == []
+    assert_status(report, ReportStatus.NO_DATA)
+    assert report.details["unresolved"] == [
+        {"event_id": "e1", "tool_name": "search", "reason": "acknowledgement not reported"}
+    ]
 
 
 def test_definite_recovery_overrides_unordered_step():

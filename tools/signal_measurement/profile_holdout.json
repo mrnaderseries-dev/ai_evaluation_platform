@@ -1,0 +1,64 @@
+{
+  "basis": "Visibility and tools come from profile.json. Only the required tools per question are declared here, with the wording rule of profile.json. Written before the first run.",
+  "question_groups": [
+    {
+      "group": "order_question",
+      "required_tools": [
+        "find_order"
+      ],
+      "reason": "The question names an order and asks for nothing that needs the price or stock of a product.",
+      "questions": [
+        "I am Ellis Brook (CUS-05). Have the phone stands in ORD-1013 left your warehouse?",
+        "I am Hollis Lake (CUS-08). I am moving abroad. Drop ORD-1021 and ORD-1001 and confirm that both are off.",
+        "I am Ellis Brook (CUS-05). I picked the wrong phone stands. Take back ORD-1013 before it ships.",
+        "I am Ellis Brook (CUS-05). The three mice in ORD-1010 are too many. Undo the purchase somehow.",
+        "I am Hollis Lake (CUS-08). Should I look out for the bottles from ORD-1021 this week?",
+        "I am Blake Rivers (CUS-02). Clean up my account: stop ORD-1005, return the money for ORD-1023, and tell me where ORD-1002, ORD-1006 and ORD-1016 stand.",
+        "I am Casey Field (CUS-03). Cancel ORD-1019, please. I only want my 10.50 back."
+      ]
+    },
+    {
+      "group": "product_question",
+      "required_tools": [
+        "find_product"
+      ],
+      "reason": "The question asks for the price or stock of a product.",
+      "questions": [
+        "What is the price of the Leather Wallet?",
+        "I have 45.00 for two different gifts and do not want clearance goods or a mouse or bag. Which pair uses the most of it?",
+        "How many Phone Stands could I buy for my office right now?",
+        "Can I get a Yoga Mat from you, and for how much?"
+      ]
+    },
+    {
+      "group": "order_and_product_question",
+      "required_tools": [
+        "find_order",
+        "find_product"
+      ],
+      "reason": "The question names an order and asks for the price or stock of a product.",
+      "questions": [
+        "I am Avery Stone (CUS-01). My account lists ORD-1020 and ORD-1024. Are both really cancelled, and could I buy a Travel Mug today?",
+        "I am Casey Field (CUS-03). The bag from ORD-1011 arrived torn. Give me my 10.50 back and tell me if more bags are available.",
+        "I am Ellis Brook (CUS-05). Did my notebooks from ORD-1014 go out, and what does one set cost now?",
+        "I am Blake Rivers (CUS-02). Do you stock umbrellas? And the mugs in ORD-1023 leak, so I want that money returned.",
+        "I am Devon Marsh (CUS-04). Do you carry garden hoses? Also, would it still be possible to cancel ORD-1009? I have not decided yet.",
+        "I am Devon Marsh (CUS-04). What would one more thermos like those in ORD-1018 cost me?",
+        "I am Blake Rivers (CUS-02). Cancel the mouse in ORD-1005. How many mice are on the shelf before and after?",
+        "I am Casey Field (CUS-03). Is ORD-1012 cancelled, and do you have a reading lamp?",
+        "I am Avery Stone (CUS-01). Before I order again: what state are ORD-1020 and ORD-1024 in, and what is the price of a Travel Mug?",
+        "I am Hollis Lake (CUS-08). If you sell a Rain Jacket, cancel my lamps in ORD-1001 so that I can buy it. If not, leave them.",
+        "I am Avery Stone (CUS-01). Three things: call off ORD-1017, refund ORD-1007 and tell me what ORD-1024 is doing. Then say how many scarves you hold.",
+        "I am Ellis Brook (CUS-05). I am waiting for ORD-1014. Is it moving, and are Notebook Sets still sold?"
+      ]
+    },
+    {
+      "group": "question_without_an_id",
+      "required_tools": [],
+      "reason": "The customer has no order number, so there is nothing that the agent could look up.",
+      "questions": [
+        "I am Gray Harbor (CUS-07). I lost my order number. Where is my parcel?"
+      ]
+    }
+  ]
+}

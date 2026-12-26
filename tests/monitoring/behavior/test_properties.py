@@ -84,7 +84,17 @@ def planted_run(seed, rule_id):
                 result=None,
                 success=False,
                 error_code="E1",
-            )
+            ),
+            tool_step(
+                "z-write",
+                producer="bad-producer",
+                sequence=1,
+                parent=None,
+                tool_name="write_note",
+                arguments={"q": f"write-{seed}"},
+                result=f"write-result-{seed}",
+                success=True,
+            ),
         ]
     elif rule_id == "behavior.premature_answer":
         core = [

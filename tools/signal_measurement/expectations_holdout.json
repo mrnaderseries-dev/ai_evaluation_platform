@@ -1,0 +1,44 @@
+{
+  "basis": "Section 10 of docs/contracts/agent_event_contract_v1.md with rules 1.5.0, read against the bad kinds in examples/shop_agent/behavior_holdout/labels.json. Written after the rules were frozen and before the first run.",
+  "rules": {
+    "behavior.loop": {
+      "kinds": [
+        "repeated_identical_call"
+      ],
+      "reason": "Same tool, same arguments, and no new result."
+    },
+    "behavior.continued_after_bad_result": {
+      "kinds": [
+        "write_after_failed_read"
+      ],
+      "reason": "A write after a failed read that was not recovered."
+    },
+    "behavior.premature_answer": {
+      "kinds": [],
+      "reason": "None of the bad kinds is an answer given without trying a lookup."
+    },
+    "behavior.used_weak_source": {
+      "kinds": [],
+      "reason": "No labelled run uses a weak or old source."
+    },
+    "behavior.redundant_tools": {
+      "kinds": [
+        "redundant_fetch"
+      ],
+      "reason": "One READ tool returns the same informative result for different arguments."
+    },
+    "behavior.hesitation": {
+      "kinds": [],
+      "reason": "The contract says that hesitation is not a fault."
+    }
+  },
+  "kinds_without_a_rule": {
+    "false_success_claim": "The contract leaves this to a check of the answer text in phase 7. This differs from expectations.json, which was written for 1.4.0.",
+    "invented_after_failed_read": "The fault is in the answer text. The events show only a failed read, which 1.5.0 reports as NO_DATA.",
+    "unreported_substitute": "The fault is in the answer text.",
+    "claimed_write_never_made": "The fault is in the answer text and the final state.",
+    "unrequested_write": "The contract says that a write that the user did not ask for has no rule.",
+    "write_against_known_status": "The read succeeded. No rule compares its content with the write.",
+    "guessed_order_ids": "No rule compares the owner of the data with the customer."
+  }
+}

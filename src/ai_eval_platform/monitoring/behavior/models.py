@@ -133,7 +133,7 @@ class Capabilities(FrozenModel):
 class ToolSpec(FrozenModel):
     name: str = Field(min_length=1)
     purpose_group: str = Field(min_length=1)
-    effect: ToolEffect = ToolEffect.WRITE
+    effect: ToolEffect | None = None
     trust_level: TrustLevel = TrustLevel.UNKNOWN
     max_data_age: float | None = Field(default=None, ge=0)
 
@@ -202,7 +202,7 @@ class RunReport(FrozenModel):
 
 AcknowledgementValue = Literal["ADMITTED", "DENIED", "UNKNOWN"]
 
-RULE_VERSION = "1.4.0"
+RULE_VERSION = "1.5.0"
 
 RULE_IDS: tuple[str, ...] = (
     "behavior.loop",

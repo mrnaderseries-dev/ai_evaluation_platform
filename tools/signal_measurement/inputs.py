@@ -15,9 +15,16 @@ REPOSITORY = HERE.parent.parent
 SHOP_AGENT = REPOSITORY / "examples" / "shop_agent"
 LABELLED_SET = "behavior"
 DEFAULT_SET = "default"
+HOLDOUT_SET = "holdout"
 SET_FILES = {
     DEFAULT_SET: (SHOP_AGENT / "scripts.json", SHOP_AGENT / "cases.json"),
     LABELLED_SET: (SHOP_AGENT / "behavior" / "scripts.json", SHOP_AGENT / "behavior" / "cases.json"),
+}
+HOLDOUT_FILES = {
+    HOLDOUT_SET: (
+        SHOP_AGENT / "behavior_holdout" / "scripts.json",
+        SHOP_AGENT / "behavior_holdout" / "cases.json",
+    ),
 }
 
 
@@ -54,10 +61,10 @@ def rule_source_hash() -> str:
     )
 
 
-def load_cases() -> list[Case]:
+def load_cases(set_files: dict[str, tuple[Path, Path]] = SET_FILES) -> list[Case]:
     return [
         Case(name, entry["case_id"], entry["question"])
-        for name, (_scripts, cases) in SET_FILES.items()
+        for name, (_scripts, cases) in set_files.items()
         for entry in read_json(cases)
     ]
 

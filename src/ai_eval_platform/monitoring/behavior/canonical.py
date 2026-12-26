@@ -19,6 +19,7 @@ from .models import (
     RunStep,
     StepOrder,
     StopReason,
+    ToolEffect,
     Visibility,
 )
 
@@ -51,6 +52,32 @@ VISIBILITY_ORDER = {
 }
 
 _UNBOUNDED_SEQUENCE = 10**12
+
+TEXTS_WITHOUT_INFORMATION = frozenset(
+    {
+        "0",
+        "complete",
+        "completed",
+        "done",
+        "empty",
+        "false",
+        "n/a",
+        "nil",
+        "no",
+        "no result",
+        "no results",
+        "none",
+        "not found",
+        "null",
+        "ok",
+        "okay",
+        "succeeded",
+        "success",
+        "successful",
+        "true",
+        "yes",
+    }
+)
 
 
 def _normalize(value: Any) -> Any:
@@ -353,6 +380,27 @@ def is_empty_result(value: Any) -> bool:
     return canonical_value(value) in {"null", '""', "[]", "{}"}
 
 
+def is_informative_result(value: Any) -> bool:
+    if value is None or isinstance(value, bool):
+        return False
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, dict):
+        return any(is_informative_result(item) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(is_informative_result(item) for item in value)
+    if isinstance(value, str):
+        text = value.strip()
+        if text[:1] in ("{", "["):
+            try:
+                return is_informative_result(json.loads(text))
+            except ValueError:
+                return True
+        plain = text.rstrip(".!").rstrip().casefold()
+        return bool(plain) and plain not in TEXTS_WITHOUT_INFORMATION
+    return True
+
+
 def is_completed_tool_step(step: RunStep) -> bool:
     return step.tool_name is not None and step.step_type not in CALL_ONLY_TYPES
 
@@ -407,6 +455,13 @@ def step_hesitation_kind(step: RunStep) -> HesitationKind | None:
 
 def tool_by_name(run: RunInput) -> dict[str, Any]:
     return {spec.name: spec for spec in run.profile.tools}
+
+
+def tool_effect(run: RunInput, tool_name: str | None) -> ToolEffect | None:
+    return next(
+        (spec.effect for spec in reversed(run.profile.tools) if spec.name == tool_name),
+        None,
+    )
 
 
 def visibility_status(run: RunInput, minimum: Visibility) -> ReportStatus | None:
@@ -545,6 +600,7 @@ def report_with_unresolved(
     *,
     counts: dict[str, int] | None = None,
     details: dict[str, Any] | None = None,
+    unresolved_reason: str = "unresolved items",
 ) -> RuleReport:
     ordered_unresolved = sorted(unresolved, key=canonical_value)
     merged = dict(details or {})
@@ -553,7 +609,7 @@ def report_with_unresolved(
         status = ReportStatus.SIGNAL
     elif ordered_unresolved:
         status = ReportStatus.NO_DATA
-        merged["reason"] = "unresolved items"
+        merged["reason"] = unresolved_reason
     else:
         status = ReportStatus.NO_FINDING
     return make_report(

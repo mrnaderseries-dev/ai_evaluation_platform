@@ -63,6 +63,12 @@ def fixture_profile() -> RunProfile:
                 trust_level=TrustLevel.HIGH,
             ),
             ToolSpec(
+                name="write_note",
+                purpose_group="notes",
+                effect=ToolEffect.WRITE,
+                trust_level=TrustLevel.MEDIUM,
+            ),
+            ToolSpec(
                 name="poll_status",
                 purpose_group="status",
                 effect=ToolEffect.READ,
@@ -138,7 +144,7 @@ def continued_planted() -> RunInput:
     return _run(
         (
             _step("e1", result=None, success=False, error_code="TIMEOUT"),
-            _step("e2", tool_name="calc", arguments={"expr": "1+1"}, result="2"),
+            _step("e2", tool_name="write_note", arguments={"note": "x"}, result="saved"),
         ),
         answer_event_id="e3",
     )

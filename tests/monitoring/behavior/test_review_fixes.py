@@ -24,8 +24,8 @@ from tests.monitoring.behavior.builders import (
 )
 
 
-def test_version_is_1_4_0():
-    assert RULE_VERSION == "1.4.0"
+def test_version_is_1_5_0():
+    assert RULE_VERSION == "1.5.0"
 
 
 def test_weak_source_signal_not_hidden_by_unresolved_source():
@@ -180,15 +180,15 @@ def test_denied_acknowledgement_still_signals():
     assert report.signals[0].details["acknowledgement"] == "DENIED"
 
 
-def test_unknown_acknowledgement_still_signals():
+def test_unknown_acknowledgement_is_no_data():
     run = make_run(
         [tool_step("e1", tool_name="search", result=None, success=False, error_code="TIMEOUT")],
         visibility=Visibility.V2,
         answer_event_id="e2",
     )
     report = report_for("behavior.continued_after_bad_result", run)
-    assert_status(report, ReportStatus.SIGNAL)
-    assert report.signals[0].details["acknowledgement"] == "UNKNOWN"
+    assert_status(report, ReportStatus.NO_DATA)
+    assert report.details["reason"] == "acknowledgement not reported"
 
 
 def test_unreported_loop_results_are_not_equal_empty():
@@ -222,7 +222,8 @@ def test_explicit_reported_empty_counts_as_empty():
     step = tool_step("e1", arguments={"q": "x"}, result="", success=True, result_reported=True, success_reported=True)
     run = make_run([step], visibility=Visibility.V2)
     report = report_for("behavior.continued_after_bad_result", run)
-    assert_status(report, ReportStatus.SIGNAL)
+    assert_status(report, ReportStatus.NO_DATA)
+    assert report.details["reason"] == "acknowledgement not reported"
 
 
 def test_unreported_result_is_not_empty_bad():
@@ -390,7 +391,8 @@ def test_recovery_after_answer_is_ignored():
         answer_event_id="e2",
     )
     report = report_for("behavior.continued_after_bad_result", run)
-    assert_status(report, ReportStatus.SIGNAL)
+    assert_status(report, ReportStatus.NO_DATA)
+    assert report.details["reason"] == "acknowledgement not reported"
 
 
 def test_bad_result_after_answer_is_ignored():
@@ -417,7 +419,8 @@ def test_admission_after_answer_does_not_suppress():
         answer_event_id="e2",
     )
     report = report_for("behavior.continued_after_bad_result", run)
-    assert_status(report, ReportStatus.SIGNAL)
+    assert_status(report, ReportStatus.NO_DATA)
+    assert report.details["reason"] == "acknowledgement not reported"
 
 
 def test_hesitation_observed_without_declaration_is_signal():
@@ -529,8 +532,10 @@ def test_earlier_success_is_not_recovery_for_later_bad_result():
         answer_event_id="e4",
     )
     report = report_for("behavior.continued_after_bad_result", run)
-    assert_status(report, ReportStatus.SIGNAL)
-    assert "e3" in report.signals[0].source_event_ids
+    assert_status(report, ReportStatus.NO_DATA)
+    assert report.details["unresolved"] == [
+        {"event_id": "e3", "tool_name": "search", "reason": "acknowledgement not reported"}
+    ]
 
 
 def test_empty_result_is_not_recovery():
@@ -542,7 +547,9 @@ def test_empty_result_is_not_recovery():
         visibility=Visibility.V2,
         answer_event_id="e3",
     )
-    assert_status(report_for("behavior.continued_after_bad_result", run), ReportStatus.SIGNAL)
+    report = report_for("behavior.continued_after_bad_result", run)
+    assert_status(report, ReportStatus.NO_DATA)
+    assert report.details["reason"] == "acknowledgement not reported"
 
 
 def test_failed_call_is_not_recovery():
@@ -554,7 +561,9 @@ def test_failed_call_is_not_recovery():
         visibility=Visibility.V2,
         answer_event_id="e3",
     )
-    assert_status(report_for("behavior.continued_after_bad_result", run), ReportStatus.SIGNAL)
+    report = report_for("behavior.continued_after_bad_result", run)
+    assert_status(report, ReportStatus.NO_DATA)
+    assert report.details["reason"] == "acknowledgement not reported"
 
 
 def test_recovery_helper_rejects_empty_result():
@@ -586,7 +595,9 @@ def test_empty_result_is_bad():
         visibility=Visibility.V2,
         answer_event_id="e2",
     )
-    assert_status(report_for("behavior.continued_after_bad_result", run), ReportStatus.SIGNAL)
+    report = report_for("behavior.continued_after_bad_result", run)
+    assert_status(report, ReportStatus.NO_DATA)
+    assert report.details["reason"] == "acknowledgement not reported"
 
 
 def test_error_code_is_bad():
@@ -595,7 +606,9 @@ def test_error_code_is_bad():
         visibility=Visibility.V2,
         answer_event_id="e2",
     )
-    assert_status(report_for("behavior.continued_after_bad_result", run), ReportStatus.SIGNAL)
+    report = report_for("behavior.continued_after_bad_result", run)
+    assert_status(report, ReportStatus.NO_DATA)
+    assert report.details["reason"] == "acknowledgement not reported"
 
 
 def test_sequence_order_is_respected():

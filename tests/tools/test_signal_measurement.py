@@ -299,3 +299,44 @@ def test_the_json_names_every_input_and_repeats_exactly(tmp_path, monkeypatch):
     hashes = [inputs[n] for n in ("rule_source_sha256", "profile_sha256", "expectations_sha256", "labels_sha256")]
     hashes += [*inputs["scripts_sha256"].values(), *inputs["cases_sha256"].values()]
     assert len(set(hashes)) == 8 and all(len(value) == 64 for value in hashes)
+
+
+def test_the_holdout_set_is_declared_completely_and_never_mixed_with_the_others():
+    suite = command.HOLDOUT
+    cases = load_cases(suite.set_files)
+    expectations = read_json(suite.expectations)
+    labels = parse_labels(read_json(suite.labels))
+    bad_kinds = {label.kind for label in labels.values() if label.label == "bad"}
+    with_rule = set().union(*expected_kinds(expectations).values())
+    groups = read_json(suite.question_groups)["question_groups"]
+    profiles = Profiles({**read_json(HERE / "profile.json"), "question_groups": groups})
+
+    assert len(cases) == len(labels) == 24
+    assert {case.script_set for case in cases} == {"holdout"}
+    assert {case.script_set for case in load_cases()} == {"behavior", "default"}
+    assert with_rule | set(expectations["kinds_without_a_rule"]) == bad_kinds
+    assert not with_rule & set(expectations["kinds_without_a_rule"])
+
+    for case in cases:
+        profiles.for_question(case.question)
+
+
+def test_a_holdout_measurement_counts_only_the_holdout_set(tmp_path, monkeypatch):
+    signal = always(ReportStatus.SIGNAL)
+    monkeypatch.setattr(
+        command,
+        "run_cases",
+        lambda cases, profiles, directory: [outcome(c.case_id, signal, c.script_set) for c in cases],
+    )
+    documents = {}
+
+    for name, options in (("standard", []), ("holdout", ["--holdout"])):
+        monkeypatch.setattr(sys, "argv", ["run", "--output", str(tmp_path / name), *options])
+        assert command.main() == 0
+        documents[name] = json.loads((tmp_path / name).read_text(encoding="utf-8"))
+
+    counted = {name: document["report"]["rules"][LOOP]["runs"] for name, document in documents.items()}
+    assert sum(counted["standard"].values()) == 30
+    assert sum(counted["holdout"].values()) == 24
+    assert set(documents["holdout"]["inputs"]["cases_sha256"]) == {"holdout"}
+    assert all(entry["case_id"].startswith("hold-") and entry["label"] for entry in documents["holdout"]["outcomes"])
