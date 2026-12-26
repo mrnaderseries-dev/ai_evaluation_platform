@@ -12,8 +12,14 @@ from typing import Any
 
 from .agent import run_agent
 from .events import MAX_RUN_ID_LENGTH, EventRecorder
-from .models import ModelFactory, UnscriptedQuestionError, scripted_model_factory
+from .models import (
+    ModelFactory,
+    UnscriptedQuestionError,
+    load_scripts,
+    scripted_model_factory,
+)
 from .runs import RunStore
+from .script_sets import DEFAULT_SET, SCRIPT_SETS
 from .shop import Shop
 
 HOST = "127.0.0.1"
@@ -181,9 +187,15 @@ def main() -> int:
     parser = argparse.ArgumentParser(prog="shop_agent.server")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--runs-root", type=Path, default=DEFAULT_RUNS_ROOT)
+    parser.add_argument("--scripts", choices=SCRIPT_SETS, default=DEFAULT_SET)
     arguments = parser.parse_args()
+    scripts = load_scripts(SCRIPT_SETS[arguments.scripts].scripts)
 
-    with AgentServer(port=arguments.port, runs_root=arguments.runs_root) as server:
+    with AgentServer(
+        port=arguments.port,
+        runs_root=arguments.runs_root,
+        model_factory=scripted_model_factory(scripts),
+    ) as server:
         print(f"shop agent listening on {server.url}", flush=True)
 
         try:

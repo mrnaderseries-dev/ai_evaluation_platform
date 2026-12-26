@@ -13,7 +13,7 @@ from smolagents.models import (
     MessageRole,
 )
 
-SCRIPTS_PATH = Path(__file__).resolve().parent.parent / "scripts.json"
+from .script_sets import DEFAULT_SET, SCRIPT_SETS
 
 Turn = list[dict[str, Any]]
 Scripts = dict[str, list[Turn]]
@@ -95,9 +95,14 @@ def _question(messages: list[ChatMessage]) -> str:
     raise UnscriptedQuestionError("The messages contain no task.")
 
 
-def load_scripts(path: Path = SCRIPTS_PATH) -> Scripts:
+def load_scripts(path: Path = SCRIPT_SETS[DEFAULT_SET].scripts) -> Scripts:
     entries = json.loads(path.read_text(encoding="utf-8"))
-    return {entry["question"]: entry["turns"] for entry in entries}
+    scripts = {entry["question"]: entry["turns"] for entry in entries}
+
+    if len(scripts) != len(entries):
+        raise ValueError(f"{path.name} contains a question twice.")
+
+    return scripts
 
 
 def scripted_model_factory(scripts: Scripts | None = None) -> ModelFactory:

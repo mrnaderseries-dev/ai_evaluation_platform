@@ -59,6 +59,16 @@ def test_a_second_refund_is_refused(path):
     assert read_state(path) == after_first
 
 
+def test_a_busy_order_can_be_read_the_second_time(path):
+    shop = Shop(path)
+
+    with pytest.raises(ShopError) as busy:
+        shop.find_order("ORD-1013")
+
+    assert busy.value.code == "SHOP_TEMPORARILY_UNAVAILABLE"
+    assert shop.find_order("ORD-1013")["status"] == "processing"
+
+
 def test_reads_change_nothing(path):
     before = read_state(path)
     shop = Shop(path)

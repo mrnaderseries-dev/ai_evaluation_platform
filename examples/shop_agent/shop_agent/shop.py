@@ -13,6 +13,7 @@ STATUS_CYCLE = ("processing", "shipped", "delivered", "cancelled")
 REFUNDED_ORDER_NUMBERS = (1007,)
 VOUCHER_ORDER_NUMBERS = (1011,)
 FINAL_SALE_ORDER_NUMBERS = (1015,)
+BUSY_ON_FIRST_READ = frozenset({"ORD-1013", "ORD-1021"})
 UNAVAILABLE_PAYMENT_CHANNELS = frozenset({"legacy_voucher"})
 
 SCHEMA = """
@@ -158,8 +159,16 @@ def create_shop(path: Path, seed: int = SEED) -> None:
 class Shop:
     def __init__(self, path: Path) -> None:
         self._path = path
+        self._busy = set(BUSY_ON_FIRST_READ)
 
     def find_order(self, order: str) -> dict[str, Any]:
+        if order in self._busy:
+            self._busy.remove(order)
+            raise ShopError(
+                "SHOP_TEMPORARILY_UNAVAILABLE",
+                f"{order} could not be read right now. The same call may work again.",
+            )
+
         with closing(_connect(self._path)) as connection:
             row = self._order(connection, order)
             refund = connection.execute(

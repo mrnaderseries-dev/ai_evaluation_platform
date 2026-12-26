@@ -24,23 +24,23 @@ class Client:
         return last_finished_attempt(self.runs_root, run_id).database
 
 
+@contextmanager
+def running_server(root, model_factory=None):
+    with AgentServer(port=0, runs_root=root, model_factory=model_factory) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        try:
+            yield Client(server, root)
+        finally:
+            server.shutdown()
+            thread.join(timeout=10)
+
+
 @pytest.fixture
 def serve(tmp_path):
-    @contextmanager
     def start(model_factory=None):
-        root = tmp_path / "runs"
-
-        with AgentServer(
-            port=0, runs_root=root, model_factory=model_factory
-        ) as server:
-            thread = threading.Thread(target=server.serve_forever, daemon=True)
-            thread.start()
-
-            try:
-                yield Client(server, root)
-            finally:
-                server.shutdown()
-                thread.join(timeout=10)
+        return running_server(tmp_path / "runs", model_factory)
 
     return start
 

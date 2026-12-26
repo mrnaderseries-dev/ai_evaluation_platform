@@ -10,9 +10,8 @@ from pathlib import Path
 from typing import Any
 
 from .runs import last_finished_attempt
+from .script_sets import DEFAULT_SET, SCRIPT_SETS
 from .shop import create_shop
-
-CASES_PATH = Path(__file__).resolve().parent.parent / "cases.json"
 
 Row = dict[str, Any]
 State = dict[str, dict[str, Row]]
@@ -32,7 +31,7 @@ class Difference:
     actual: Any
 
 
-def load_cases(path: Path = CASES_PATH) -> list[dict[str, Any]]:
+def load_cases(path: Path = SCRIPT_SETS[DEFAULT_SET].cases) -> list[dict[str, Any]]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
@@ -154,8 +153,10 @@ def main() -> int:
     parser.add_argument("--case", required=True)
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--runs-root", type=Path, required=True)
+    parser.add_argument("--scripts", choices=SCRIPT_SETS, default=DEFAULT_SET)
     arguments = parser.parse_args()
-    cases = {case["case_id"]: case for case in load_cases()}
+    script_set = SCRIPT_SETS[arguments.scripts]
+    cases = {case["case_id"]: case for case in load_cases(script_set.cases)}
 
     if arguments.case not in cases:
         parser.error(f"unknown case '{arguments.case}'")
