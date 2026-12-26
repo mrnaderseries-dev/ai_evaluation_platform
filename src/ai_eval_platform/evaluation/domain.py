@@ -118,6 +118,7 @@ class EvaluationContext:
     tool_calls: tuple[ToolCall, ...] = ()
     error: ErrorInfo | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    refused: bool = False
 
 
 #: The per-case key a dataset row uses to declare what an evaluation can

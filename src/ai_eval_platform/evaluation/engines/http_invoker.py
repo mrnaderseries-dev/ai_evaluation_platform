@@ -62,7 +62,7 @@ from typing import Any
 from ai_eval_platform.schemas.events.lifecycle_events import StopReason
 
 from ..errors import EvaluationConfigurationError, EvaluationExecutionError
-from ..plan_executor import AgentAnswer, AgentToolCall
+from ..plan_executor import AgentAnswer, AgentModelCall, AgentToolCall
 
 DEFAULT_TIMEOUT_SECONDS = 30.0
 DEFAULT_MAX_ATTEMPTS = 3
@@ -265,6 +265,120 @@ def _tool_calls(document: Mapping[str, Any]) -> tuple[AgentToolCall, ...]:
     return tuple(calls)
 
 
+REPORTABLE_STOP_REASONS = frozenset({StopReason.AGENT_REFUSED, StopReason.STEP_LIMIT})
+
+
+def _invalid(message: str) -> EvaluationExecutionError:
+    return EvaluationExecutionError(message, stop_reason=StopReason.INVALID_OUTPUT)
+
+
+def _optional_text(entry: Mapping[str, Any], key: str, index: int) -> str | None:
+    value = entry.get(key)
+
+    if value is None:
+        return None
+
+    if not isinstance(value, str) or not value.strip():
+        raise _invalid(
+            f"Agent endpoint returned model call #{index} whose '{key}' is not "
+            "a non-empty string."
+        )
+
+    return value
+
+
+def _optional_count(entry: Mapping[str, Any], key: str, index: int) -> int | None:
+    value = entry.get(key)
+
+    if value is None:
+        return None
+
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise _invalid(
+            f"Agent endpoint returned model call #{index} whose '{key}' is not "
+            "a non-negative whole number."
+        )
+
+    return value
+
+
+def _optional_latency(entry: Mapping[str, Any], index: int) -> float | None:
+    value = entry.get("latency_ms")
+
+    if value is None:
+        return None
+
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or value != value
+        or value in (float("inf"), float("-inf"))
+        or value < 0
+    ):
+        raise _invalid(
+            f"Agent endpoint returned model call #{index} whose 'latency_ms' is "
+            "not a finite, non-negative number."
+        )
+
+    return value
+
+
+def _model_calls(document: Mapping[str, Any]) -> tuple[AgentModelCall, ...]:
+    raw = document.get("model_calls")
+
+    if raw is None:
+        return ()
+
+    if not isinstance(raw, list):
+        raise _invalid("Agent endpoint returned 'model_calls' that is not a list.")
+
+    calls: list[AgentModelCall] = []
+
+    for index, entry in enumerate(raw):
+        if not isinstance(entry, Mapping):
+            raise _invalid(
+                f"Agent endpoint returned model call #{index} that is not an "
+                "object."
+            )
+
+        model = entry.get("model")
+
+        if not isinstance(model, str) or not model.strip():
+            raise _invalid(
+                f"Agent endpoint returned model call #{index} with no 'model'."
+            )
+
+        calls.append(
+            AgentModelCall(
+                model=model,
+                version=_optional_text(entry, "version", index),
+                provider=_optional_text(entry, "provider", index),
+                input_tokens=_optional_count(entry, "input_tokens", index),
+                output_tokens=_optional_count(entry, "output_tokens", index),
+                latency_ms=_optional_latency(entry, index),
+            )
+        )
+
+    return tuple(calls)
+
+
+def _stop_reason(document: Mapping[str, Any]) -> StopReason | None:
+    raw = document.get("stop_reason")
+
+    if raw is None:
+        return None
+
+    if isinstance(raw, str):
+        for reason in REPORTABLE_STOP_REASONS:
+            if raw == reason.value:
+                return reason
+
+    raise _invalid(
+        "Agent endpoint returned a 'stop_reason' other than AGENT_REFUSED or "
+        "STEP_LIMIT."
+    )
+
+
 class HttpAgentInvoker:
     """``AgentInvoker`` over one JSON POST per question.
 
@@ -351,6 +465,8 @@ class HttpAgentInvoker:
             context_contents=_string_tuple(
                 document, "context_contents", allow_empty=True
             ),
+            model_calls=_model_calls(document),
+            stop_reason=_stop_reason(document),
         )
 
     # -- internals ------------------------------------------------------

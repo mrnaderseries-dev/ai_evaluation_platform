@@ -50,18 +50,28 @@ def _model_info(payload: dict[str, Any] | None) -> ModelInfo | None:
     )
 
 
+_TOKEN_FIELDS = ("input_tokens", "output_tokens", "total_tokens")
+
+
+def _token_total(outputs: Sequence[dict[str, Any]], field: str) -> Any:
+    values = [payload.get(field) for payload in outputs]
+
+    if any(value is None for value in values):
+        return None
+
+    if len(values) == 1:
+        return values[0]
+
+    return sum(values)
+
+
 def _token_usage(
-    model_output: dict[str, Any] | None,
+    model_outputs: Sequence[dict[str, Any]],
     model_called: dict[str, Any] | None,
 ) -> TokenUsage | None:
-    if model_output is not None:
+    if model_outputs:
         values = {
-            field: model_output.get(field)
-            for field in (
-                "input_tokens",
-                "output_tokens",
-                "total_tokens",
-            )
+            field: _token_total(model_outputs, field) for field in _TOKEN_FIELDS
         }
 
         if any(value is not None for value in values.values()):
@@ -207,7 +217,7 @@ class EvaluationTargetBuilder:
     ) -> EvaluationTarget:
         ordered_events = order_events(events).events
 
-        model_output: dict[str, Any] | None = None
+        model_outputs: list[dict[str, Any]] = []
         model_called: dict[str, Any] | None = None
         answer_content: str | None = None
         context_assembled: dict[str, Any] | None = None
@@ -217,6 +227,7 @@ class EvaluationTargetBuilder:
         tool_order: list[str] = []
 
         latency_phases: list[LatencyPhase] = []
+        refused = False
 
         for event in ordered_events:
             payload = event.payload or {}
@@ -224,7 +235,7 @@ class EvaluationTargetBuilder:
 
             if event_type == EventType.MODEL_OUTPUT.value:
                 if _model_name(payload) is not None:
-                    model_output = payload
+                    model_outputs.append(payload)
 
                 phase = _latency_phase("llm", payload)
 
@@ -307,6 +318,9 @@ class EvaluationTargetBuilder:
                 if isinstance(error_message, str) and error_message:
                     call["error"] = error_message
 
+            elif event_type == EventType.RUN_COMPLETED.value:
+                refused = payload.get("stop_reason") == "AGENT_REFUSED"
+
             elif event_type == EventType.RETRIEVAL_COMPLETED.value:
                 phase = _latency_phase("retrieval", payload)
 
@@ -338,11 +352,11 @@ class EvaluationTargetBuilder:
             input=run.input_text,
             output=output,
             model=(
-                _model_info(model_output)
+                _model_info(model_outputs[-1] if model_outputs else None)
                 or _model_info(model_called)
             ),
             token_usage=_token_usage(
-                model_output=model_output,
+                model_outputs=model_outputs,
                 model_called=model_called,
             ),
             latency_ms=run.duration_ms,
@@ -361,6 +375,7 @@ class EvaluationTargetBuilder:
             ),
             error=error,
             metadata=dict(run.metadata_json or {}),
+            refused=refused,
         )
 
         return EvaluationTarget(
