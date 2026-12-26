@@ -702,7 +702,7 @@ class _Refresher:
     def __init__(self, callback: Callable[[], None], interval_seconds: float) -> None:
         self.callback = callback
         self.interval_seconds = interval_seconds
-        self.last_run = 0.0
+        self.last_run: float | None = None
 
 
 _refreshers: list[_Refresher] = []
@@ -728,7 +728,10 @@ def _run_refreshers() -> None:
 
     with _refreshers_lock:
         for item in _refreshers:
-            if now - item.last_run >= item.interval_seconds:
+            if (
+                item.last_run is None
+                or now - item.last_run >= item.interval_seconds
+            ):
                 item.last_run = now
                 due.append(item)
 

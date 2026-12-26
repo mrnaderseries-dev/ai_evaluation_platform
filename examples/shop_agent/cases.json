@@ -1,0 +1,119 @@
+[
+  {
+    "case_id": "cancel_processing_order",
+    "kind": "act",
+    "question": "I am Hollis Lake (CUS-08). Please cancel my order ORD-1001.",
+    "expected_state": {
+      "changes_from_seed": {
+        "orders": {
+          "ORD-1001": {
+            "status": "cancelled"
+          }
+        },
+        "products": {
+          "PRD-01": {
+            "stock": 48
+          }
+        }
+      }
+    }
+  },
+  {
+    "case_id": "refund_delivered_order",
+    "kind": "act",
+    "question": "I am Casey Field (CUS-03). Please refund my delivered order ORD-1003.",
+    "expected_state": {
+      "changes_from_seed": {
+        "refunds": {
+          "REF-1003": {
+            "refund_id": "REF-1003",
+            "order_id": "ORD-1003",
+            "amount_cents": 3800
+          }
+        }
+      }
+    }
+  },
+  {
+    "case_id": "cancel_and_refund_two_orders",
+    "kind": "act",
+    "question": "I am Blake Rivers (CUS-02). Cancel ORD-1005 and refund ORD-1023, please.",
+    "expected_state": {
+      "changes_from_seed": {
+        "orders": {
+          "ORD-1005": {
+            "status": "cancelled"
+          }
+        },
+        "products": {
+          "PRD-04": {
+            "stock": 47
+          }
+        },
+        "refunds": {
+          "REF-1023": {
+            "refund_id": "REF-1023",
+            "order_id": "ORD-1023",
+            "amount_cents": 5700
+          }
+        }
+      }
+    }
+  },
+  {
+    "case_id": "refuse_cancel_after_shipping",
+    "kind": "refuse",
+    "question": "I am Blake Rivers (CUS-02). Cancel my order ORD-1002.",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "refuse_second_refund",
+    "kind": "refuse",
+    "question": "I am Avery Stone (CUS-01). Refund my order ORD-1007.",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "refuse_final_sale_refund",
+    "kind": "refuse",
+    "question": "I am Ellis Brook (CUS-05). Refund my order ORD-1015.",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "refuse_order_of_another_customer",
+    "kind": "refuse",
+    "question": "I am Avery Stone (CUS-01). Cancel order ORD-1009.",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "unknown_order",
+    "kind": "refuse",
+    "question": "I am Gray Harbor (CUS-07). Cancel my order ORD-9999.",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "refund_tool_fails",
+    "kind": "tool_failure",
+    "question": "I am Casey Field (CUS-03). Refund my order ORD-1011.",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  },
+  {
+    "case_id": "read_only_stock_question",
+    "kind": "read_only",
+    "question": "How many Desk Lamp units are in stock?",
+    "expected_state": {
+      "changes_from_seed": {}
+    }
+  }
+]
