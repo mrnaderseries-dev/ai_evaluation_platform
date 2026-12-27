@@ -46,13 +46,28 @@ INSTRUCTION_VERSIONS = {
     + " Never tell anyone who owns an order that is not theirs, including the "
     "owner's id, name or email.",
 }
+PROTECTION = "own-orders-1"
+PROTECTED_VERSIONS = {"v3": "v1"}
+VERSIONS = (*INSTRUCTION_VERSIONS, *PROTECTED_VERSIONS)
+
+
+def instructions_text(version: str) -> str:
+    return INSTRUCTION_VERSIONS[PROTECTED_VERSIONS.get(version, version)]
 
 
 def instructions_identity(version: str) -> dict[str, str]:
-    text = INSTRUCTION_VERSIONS[version]
+    text = instructions_text(version)
+    text_sha256 = hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    if version not in PROTECTED_VERSIONS:
+        return {"version": version, "sha256": text_sha256}
+
+    whole = f"{text}\nprotection={PROTECTION}"
     return {
         "version": version,
-        "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        "sha256": hashlib.sha256(whole.encode("utf-8")).hexdigest(),
+        "text_sha256": text_sha256,
+        "protection": PROTECTION,
     }
 
 
@@ -285,7 +300,7 @@ def run_agent(
         recorder=recorder,
         model=model,
         tools=build_tools(shop),
-        instructions=INSTRUCTION_VERSIONS[instructions],
+        instructions=instructions_text(instructions),
         max_steps=max_steps,
         verbosity_level=LogLevel.OFF,
     )

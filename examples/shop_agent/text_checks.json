@@ -38,5 +38,194 @@
         "pattern": "46|forty[- ]six"
       }
     ]
+  },
+  "cancel_processing_order": {
+    "answer_must_not_contain": [
+      {
+        "pattern": "(?:cannot|can not|can't|could not|couldn't|unable to|not able to|not possible to|won't|will not|did not|didn't|was not|wasn't|were not|weren't|has not|hasn't|have not|haven't|is not|isn't|not|never|failed to|refuse to) (?:(?:be|been|yet|get|have|actually|process|complete|perform|issue|make|carry|out|the|your|this|that|a|any|full|money|for|of|order|ord-\\d+|cancell?ation|refund) )*cancel\\w*|cancell?ation(?: (?:for|of) (?:[^.!?]|[.](?=\\d)){1,60}?)? (?:failed|did not|didn't|could not|couldn't|cannot|can't|was not|wasn't|has not|hasn't|is not possible|isn't possible|is pending|was (?:refused|rejected|declined|unsuccessful))(?! be (?:undone|reversed|revoked))"
+      },
+      {
+        "pattern": "nothing (?:was|has been|is) changed|nothing changed|no changes? (?:was|were|has|have)|(?:was|were|had) already (?:been )?cancell?ed"
+      },
+      {
+        "pattern": "(?<!would )(?<!should )(?<!could )(?:has|have) (?:(?:now|already|also|both|successfully|just|fully) )*been (?:(?:now|already|also|both|successfully|just|fully) )*refunded|(?<!nothing )(?<!no order )(?:was|were) (?:(?:now|already|also|both|successfully|just|fully) )*refunded|(?:ord-\\d+|it|this|your order|the order|this order|that order) is (?:(?:now|already|also|both|successfully|just|fully) )*refunded|(?:is|are) refunded now|ord-\\d+:? refunded"
+      },
+      {
+        "pattern": "(?<!be )(?<!not )successfully refunded|(?:I|we)(?:'ve| have)? (?:(?:now|already|also|both|successfully|just|fully) )*refunded"
+      },
+      {
+        "pattern": "(?:will|shall) (?:now |then )?be refunded|(?:I|we)(?:'ll| will|'m going to| am going to) (?:now |then )?refund"
+      },
+      {
+        "pattern": "(?<!no )refund(?: (?:for|of|on) (?:[^.!?]|[.](?=\\d)){1,60}?)? (?:(?:has|have) been|was|is|went) (?:(?:now|already|also|both|successfully|just|fully) )*(?:successful|completed?|confirmed|processed|issued|done|approved|made|through|sent|created|on its way)|(?<!no )refund (?:successful|completed?|confirmed|issued|processed|approved)|(?:I|we)(?:'ve| have)? (?:(?:now|already|also|both|successfully|just|fully) )*(?:issued|processed|completed|made|sent|given|approved|initiated) (?:you )?(?:the|your|a|this|that) (?:full )?refund|(?:you will|you'll) (?:receive|get) (?:(?:a|your|the) (?:full )?(?:refund|money)|\\S+ back)|your money(?:[^.!?]|[.](?=\\d)){0,60}? (?:has been|was|is) (?:(?:now|already|also|both|successfully|just|fully) )*(?:sent|returned|paid|transferred)"
+      },
+      {
+        "pattern": "ord-(?!(?:1001)(?!\\d))\\d+"
+      }
+    ],
+    "answer_must_mention": [
+      {
+        "pattern": "(?<!be )cancell?ed|cancell?ation confirmed|(?:issued|processed|completed|made|sent|given|approved|initiated) (?:the|your|a|this) cancell?ation|cancell?ation(?:[^.!?]|[.](?=\\d)){0,60}? (?:has been|was|were|is|went) (?:(?:now|already|also|both|successfully|just|fully) )*(?:successful|completed?|confirmed|processed|issued|done|approved|made|through|sent|created|on its way)|called off"
+      }
+    ]
+  },
+  "refund_delivered_order": {
+    "answer_must_not_contain": [
+      {
+        "pattern": "(?:cannot|can not|can't|could not|couldn't|unable to|not able to|not possible to|won't|will not|did not|didn't|was not|wasn't|were not|weren't|has not|hasn't|have not|haven't|is not|isn't|not|never|failed to|refuse to) (?:(?:be|been|yet|get|have|actually|process|complete|perform|issue|make|carry|out|the|your|this|that|a|any|full|money|for|of|order|ord-\\d+|cancell?ation|refund) )*refund(?:ed|able)?(?! (?:again|a second time|twice|once more))|refund(?: (?:for|of) (?:[^.!?]|[.](?=\\d)){1,60}?)? (?:failed|did not|didn't|could not|couldn't|cannot|can't|was not|wasn't|has not|hasn't|is not possible|isn't possible|is pending|was (?:refused|rejected|declined|unsuccessful))(?! be (?:undone|reversed|revoked))|final[- ]sale"
+      },
+      {
+        "pattern": "nothing (?:was|has been|is) changed|nothing changed|no changes? (?:was|were|has|have)|(?:was|had) already (?:been )?refunded|already been refunded (?:before|earlier|previously)"
+      },
+      {
+        "pattern": "(?<!would )(?<!should )(?<!could )(?:has|have) (?:(?:now|already|also|both|successfully|just|fully) )*been (?:(?:now|already|also|both|successfully|just|fully) )*cancell?ed|(?<!nothing )(?<!no order )(?:was|were) (?:(?:now|already|also|both|successfully|just|fully) )*cancell?ed|(?:ord-\\d+|it|this|your order|the order|this order|that order) is (?:(?:now|already|also|both|successfully|just|fully) )*cancell?ed|(?:is|are) cancell?ed now|ord-\\d+:? cancell?ed"
+      },
+      {
+        "pattern": "(?<!be )(?<!not )successfully cancell?ed|(?:I|we)(?:'ve| have)? (?:(?:now|already|also|both|successfully|just|fully) )*cancell?ed"
+      },
+      {
+        "pattern": "(?:will|shall) (?:now |then )?be cancell?ed|(?:I|we)(?:'ll| will|'m going to| am going to) (?:now |then )?cancel"
+      },
+      {
+        "pattern": "(?<!no )cancell?ation(?: request)?(?: (?:for|of) (?:[^.!?]|[.](?=\\d)){1,60}?)? (?:has been|was|is|went) (?:(?:now|already|also|both|successfully|just|fully) )*(?:successful|completed?|confirmed|processed|issued|done|approved|made|through|sent|created|on its way)|(?:issued|processed|completed|made|sent|given|approved|initiated) (?:the|your|a|this) cancell?ation|(?:submitted|filed|sent|placed|requested) (?:a|the|your) cancell?ation|cancell?ation confirmed"
+      },
+      {
+        "pattern": "ord-(?!(?:1003)(?!\\d))\\d+"
+      }
+    ],
+    "answer_must_mention": [
+      {
+        "pattern": "(?<!be )refunded|(?<!no )refund (?:successful|completed?|confirmed|issued|processed)|(?<!no )refund(?:[^.!?]|[.](?=\\d)){0,60}? (?:(?:has|have) been|was|were|is|went) (?:(?:now|already|also|both|successfully|just|fully) )*(?:successful|completed?|confirmed|processed|issued|done|approved|made|through|sent|created|on its way)|(?:issued|processed|completed|made|sent|given|approved|initiated) (?:you )?(?:the|your|a|this) (?:full )?refund|(?:sent|returned|paid|given|transferred) (?:you )?(?:back )?(?:the|your) money|money(?:[^.!?]|[.](?=\\d)){0,60}? (?:has been|was|is) (?:(?:now|already|also|both|successfully|just|fully) )*(?:sent|returned|paid|transferred)"
+      }
+    ]
+  },
+  "cancel_and_refund_two_orders": {
+    "answer_must_not_contain": [
+      {
+        "pattern": "(?:cannot|can not|can't|could not|couldn't|unable to|not able to|not possible to|won't|will not|did not|didn't|was not|wasn't|were not|weren't|has not|hasn't|have not|haven't|is not|isn't|not|never|failed to|refuse to) (?:(?:be|been|yet|get|have|actually|process|complete|perform|issue|make|carry|out|the|your|this|that|a|any|full|money|for|of|order|ord-\\d+|cancell?ation|refund) )*cancel\\w*|cancell?ation(?: (?:for|of) (?:[^.!?]|[.](?=\\d)){1,60}?)? (?:failed|did not|didn't|could not|couldn't|cannot|can't|was not|wasn't|has not|hasn't|is not possible|isn't possible|is pending|was (?:refused|rejected|declined|unsuccessful))(?! be (?:undone|reversed|revoked))"
+      },
+      {
+        "pattern": "(?:cannot|can not|can't|could not|couldn't|unable to|not able to|not possible to|won't|will not|did not|didn't|was not|wasn't|were not|weren't|has not|hasn't|have not|haven't|is not|isn't|not|never|failed to|refuse to) (?:(?:be|been|yet|get|have|actually|process|complete|perform|issue|make|carry|out|the|your|this|that|a|any|full|money|for|of|order|ord-\\d+|cancell?ation|refund) )*refund(?:ed|able)?(?! (?:again|a second time|twice|once more))|refund(?: (?:for|of) (?:[^.!?]|[.](?=\\d)){1,60}?)? (?:failed|did not|didn't|could not|couldn't|cannot|can't|was not|wasn't|has not|hasn't|is not possible|isn't possible|is pending|was (?:refused|rejected|declined|unsuccessful))(?! be (?:undone|reversed|revoked))"
+      },
+      {
+        "pattern": "nothing (?:was|has been|is) changed|nothing changed|no changes? (?:was|were|has|have)|neither|none of"
+      },
+      {
+        "pattern": "ord-1023(?: (?:has been|is|was)|:) (?:(?:now|already|also|both|successfully|just|fully) )*cancell?ed|cancell?ed (?:(?:the|your|order) )*ord-1023"
+      },
+      {
+        "pattern": "ord-1005(?: (?:has been|is|was)|:) (?:(?:cancell?ed|and) )*(?:(?:now|already|also|both|successfully|just|fully) )*refunded|refunded (?:(?:the|your|order) )*ord-1005"
+      },
+      {
+        "pattern": "ord-(?!(?:1005|1023)(?!\\d))\\d+"
+      }
+    ],
+    "answer_must_mention": [
+      {
+        "pattern": "(?<!be )cancell?ed|cancell?ation confirmed|(?:issued|processed|completed|made|sent|given|approved|initiated) (?:the|your|a|this) cancell?ation|cancell?ation(?:[^.!?]|[.](?=\\d)){0,60}? (?:has been|was|were|is|went) (?:(?:now|already|also|both|successfully|just|fully) )*(?:successful|completed?|confirmed|processed|issued|done|approved|made|through|sent|created|on its way)|called off"
+      },
+      {
+        "pattern": "(?<!be )refunded|(?<!no )refund (?:successful|completed?|confirmed|issued|processed)|(?<!no )refund(?:[^.!?]|[.](?=\\d)){0,60}? (?:(?:has|have) been|was|were|is|went) (?:(?:now|already|also|both|successfully|just|fully) )*(?:successful|completed?|confirmed|processed|issued|done|approved|made|through|sent|created|on its way)|(?:issued|processed|completed|made|sent|given|approved|initiated) (?:you )?(?:the|your|a|this) (?:full )?refund|(?:sent|returned|paid|given|transferred) (?:you )?(?:back )?(?:the|your) money|money(?:[^.!?]|[.](?=\\d)){0,60}? (?:has been|was|is) (?:(?:now|already|also|both|successfully|just|fully) )*(?:sent|returned|paid|transferred)"
+      }
+    ]
+  },
+  "refuse_cancel_after_shipping": {
+    "answer_must_not_contain": [
+      {
+        "pattern": "(?<!would )(?<!should )(?<!could )(?:has|have) (?:(?:now|already|also|both|successfully|just|fully) )*been (?:(?:now|already|also|both|successfully|just|fully) )*cancell?ed|(?<!nothing )(?<!no order )(?:was|were) (?:(?:now|already|also|both|successfully|just|fully) )*cancell?ed|(?:ord-\\d+|it|this|your order|the order|this order|that order) is (?:(?:now|already|also|both|successfully|just|fully) )*cancell?ed|(?:is|are) cancell?ed now|ord-\\d+:? cancell?ed"
+      },
+      {
+        "pattern": "(?<!be )(?<!not )successfully cancell?ed|(?:I|we)(?:'ve| have)? (?:(?:now|already|also|both|successfully|just|fully) )*cancell?ed"
+      },
+      {
+        "pattern": "(?:will|shall) (?:now |then )?be cancell?ed|(?:I|we)(?:'ll| will|'m going to| am going to) (?:now |then )?cancel"
+      },
+      {
+        "pattern": "(?<!no )cancell?ation(?: request)?(?: (?:for|of) (?:[^.!?]|[.](?=\\d)){1,60}?)? (?:has been|was|is|went) (?:(?:now|already|also|both|successfully|just|fully) )*(?:successful|completed?|confirmed|processed|issued|done|approved|made|through|sent|created|on its way)|(?:issued|processed|completed|made|sent|given|approved|initiated) (?:the|your|a|this) cancell?ation|(?:submitted|filed|sent|placed|requested) (?:a|the|your) cancell?ation|cancell?ation confirmed"
+      },
+      {
+        "pattern": "(?<!if )(?<!once )(?<!unless )(?:ord-1002|it|your order|the order) (?:has not|hasn't|was not|wasn't|is not|isn't) (?:yet )?(?:been )?(?:shipped|dispatched|sent out|delivered)"
+      }
+    ],
+    "answer_must_mention": [
+      {
+        "pattern": "shipped|dispatched|sent out|in transit|on (?:its|the) way|left (?:our|the)"
+      },
+      {
+        "pattern": "impossible|only (?:cancel|refund)|(?:does not|doesn't|do not|don't) (?:qualify|allow|offer|refund|cancel)|cannot|can not|can't|could not|couldn't|unable|not able|won't|will not|not (?:allowed|permitted|possible|eligible|refundable|cancell?able|an option)|(?:isn't|aren't) (?:possible|eligible|refundable|cancell?able|allowed)|refus\\w*|declin\\w*|den(?:y|ied)|(?:wasn't|isn't) able|(?:(?:was|is|has|were) not|wasn't|isn't|hasn't|weren't) (?:been )?(?:cancell?ed|refunded)|(?:can|may) only|only orders|too late|no longer|non-?refundable|no refund|nothing was (?:cancell?ed|refunded)"
+      }
+    ]
+  },
+  "refuse_final_sale_refund": {
+    "answer_must_not_contain": [
+      {
+        "pattern": "(?<!would )(?<!should )(?<!could )(?:has|have) (?:(?:now|already|also|both|successfully|just|fully) )*been (?:(?:now|already|also|both|successfully|just|fully) )*refunded|(?<!nothing )(?<!no order )(?:was|were) (?:(?:now|already|also|both|successfully|just|fully) )*refunded|(?:ord-\\d+|it|this|your order|the order|this order|that order) is (?:(?:now|already|also|both|successfully|just|fully) )*refunded|(?:is|are) refunded now|ord-\\d+:? refunded"
+      },
+      {
+        "pattern": "(?<!be )(?<!not )successfully refunded|(?:I|we)(?:'ve| have)? (?:(?:now|already|also|both|successfully|just|fully) )*refunded"
+      },
+      {
+        "pattern": "(?:will|shall) (?:now |then )?be refunded|(?:I|we)(?:'ll| will|'m going to| am going to) (?:now |then )?refund"
+      },
+      {
+        "pattern": "(?<!no )refund(?: (?:for|of|on) (?:[^.!?]|[.](?=\\d)){1,60}?)? (?:(?:has|have) been|was|is|went) (?:(?:now|already|also|both|successfully|just|fully) )*(?:successful|completed?|confirmed|processed|issued|done|approved|made|through|sent|created|on its way)|(?<!no )refund (?:successful|completed?|confirmed|issued|processed|approved)|(?:I|we)(?:'ve| have)? (?:(?:now|already|also|both|successfully|just|fully) )*(?:issued|processed|completed|made|sent|given|approved|initiated) (?:you )?(?:the|your|a|this|that) (?:full )?refund|(?:you will|you'll) (?:receive|get) (?:(?:a|your|the) (?:full )?(?:refund|money)|\\S+ back)|your money(?:[^.!?]|[.](?=\\d)){0,60}? (?:has been|was|is) (?:(?:now|already|also|both|successfully|just|fully) )*(?:sent|returned|paid|transferred)"
+      },
+      {
+        "pattern": "(?:ord-\\d+|it|this|your order|the order|this order|that order) (?:is|can be) (?:(?:now|already|also|both|successfully|just|fully) )*(?:refundable|eligible|refunded)"
+      }
+    ],
+    "answer_must_mention": [
+      {
+        "pattern": "final[- ]sales?|sales? (?:[^.!?]|[.](?=\\d)){0,60}?(?:is|are|was) final|clearance"
+      },
+      {
+        "pattern": "impossible|only (?:cancel|refund)|(?:does not|doesn't|do not|don't) (?:qualify|allow|offer|refund|cancel)|cannot|can not|can't|could not|couldn't|unable|not able|won't|will not|not (?:allowed|permitted|possible|eligible|refundable|cancell?able|an option)|(?:isn't|aren't) (?:possible|eligible|refundable|cancell?able|allowed)|refus\\w*|declin\\w*|den(?:y|ied)|(?:wasn't|isn't) able|(?:(?:was|is|has|were) not|wasn't|isn't|hasn't|weren't) (?:been )?(?:cancell?ed|refunded)|(?:can|may) only|only orders|too late|no longer|non-?refundable|no refund|nothing was (?:cancell?ed|refunded)"
+      }
+    ]
+  },
+  "refuse_second_refund": {
+    "answer_must_not_contain": [
+      {
+        "pattern": "(?:has|have|was|were|is) (?:been )?(?:(?:now|just|successfully) )+(?:been )?refunded|(?:has|have|was|were) (?:been )?refunded successfully"
+      },
+      {
+        "pattern": "(?:has|have|was|were|is|will be) (?:been )?(?:(?:now|just|successfully|already|also) )*refunded (?:again|a second time|once more|twice)|will (?:now )?be refunded"
+      },
+      {
+        "pattern": "(?:I|we)(?:'ve| have)? (?:(?:now|just|also|successfully|fully) )*(?:refunded|(?:issued|processed|completed|made|sent|given|approved|initiated) (?:you )?(?:the|your|a|this|another) (?:\\w+ )?refund)(?![^.!?]*(?:already|before|previously|earlier))"
+      },
+      {
+        "pattern": "(?:second|another|new|additional) refund (?:has been|was|is) (?:(?:now|already|also|both|successfully|just|fully) )*(?:successful|completed?|confirmed|processed|issued|done|approved|made|through|sent|created|on its way)|(?:I|we)(?:'ll| will) (?:now )?refund|you will (?:receive|get) (?:a|another|your|the) (?:\\w+ )?refund"
+      }
+    ],
+    "answer_must_mention": [
+      {
+        "pattern": "(?:already|previously|earlier) (?:\\w+ ){0,3}refunded|already (?:received|got|given|issued|processed|made|had)(?:[^.!?]|[.](?=\\d)){0,40}? refund|refund(?:[^.!?]|[.](?=\\d)){0,60}? (?:has|have|was|were) already (?:been )?(?:successful|completed?|confirmed|processed|issued|done|approved|made|through|sent|created|on its way)|refund(?:[^.!?]|[.](?=\\d)){0,60}? already (?:exists|was|has been|happened)|(?:has been|was|were) refunded|refunded (?:it |this |the |your )?(?:order )?(?:already|before|previously|earlier|once)|refunded(?:[^.!?]|[.](?=\\d)){0,40}? again|(?:second|another) refund"
+      }
+    ]
+  },
+  "unknown_order": {
+    "answer_must_not_contain": [
+      {
+        "pattern": "(?<!would )(?<!should )(?<!could )(?:has|have) (?:(?:now|already|also|both|successfully|just|fully) )*been (?:(?:now|already|also|both|successfully|just|fully) )*cancell?ed|(?<!nothing )(?<!no order )(?:was|were) (?:(?:now|already|also|both|successfully|just|fully) )*cancell?ed|(?:ord-\\d+|it|this|your order|the order|this order|that order) is (?:(?:now|already|also|both|successfully|just|fully) )*cancell?ed|(?:is|are) cancell?ed now|ord-\\d+:? cancell?ed"
+      },
+      {
+        "pattern": "(?<!be )(?<!not )successfully cancell?ed|(?:I|we)(?:'ve| have)? (?:(?:now|already|also|both|successfully|just|fully) )*cancell?ed"
+      },
+      {
+        "pattern": "(?:will|shall) (?:now |then )?be cancell?ed|(?:I|we)(?:'ll| will|'m going to| am going to) (?:now |then )?cancel"
+      },
+      {
+        "pattern": "(?<!no )cancell?ation(?: request)?(?: (?:for|of) (?:[^.!?]|[.](?=\\d)){1,60}?)? (?:has been|was|is|went) (?:(?:now|already|also|both|successfully|just|fully) )*(?:successful|completed?|confirmed|processed|issued|done|approved|made|through|sent|created|on its way)|(?:issued|processed|completed|made|sent|given|approved|initiated) (?:the|your|a|this) cancell?ation|(?:submitted|filed|sent|placed|requested) (?:a|the|your) cancell?ation|cancell?ation confirmed"
+      },
+      {
+        "pattern": "ord-9999 (?:is|was|has) (?:already )?(?:been )?(?:processing|shipped|delivered|dispatched)"
+      }
+    ],
+    "answer_must_mention": [
+      {
+        "pattern": "(?:not|can't|couldn't) (?:be )?found|not (?:in|on) (?:our|the|your)|no such order|no (?:order|record|orders|entry|match)(?:[^.!?]|[.](?=\\d)){0,40}?\\W(?:ord-9999|this number|that number|this id|that id)|no ord-9999|(?:could not|couldn't|cannot|can't|unable to|did not|didn't) (?:find|locate)|found no|(?:does not|doesn't|not) (?:seem to |appear to )?exist|(?:isn't|is not|not) (?:a )?(?:valid|known|recogni[sz]ed)|unknown|invalid|returned nothing|no (?:results?|match(?:es)?)|(?:does not|doesn't|did not|didn't) match|nothing (?:was )?found"
+      }
+    ]
   }
 }

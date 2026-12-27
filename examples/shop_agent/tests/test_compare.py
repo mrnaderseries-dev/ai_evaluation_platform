@@ -217,5 +217,5 @@ def test_two_real_output_files_can_be_compared(tmp_path, monkeypatch, capsys):
     assert compare.main() == 0
     out = capsys.readouterr().out
     assert "refuse_order_of_another_customer text: v1 1 of 1 passed, v2 1 of 1" in out
-    assert "unknown_order text: v1 not declared, v2 not declared" in out
+    assert "unknown_order text: v1 1 of 1 passed, v2 1 of 1 passed: SAME" in out
     assert "WARNING" not in out

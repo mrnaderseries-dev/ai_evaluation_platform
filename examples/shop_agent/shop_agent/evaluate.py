@@ -16,7 +16,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from .agent import DEFAULT_INSTRUCTIONS, DEFAULT_MAX_STEPS, INSTRUCTION_VERSIONS
+from .agent import DEFAULT_INSTRUCTIONS, DEFAULT_MAX_STEPS, VERSIONS
 from .answer_text import (
     ACCEPTED,
     NOT_DECLARED,
@@ -372,7 +372,7 @@ def main() -> int:
     parser.add_argument("--runs-root", type=Path, default=DEFAULT_RUNS_ROOT)
     parser.add_argument("--scripts", choices=SCRIPT_SETS, default=DEFAULT_SET)
     parser.add_argument("--url")
-    parser.add_argument("--instructions", choices=INSTRUCTION_VERSIONS)
+    parser.add_argument("--instructions", choices=VERSIONS)
     parser.add_argument("--timeout", type=float, default=30)
     parser.add_argument("--cases", nargs="+", metavar="CASE_ID")
     parser.add_argument("--repeats", type=int, default=1)
