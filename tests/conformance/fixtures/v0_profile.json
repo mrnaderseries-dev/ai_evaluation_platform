@@ -1,0 +1,23 @@
+{
+  "agent_id": "opaque-agent",
+  "agent_version": "0.1.0",
+  "profile_version": "0.1.0",
+  "adapter_version": "0.1.0",
+  "visibility_level": "V0",
+  "capabilities": {
+    "tools": "UNKNOWN",
+    "retrieval": "UNKNOWN",
+    "planning": "UNKNOWN",
+    "memory": "UNKNOWN",
+    "multi_turn": "NO",
+    "multi_agent": "NO"
+  },
+  "tools": [],
+  "required_tools": [],
+  "limits": {
+    "max_steps": 10,
+    "max_time_seconds": 60
+  },
+  "registered_event_types": [],
+  "fixed_settings": {}
+}

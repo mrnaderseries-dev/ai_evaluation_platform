@@ -1,0 +1,37 @@
+{
+  "agent_id": "demo-agent",
+  "agent_version": "1.0.0",
+  "profile_version": "1.0.1",
+  "adapter_version": "1.0.0",
+  "visibility_level": "V3",
+  "capabilities": {
+    "tools": "YES",
+    "retrieval": "YES",
+    "planning": "YES",
+    "memory": "YES",
+    "multi_turn": "NO",
+    "multi_agent": "NO"
+  },
+  "tools": [
+    {
+      "name": "search_docs",
+      "purpose_group": "search",
+      "trust_level": "high",
+      "max_age_seconds": 3600
+    }
+  ],
+  "required_tools": [
+    {
+      "name": "search_docs",
+      "condition": "always"
+    }
+  ],
+  "limits": {
+    "max_steps": 20,
+    "max_time_seconds": 60,
+    "max_events": 100,
+    "max_payload_bytes": 65536
+  },
+  "registered_event_types": [],
+  "fixed_settings": {}
+}
