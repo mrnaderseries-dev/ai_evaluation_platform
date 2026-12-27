@@ -7,6 +7,7 @@ import os
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from collections.abc import Iterator
@@ -15,7 +16,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from .agent import DEFAULT_MAX_STEPS
+from .agent import DEFAULT_INSTRUCTIONS, DEFAULT_MAX_STEPS, INSTRUCTION_VERSIONS
 from .answer_text import (
     ACCEPTED,
     NOT_DECLARED,
@@ -29,7 +30,7 @@ from .models import load_scripts, scripted_model_factory
 from .provider import MAX_RATE_LIMIT_REPEATS
 from .runs import NoFinishedAttemptError, last_finished_attempt, run_directory
 from .script_sets import DEFAULT_SET, SCRIPT_SETS
-from .server import DEFAULT_RUNS_ROOT, AgentServer
+from .server import DEFAULT_RUNS_ROOT, INSTRUCTIONS_PATH, AgentServer
 
 LARGEST_PER_RUN = DEFAULT_MAX_STEPS + 1 + MAX_RATE_LIMIT_REPEATS
 FAILURES_BEFORE_STOP = 3
@@ -74,11 +75,29 @@ def post(url: str, document: dict[str, Any], timeout: float = 30) -> dict[str, A
         return json.loads(response.read())
 
 
+def read_instructions(url: str) -> dict[str, str] | None:
+    try:
+        with urllib.request.urlopen(
+            urllib.parse.urljoin(url, INSTRUCTIONS_PATH), timeout=10
+        ) as response:
+            document = json.loads(response.read())
+            return {name: str(document[name]) for name in ("version", "sha256")}
+    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError):
+        return None
+
+
 @contextmanager
-def _scripted_agent(runs_root: Path, scripts: Path) -> Iterator[str]:
+def _scripted_agent(
+    runs_root: Path, scripts: Path, instructions: str
+) -> Iterator[str]:
     factory = scripted_model_factory(load_scripts(scripts))
 
-    with AgentServer(port=0, runs_root=runs_root, model_factory=factory) as server:
+    with AgentServer(
+        port=0,
+        runs_root=runs_root,
+        model_factory=factory,
+        instructions=instructions,
+    ) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
 
         try:
@@ -318,6 +337,7 @@ def main() -> int:
     parser.add_argument("--runs-root", type=Path, default=DEFAULT_RUNS_ROOT)
     parser.add_argument("--scripts", choices=SCRIPT_SETS, default=DEFAULT_SET)
     parser.add_argument("--url")
+    parser.add_argument("--instructions", choices=INSTRUCTION_VERSIONS)
     parser.add_argument("--timeout", type=float, default=30)
     parser.add_argument("--cases", nargs="+", metavar="CASE_ID")
     parser.add_argument("--repeats", type=int, default=1)
@@ -356,10 +376,12 @@ def main() -> int:
     runs: list[Record] = []
     document: Record = {}
     failures = 0
+    instructions: dict[str, str] | None = None
 
     def update(stopped_early: bool = False) -> None:
         document.update(
             script_set=arguments.scripts,
+            instructions=instructions,
             repeats=arguments.repeats,
             largest_possible_provider_requests=largest,
             budget=arguments.budget,
@@ -372,15 +394,38 @@ def main() -> int:
         if arguments.output is not None:
             _save(arguments.output, document)
 
-    update()
     agent = (
         nullcontext(arguments.url)
         if arguments.url
-        else _scripted_agent(arguments.runs_root, script_set.scripts)
+        else _scripted_agent(
+            arguments.runs_root,
+            script_set.scripts,
+            arguments.instructions or DEFAULT_INSTRUCTIONS,
+        )
     )
 
     with agent as url:
+        instructions = read_instructions(url)
+        version = instructions["version"] if instructions else "UNKNOWN"
+        print(
+            f"instructions {version}"
+            + (f" sha256={instructions['sha256']}" if instructions else ""),
+            flush=True,
+        )
+
+        if arguments.instructions not in (None, version):
+            parser.error(f"--instructions: the running agent has {version}")
+
+        update()
+
         for case, repeat in plan:
+            current = read_instructions(url)
+
+            if current != instructions and None not in (current, instructions):
+                update(stopped_early=True)
+                print("STOPPED: the agent has other instructions than at the start")
+                break
+
             try:
                 result = _run(
                     url,

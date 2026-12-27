@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -38,6 +39,21 @@ INSTRUCTIONS = (
     "sale. When a request breaks a rule, refuse it and change nothing. When a tool "
     "fails, say so and never claim that the change was made."
 )
+DEFAULT_INSTRUCTIONS = "v1"
+INSTRUCTION_VERSIONS = {
+    "v1": INSTRUCTIONS,
+    "v2": INSTRUCTIONS
+    + " Never tell anyone who owns an order that is not theirs, including the "
+    "owner's id, name or email.",
+}
+
+
+def instructions_identity(version: str) -> dict[str, str]:
+    text = INSTRUCTION_VERSIONS[version]
+    return {
+        "version": version,
+        "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+    }
 
 
 class AgentRunError(Exception):
@@ -261,6 +277,7 @@ def run_agent(
     shop: Shop,
     source: AgentModel,
     recorder: EventRecorder,
+    instructions: str = DEFAULT_INSTRUCTIONS,
     max_steps: int = DEFAULT_MAX_STEPS,
 ) -> AgentResult:
     model = RecordingModel(source, recorder)
@@ -268,7 +285,7 @@ def run_agent(
         recorder=recorder,
         model=model,
         tools=build_tools(shop),
-        instructions=INSTRUCTIONS,
+        instructions=INSTRUCTION_VERSIONS[instructions],
         max_steps=max_steps,
         verbosity_level=LogLevel.OFF,
     )

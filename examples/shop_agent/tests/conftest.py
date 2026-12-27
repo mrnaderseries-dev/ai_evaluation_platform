@@ -25,8 +25,10 @@ class Client:
 
 
 @contextmanager
-def running_server(root, model_factory=None):
-    with AgentServer(port=0, runs_root=root, model_factory=model_factory) as server:
+def running_server(root, model_factory=None, **options):
+    with AgentServer(
+        port=0, runs_root=root, model_factory=model_factory, **options
+    ) as server:
         thread = threading.Thread(
             target=server.serve_forever, args=(0.02,), daemon=True
         )
