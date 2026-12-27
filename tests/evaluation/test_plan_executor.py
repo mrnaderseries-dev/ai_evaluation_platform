@@ -482,8 +482,10 @@ def test_the_default_deployment_reports_what_it_cannot_measure() -> None:
     report = capability_report(default_evaluators())
 
     assert report.available == {
+        "answer_text",
         "citation",
         "exact_match",
+        "expected_actions",
         "latency",
         "retrieval",
         "tool_usage",

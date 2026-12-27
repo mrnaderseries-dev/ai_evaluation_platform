@@ -30,9 +30,11 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 
+from .evaluators.answer_text import AnswerTextEvaluator
 from .evaluators.citation import CitationEvaluator
 from .evaluators.claim_support import ClaimSupportEvaluator
 from .evaluators.exact_match import ExactMatchEvaluator
+from .evaluators.expected_actions import ExpectedActionsEvaluator
 from .evaluators.groundedness import GroundednessEvaluator
 from .evaluators.latency import LatencyEvaluator
 from .evaluators.retrieval import RetrievalEvaluator
@@ -51,6 +53,8 @@ EVALUATOR_TYPES: tuple[type[Evaluator], ...] = (
     SemanticSimilarityEvaluator,
     GroundednessEvaluator,
     ClaimSupportEvaluator,
+    ExpectedActionsEvaluator,
+    AnswerTextEvaluator,
 )
 
 #: Exactly the ``metric_name`` values an ``EvaluationResult`` row can carry.

@@ -44,6 +44,8 @@ One codebase, independent processes. Each is a console script and builds only it
 | `ai-eval-platform-tenancy-admin` | tenant creation and legacy ownership attestation CLI |
 | `ai-eval-platform-input-retention` | removes stored input text older than `--older-than-days` and keeps its SHA-256; dry run unless `--apply`; nothing starts it automatically |
 | `ai-eval-platform-gap-report` | read-only list of one tenant's most frequent refusals and coverage gaps |
+| `ai-eval-platform-import-dataset` | stores one finalized dataset version of one tenant from a JSON file; never overwrites; `data_class` and `quality_status` must come from the file or an option |
+| `ai-eval-platform-store-profile` | stores one agent profile version of one tenant from a JSON file; never overwrites |
 
 Exit codes: 0 clean shutdown, 2 invalid configuration, 1 runtime failure.
 

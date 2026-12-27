@@ -22,6 +22,8 @@ KNOWN_METRICS = {
     "semantic_similarity",
     "groundedness",
     "claim_support",
+    "expected_actions",
+    "answer_text",
 }
 
 

@@ -231,15 +231,18 @@ def test_old_cases_load_as_before():
     assert (loaded.expected_actions, loaded.answer_text) == (None, None)
 
 
-def test_the_manifest_is_its_own_and_the_default_set_keeps_its_hash():
+def test_the_manifest_is_its_own_and_the_other_default_evaluators_keep_their_hash():
     manifest = manifest_for(ExpectedActionsEvaluator())
     assert manifest.metric_name == "expected_actions"
     assert manifest.implementation_version == "expected_actions/1"
     assert manifest.engine_kind == "deterministic"
-    names = {evaluator.metric_name for evaluator in default_evaluators()}
-    assert not names & {"expected_actions", "answer_text"}
-    assert not {t.metric_name for t in EVALUATOR_TYPES} & {"expected_actions", "answer_text"}
-    hashes = evaluator_set({e.metric_name: manifest_for(e) for e in default_evaluators()})
+    new = {"expected_actions", "answer_text"}
+    assert new <= {evaluator.metric_name for evaluator in default_evaluators()}
+    assert new <= {t.metric_name for t in EVALUATOR_TYPES}
+    hashes = evaluator_set(
+        {e.metric_name: manifest_for(e) for e in default_evaluators() if e.metric_name not in new}
+    )
+    assert len(hashes) == 5
     assert evaluator_set_hash(hashes) == DEFAULT_SET_HASH
 
 

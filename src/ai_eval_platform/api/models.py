@@ -3,7 +3,12 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from ai_eval_platform.planning.requested_metrics import (
+    REQUESTED_METRICS_KEY,
+    checked_metrics,
+)
 
 
 class AgentVersionRegistration(BaseModel):
@@ -14,6 +19,8 @@ class AgentVersionRegistration(BaseModel):
     ``agent_type`` and ``capabilities`` are the documented ``agents.metadata``
     keys the planner reads; they are optional because a registration that only
     adds a version to an existing agent does not have to repeat them.
+    ``requested_metrics`` lists the metrics an evaluation of this version must
+    measure. It is stored under the same name in the version's ``config``.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -25,10 +32,31 @@ class AgentVersionRegistration(BaseModel):
     agent_type: str | None = None
     capabilities: list[str] = []
     config: dict[str, Any] = {}
+    requested_metrics: list[str] | None = None
     prompt_version: str | None = Field(default=None, max_length=100)
     model_provider: str | None = Field(default=None, max_length=100)
     model_name: str | None = Field(default=None, max_length=255)
     parent_version_id: str | None = Field(default=None, max_length=64)
+
+    @field_validator("requested_metrics")
+    @classmethod
+    def _known_metrics(cls, value: list[str] | None) -> list[str] | None:
+        return None if value is None else list(checked_metrics(value))
+
+    @field_validator("config")
+    @classmethod
+    def _one_place_for_the_metrics(cls, value: dict[str, Any]) -> dict[str, Any]:
+        if REQUESTED_METRICS_KEY in value:
+            raise ValueError(
+                f"config must not contain {REQUESTED_METRICS_KEY}; "
+                "send it as its own field"
+            )
+        return value
+
+    def stored_config(self) -> dict[str, Any]:
+        if self.requested_metrics is None:
+            return dict(self.config)
+        return {**self.config, REQUESTED_METRICS_KEY: self.requested_metrics}
 
 
 class AgentVersionRegistered(BaseModel):

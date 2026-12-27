@@ -33,7 +33,10 @@ from ai_eval_platform.policy.rule_catalog import (
 OUT_OF_RANGE = PolicyRuleId.MEASUREMENT_OUT_OF_RANGE
 OOR_REASON = "precondition_unmet:out_of_range_measurement"
 SCORE_METRICS = frozenset(
-    {"citation", "exact_match", "groundedness", "retrieval", "semantic_similarity", "tool_usage"}
+    {
+        "answer_text", "citation", "exact_match", "expected_actions", "groundedness", "retrieval",
+        "semantic_similarity", "tool_usage",
+    }
 )
 
 

@@ -50,6 +50,7 @@ from ai_eval_platform.planning.domain import (
     EvaluationPlan,
 )
 from ai_eval_platform.planning.planner import EvaluationPlanner, PlanRequest
+from ai_eval_platform.planning.requested_metrics import agent_settings, stored_metrics
 from ai_eval_platform.planning.strategies import AgenticRAGStrategy, StrategyRegistry
 from ai_eval_platform.policy.engine import (
     DEFAULT_RULES,
@@ -144,7 +145,7 @@ def _snapshot(row: AgentVersion, artifacts: Mapping[str, str]) -> AgentVersionSn
         prompt_version=row.prompt_version,
         model_provider=row.model_provider,
         model_name=row.model_name,
-        config=dict(row.config or {}),
+        config=agent_settings(row.config),
         declared_changes={},
         artifact_fingerprints=dict(artifacts),
     )
@@ -306,6 +307,15 @@ class ApiTriggerService:
                 agent_version_id
             )
             target_snapshot = _snapshot(target, artifacts)
+
+            try:
+                requested = stored_metrics(target.config)
+            except ValueError as error:
+                raise TriggerNotReady(
+                    f"The stored metric list is not usable: {error}.",
+                    RefusalCode.METRIC_NOT_AVAILABLE,
+                ) from None
+
             declared_parent_id = target.parent_version_id
             parent = None
             parent_artifacts: dict[str, str] = {}
@@ -394,6 +404,7 @@ class ApiTriggerService:
                     agent_id=agent_id,
                     agent_type=agent_type,
                     capabilities=declared_capabilities,
+                    requested_metrics=requested,
                 ),
                 changes=changes,
                 datasets=datasets,

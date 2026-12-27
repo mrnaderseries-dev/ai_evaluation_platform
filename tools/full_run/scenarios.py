@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import json
 import subprocess
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import func, select
@@ -12,6 +14,7 @@ from sqlalchemy import func, select
 from ai_eval_platform.evaluation.manifest import content_hash
 from ai_eval_platform.storage.models import (
     CoverageGapOccurrence,
+    EvaluationCase,
     EvaluationResult,
     EvaluationRun,
     Event,
@@ -21,13 +24,34 @@ from ai_eval_platform.storage.models import (
 )
 
 from .faults import FaultProxy, HoldOnce, broken_second_event, slow_for, unchanged, without_second_event
-from .setup import SHOP_AGENT, Stack, add_dataset, add_profile, add_tenant, child_environment, shop_cases, wait_for
+from .setup import (
+    EXPORTED_METRICS,
+    EXPORTED_SETS,
+    LISTED_METRICS,
+    SHOP_AGENT,
+    Source,
+    Stack,
+    add_dataset,
+    add_profile,
+    add_tenant,
+    cases_without_answer_text,
+    child_environment,
+    default_sources,
+    export_cases,
+    exported_sources,
+    shop_cases,
+    shop_profile,
+    wait_for,
+    with_every_answer_text,
+    with_scripted_answers,
+    without_one_answer_text,
+)
 
 FINISHED = ("completed", "failed")
 FAULT_CASE = 3
 STOP_AFTER_RUNS = 3
 HELD_REQUEST = 14
-JOB_SECONDS = 400
+JOB_SECONDS = 900
 
 
 @dataclass
@@ -37,6 +61,7 @@ class Report:
     states: dict[str, dict[str, Any]] = field(default_factory=dict)
     notes: dict[str, Any] = field(default_factory=dict)
     problems: list[str] = field(default_factory=list)
+    expected_measurements: int = field(default_factory=lambda: 2 * len(shop_cases()))
 
     def expect(self, condition: bool, message: str) -> None:
         if not condition:
@@ -127,7 +152,7 @@ class Prepared:
             with self.stack.session() as session:
                 row = session.get(PersistedPlanExecution, execution_id)
                 if row.status == "completed":
-                    return bool(session.scalar(select(func.count()).select_from(PolicyDecision)))
+                    return row.error_type is not None or bool(session.scalar(select(func.count()).select_from(PolicyDecision)))
                 return row.status == "failed" and row.attempt_count >= row.max_attempts
 
         wait_for("The end of the job", ended, seconds=JOB_SECONDS, pause=0.2)
@@ -136,18 +161,44 @@ class Prepared:
         return snapshot(self.stack, self.api, execution_id)
 
 
-def _shop_verdicts(stack: Stack, python: str) -> dict[str, int]:
-    names = {case["question"]: case["case_id"] for case in shop_cases()}
+class PreparedFromFile(Prepared):
+    def __init__(self, stack: Stack, agent_url: str, cases: Path, metrics: tuple[str, ...]) -> None:
+        self.stack = stack
+        self.agent_url = agent_url
+        with stack.session() as session:
+            tenant_id = add_tenant(session)
+        self.imported = stack.command(
+            "import_dataset", "--tenant-id", tenant_id, "--file", str(cases), "--version", "1",
+            "--quality-status", "validated", "--evidence", "docs/reports/shop_agent_v2.md",
+            "--covers-requirement", *(() if metrics == LISTED_METRICS else ("answer_correctness",)), *LISTED_METRICS,
+            "--covers-metric", *metrics,
+        )
+        self.api = stack.start_api(agent_url, tenant_id)
+        self.baseline = self.api.register("1", None, metrics)
+        self.candidate = self.api.register("2", self.baseline, metrics)
+        profile = stack.output / "profile.json"
+        profile.write_text(
+            json.dumps(shop_profile("1", "ISOLATED_COPY").model_dump(mode="json", exclude_none=True)), encoding="utf-8"
+        )
+        for version_id in (self.baseline, self.candidate):
+            stack.command(
+                "store_profile", "--tenant-id", tenant_id, "--agent-version-id", version_id, "--file", str(profile)
+            )
+
+
+def _shop_verdicts(stack: Stack, python: str, names: dict[str, Source]) -> dict[str, int]:
     with stack.session() as session:
         pairs = [
             (names[event.payload["input_text"]], event.run_id)
             for event in session.scalars(select(Event).where(Event.event_type == "run_started"))
         ]
 
-    def verdict(pair: tuple[str, str]) -> str:
+    def verdict(pair: tuple[Source, str]) -> str:
+        source, run_id = pair
         done = subprocess.run(
-            [python, "-m", "shop_agent.checker", "--case", pair[0], "--run-id", pair[1],
-             "--runs-root", str(stack.runs_root)],
+            [python, "-m", "shop_agent.checker", "--case", source.case_id, "--run-id", run_id,
+             "--runs-root", str(stack.runs_of(source.script_set)),
+             *(() if source.script_set is None else ("--scripts", source.script_set))],
             cwd=SHOP_AGENT, env=child_environment(PYTHONDONTWRITEBYTECODE="1"),
             capture_output=True, text=True, timeout=60,
         )
@@ -160,9 +211,10 @@ def _shop_verdicts(stack: Stack, python: str) -> dict[str, int]:
 def _measurements(stack: Stack, baseline: str) -> tuple[dict[str, Any], list[Any]]:
     with stack.session() as session:
         versions = dict(session.execute(select(EvaluationRun.evaluation_run_id, EvaluationRun.agent_version_id)).all())
+        names = dict(session.execute(select(EvaluationCase.case_id, EvaluationCase.external_case_id)).all())
         results = sorted(
             ("baseline" if versions[row.evaluation_run_id] == baseline else "candidate",
-             row.case_id, row.metric_name, str((row.metrics or {}).get("status")), str(row.score), str(row.passed))
+             names[row.case_id], row.metric_name, str((row.metrics or {}).get("status")), str(row.score), str(row.passed))
             for row in session.scalars(select(EvaluationResult))
         )
         events = sorted(
@@ -189,7 +241,7 @@ def complete(stack: Stack, report: Report) -> None:
     state = report.states["end"] = prepared.snapshot(execution_id)
     summary, measured = _measurements(stack, prepared.baseline)
     report.notes.update(summary)
-    report.notes["shop database verdicts"] = _shop_verdicts(stack, str(stack._agent_python))
+    report.notes["shop database verdicts"] = _shop_verdicts(stack, str(stack._agent_python), default_sources())
     report.notes["comparisons over the API"] = len(
         prepared.api.call("GET", f"/evaluations/{execution_id}/comparisons")[1]
     )
@@ -202,6 +254,99 @@ def complete(stack: Stack, report: Report) -> None:
     report.expect(state["measured_cases_behind_the_job"] == both, "not every case was measured")
     report.expect(len(state["decisions"]) == 1, "there is not exactly one decision")
     report.expect(report.notes["shop database verdicts"] == {"ACCEPTED": both}, "a shop database is wrong")
+
+
+def expected_decision(cases: Path) -> tuple[str, str] | None:
+    missing = len(cases_without_answer_text(cases))
+    if missing == len(json.loads(cases.read_text(encoding="utf-8"))["cases"]):
+        return None
+    return ("inconclusive", "measurement_success_ratio_insufficient") if missing else (
+        "allowed", "all_requirements_satisfied"
+    )
+
+
+def _exported(
+    stack: Stack, report: Report, metrics: tuple[str, ...], name: str = "",
+    prepare: Callable[[Path, Path], Path] | None = None,
+) -> tuple[dict[str, Any], Path]:
+    sources = exported_sources()
+    urls = {name: stack.start_agent(name)[1] for name in EXPORTED_SETS}
+    cases = export_cases(stack._agent_python, stack.output / "cases-for-platform.json")
+    if prepare is not None:
+        cases = prepare(cases, stack.output / name)
+    runs = 2 * len(sources)
+    report.expected_measurements = runs * len(metrics)
+    with FaultProxy({question: urls[source.script_set] for question, source in sources.items()}) as proxy:
+        prepared = PreparedFromFile(stack, proxy.url, cases, metrics)
+        execution_id = prepared.job()
+        stack.start_worker(proxy.url)
+        prepared.finished(execution_id)
+        report.notes["agent requests"] = proxy.requests
+        state = report.states["end"] = prepared.snapshot(execution_id)
+    summary, (results, _events) = _measurements(stack, prepared.baseline)
+    report.notes.update(summary)
+    report.notes["not measured"] = _by_metric(results, "unavailable")
+    report.notes["failed"] = _by_metric([row for row in results if row[5] == "False"], "success")
+    report.notes["shop database verdicts"] = _shop_verdicts(stack, str(stack._agent_python), sources)
+    report.expect(report.notes["agent requests"] == runs, "the agent was not asked once for each case and version")
+    report.expect(state["runs"] == {"completed COMPLETED COMPLETE": runs}, "not every run is complete")
+    report.expect(report.notes["shop database verdicts"] == {"ACCEPTED": runs}, "a shop database is wrong")
+    report.expect({row[2] for row in results} == set(metrics), "other metrics than the listed ones were measured")
+    missing = sorted(cases_without_answer_text(cases))
+    for side in ("baseline", "candidate"):
+        found = report.notes["not measured"].get(f"{side} answer_text", [])
+        report.expect(found == missing, f"{side}: answer_text is not missing exactly where the file declares none")
+    return state, cases
+
+
+def _decided_by_the_file(report: Report, state: dict[str, Any], cases: Path) -> None:
+    expected = expected_decision(cases)
+    report.notes["expected from the file"] = expected
+    report.expect(
+        [(item["outcome"], item["rule"]) for item in state["decisions"]] == ([] if expected is None else [expected]),
+        "the decision does not follow from the answer_text declarations in the file",
+    )
+
+
+def _by_metric(results: list[Any], wanted: str) -> dict[str, list[str]]:
+    found: dict[str, list[str]] = {}
+    for side, case, metric, status, _score, _passed in results:
+        if status == wanted:
+            found.setdefault(f"{side} {metric}", []).append(case)
+    return found
+
+
+def exported_cases(stack: Stack, report: Report) -> None:
+    state, _cases = _exported(stack, report, EXPORTED_METRICS)
+    report.expect(state["decisions"] == [], "a decision exists although exact_match was never measured")
+    report.expect([(job["status"], job["attempts"]) for job in state["jobs"]] == [("completed", 0)],
+                  "the job did not end after its first attempt")
+    report.expect("unmeasured:exact_match" in state["jobs"][0]["error"], "the job does not name exact_match")
+
+
+def exported_cases_with_answers(stack: Stack, report: Report) -> None:
+    state, cases = _exported(stack, report, EXPORTED_METRICS, "cases-with-answers.json", with_scripted_answers)
+    _decided_by_the_file(report, state, cases)
+
+
+def exported_cases_listed_metrics(stack: Stack, report: Report) -> None:
+    state, cases = _exported(stack, report, LISTED_METRICS)
+    _decided_by_the_file(report, state, cases)
+
+
+def exported_cases_all_declared(stack: Stack, report: Report) -> None:
+    state, cases = _exported(stack, report, LISTED_METRICS, "cases-all-declared.json", with_every_answer_text)
+    report.expect(expected_decision(cases) == ("allowed", "all_requirements_satisfied"), "a declaration is missing")
+    _decided_by_the_file(report, state, cases)
+
+
+def exported_cases_one_undeclared(stack: Stack, report: Report) -> None:
+    def prepare(source: Path, path: Path) -> Path:
+        return without_one_answer_text(with_every_answer_text(source, path), path)
+
+    state, cases = _exported(stack, report, LISTED_METRICS, "cases-one-undeclared.json", prepare)
+    report.expect(len(cases_without_answer_text(cases)) == 1, "not exactly one declaration is missing")
+    _decided_by_the_file(report, state, cases)
 
 
 def _no_decision(report: Report, state: dict[str, Any]) -> None:
@@ -315,6 +460,19 @@ def write_handling_missing(stack: Stack, report: Report) -> None:
 
 SCENARIOS: dict[str, tuple[str, Callable[[Stack, Report], None]]] = {
     "complete": ("Complete run", complete),
+    "exported_cases": ("The 22 exported cases, unchanged", exported_cases),
+    "exported_cases_with_answers": (
+        "The 22 exported cases with the scripted answers as expected answers", exported_cases_with_answers,
+    ),
+    "exported_cases_listed_metrics": (
+        "The 22 exported cases, unchanged, without exact_match in the list", exported_cases_listed_metrics,
+    ),
+    "exported_cases_all_declared": (
+        "The same, with an answer_text added where the file has none", exported_cases_all_declared,
+    ),
+    "exported_cases_one_undeclared": (
+        "The same, with the answer_text of one case removed", exported_cases_one_undeclared,
+    ),
     "agent_stopped": ("Agent stopped during the job", agent_stopped),
     "agent_slow": ("Agent slower than the timeout for one case", agent_slow),
     "worker_killed": ("Worker killed while a request was open", worker_killed),
@@ -333,7 +491,6 @@ def run_scenario(name: str, stack: Stack) -> Report:
         report.problems.append(f"{type(error).__name__}: {error}")
     finally:
         stack.close()
-    expected = 2 * len(shop_cases())
     for label, state in report.states.items():
-        report.expect(not allowed_without_data(state, expected), f"ALLOWED with missing data: {label}")
+        report.expect(not allowed_without_data(state, report.expected_measurements), f"ALLOWED with missing data: {label}")
     return report

@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import json
+import sys
 import threading
 import urllib.request
+from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
 from tools.full_run import run, setup
 from tools.full_run.faults import FaultProxy, HoldOnce, broken_second_event, without_second_event
-from tools.full_run.scenarios import allowed_without_data
+from tools.full_run.scenarios import SCENARIOS, allowed_without_data, expected_decision
 
 EVENTS = [{"sequence_number": number, "payload": {"n": number}} for number in (1, 2, 3)]
 
@@ -106,4 +108,80 @@ def test_an_output_folder_inside_the_repository_or_with_content_is_refused(tmp_p
 
 
 def test_the_container_name_cannot_be_one_of_the_owners():
-    assert setup.CONTAINER_PREFIX.startswith("aep-5d-") and setup.OWNER_PORT == 8765
+    assert setup.CONTAINER_PREFIX.startswith("aep-5f-") and setup.OWNER_PORT == 8765
+
+
+def test_the_exported_file_is_used_as_the_exporter_wrote_it(tmp_path):
+    path = setup.export_cases(sys.executable, tmp_path / "cases.json")
+    document = json.loads(path.read_text(encoding="utf-8"))
+    assert len(document["cases"]) == 22
+    assert all(case["expected_answer"] is None for case in document["cases"])
+    sources = setup.exported_sources()
+    assert Counter(source.script_set for source in sources.values()) == {"default": 10, "hard": 12}
+    assert {question: source.case_id for question, source in sources.items()} == {
+        case["question"]: case["external_case_id"] for case in document["cases"]
+    }
+
+
+def test_the_second_file_differs_only_in_the_scripted_answers(tmp_path):
+    path = setup.export_cases(sys.executable, tmp_path / "cases.json")
+    before = json.loads(path.read_text(encoding="utf-8"))
+    after = json.loads(setup.with_scripted_answers(path, tmp_path / "answers.json").read_text(encoding="utf-8"))
+    answers = [case.pop("expected_answer") for case in after["cases"]]
+    assert all(isinstance(answer, str) and answer for answer in answers)
+    for case in before["cases"]:
+        del case["expected_answer"]
+    assert after == before
+
+
+def test_a_question_goes_to_the_agent_of_its_set(agent):
+    with FaultProxy(agent) as other:
+        with FaultProxy({"q": agent, "r": other.url}) as proxy:
+            assert _ask(proxy.url, "q")["events"] == EVENTS
+            assert other.requests == 0
+            assert _ask(proxy.url, "r")["events"] == EVENTS
+            assert other.requests == 1
+
+
+def test_the_exported_scenarios_are_part_of_the_command():
+    assert {
+        "exported_cases", "exported_cases_with_answers", "exported_cases_listed_metrics",
+        "exported_cases_all_declared", "exported_cases_one_undeclared",
+    } <= set(SCENARIOS)
+
+
+def exported_file(path, *criteria):
+    path.write_text(json.dumps({"cases": [
+        {"external_case_id": str(number), "question": str(number), "expected_answer": None,
+         "metadata": {"evaluation_criteria": names}}
+        for number, names in enumerate(criteria)
+    ]}), encoding="utf-8")
+    return path
+
+
+ANSWER, NOTHING = {"answer_text": {"must_mention": ["x"]}}, {}
+
+
+@pytest.mark.parametrize(("criteria", "missing", "decision"), [
+    ((ANSWER, ANSWER), [], ("allowed", "all_requirements_satisfied")),
+    ((ANSWER, NOTHING), ["1"], ("inconclusive", "measurement_success_ratio_insufficient")),
+    ((NOTHING, NOTHING), ["0", "1"], None),
+])
+def test_the_expected_result_comes_from_the_declarations_in_the_file(tmp_path, criteria, missing, decision):
+    path = exported_file(tmp_path / "cases.json", *criteria)
+    assert setup.cases_without_answer_text(path) == missing
+    assert expected_decision(path) == decision
+
+
+def test_a_file_can_be_completed_or_lose_one_declaration(tmp_path):
+    path = setup.export_cases(sys.executable, tmp_path / "cases.json")
+    complete = setup.with_every_answer_text(path, tmp_path / "complete.json")
+    assert setup.cases_without_answer_text(complete) == []
+    before, after = (
+        {case["external_case_id"]: case for case in json.loads(item.read_text(encoding="utf-8"))["cases"]}
+        for item in (path, complete)
+    )
+    missing = setup.cases_without_answer_text(path)
+    assert all(after[name] == before[name] for name in before if name not in missing)
+    reduced = setup.without_one_answer_text(complete, tmp_path / "reduced.json")
+    assert len(setup.cases_without_answer_text(reduced)) == 1

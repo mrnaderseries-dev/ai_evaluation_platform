@@ -45,6 +45,10 @@ from ai_eval_platform.planning.artifact_registry import (
     content_fingerprint,
     record_version_artifacts,
 )
+from ai_eval_platform.planning.requested_metrics import (
+    REQUESTED_METRICS_KEY,
+    agent_settings,
+)
 from ai_eval_platform.release.domain import (
     EvidenceReference,
     compute_snapshot_hash,
@@ -205,7 +209,7 @@ def register_agent_version(
                 agent_id=body.agent_id,
                 version=body.version,
                 code_hash=body.code_hash,
-                config=dict(body.config),
+                config=body.stored_config(),
                 prompt_version=body.prompt_version,
                 model_provider=body.model_provider,
                 model_name=body.model_name,
@@ -256,8 +260,13 @@ def _differing_fields(
     if "code_hash" in supplied and body.code_hash != version.code_hash:
         differing.append("code_hash")
 
-    if "config" in supplied and dict(body.config) != dict(version.config or {}):
+    if "config" in supplied and dict(body.config) != agent_settings(version.config):
         differing.append("config")
+
+    if "requested_metrics" in supplied and body.requested_metrics != (
+        version.config or {}
+    ).get(REQUESTED_METRICS_KEY):
+        differing.append("requested_metrics")
 
     for field_name, stored in (
         ("prompt_version", version.prompt_version),

@@ -20,6 +20,8 @@ EXPECTED_SCALES = {
     "citation": "bounded_continuous",
     "latency": "unbounded",
     "claim_support": "unbounded",
+    "expected_actions": "binary",
+    "answer_text": "binary",
 }
 
 

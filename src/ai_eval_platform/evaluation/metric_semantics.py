@@ -220,6 +220,33 @@ METRIC_SEMANTICS: dict[str, MetricSemantics] = {
             "so no threshold can gate it."
         ),
     ),
+    "expected_actions": MetricSemantics(
+        metric_name="expected_actions",
+        unit="pass ratio",
+        is_score=True,
+        direction="higher_is_better",
+        lower_bound=0.0,
+        upper_bound=1.0,
+        scale="binary",
+        comparable_field="score",
+        description=(
+            "1.0 when the successful writes that the agent reported are exactly "
+            "the declared ones; the real state of the changed system is not read."
+        ),
+    ),
+    "answer_text": MetricSemantics(
+        metric_name="answer_text",
+        unit="pass ratio",
+        is_score=True,
+        direction="higher_is_better",
+        lower_bound=0.0,
+        upper_bound=1.0,
+        scale="binary",
+        comparable_field="score",
+        description=(
+            "1.0 when the answer holds every required text and no forbidden text."
+        ),
+    ),
 }
 
 

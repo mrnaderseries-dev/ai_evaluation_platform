@@ -129,9 +129,11 @@ from .manifest import (
 from .metric_semantics import semantics_for
 from .metrics import RESOLVABLE_METRIC_NAMES
 from .evaluator import Evaluator
+from .evaluators.answer_text import AnswerTextEvaluator
 from .evaluators.citation import CitationEvaluator
 from .evaluators.claim_support import ClaimSupportEvaluator
 from .evaluators.exact_match import ExactMatchEvaluator
+from .evaluators.expected_actions import ExpectedActionsEvaluator
 from .evaluators.latency import LatencyEvaluator
 from .evaluators.retrieval import RetrievalEvaluator
 from .evaluators.tool_usage import ToolUsageEvaluator
@@ -351,6 +353,8 @@ def default_evaluators() -> tuple[Evaluator, ...]:
         ToolUsageEvaluator(),
         RetrievalEvaluator(),
         CitationEvaluator(),
+        ExpectedActionsEvaluator(),
+        AnswerTextEvaluator(),
     )
 
 

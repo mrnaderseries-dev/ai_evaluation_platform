@@ -21,11 +21,12 @@ from ai_eval_platform.monitoring.behavior.from_events import MappingError, from_
 from ai_eval_platform.planning.domain import EvaluationPlan, EvaluationRequirement
 from ai_eval_platform.storage.models import Agent, AgentVersion, Base, Dataset, DatasetVersion, EvaluationCase, Event, Run
 
+from tools.agent_address import wait_for_address
+
 AGENT_ID = "shop-agent"
 VERSION_ID = "shop-agent-v1"
 METRIC = "tool_usage"
 START_TIMEOUT_SECONDS = 60
-LISTENING = " listening on "
 
 
 class AgentStartError(Exception):
@@ -53,14 +54,14 @@ def agent_process(command: Sequence[str], cwd: Path, log: Path) -> Iterator[str]
 
         try:
             try:
-                line = lines.get(timeout=START_TIMEOUT_SECONDS).decode("utf-8").strip()
+                url = wait_for_address(lines, START_TIMEOUT_SECONDS)
             except queue.Empty:
                 raise AgentStartError("The agent did not start in time.") from None
 
-            if LISTENING not in line:
+            if url is None:
                 raise AgentStartError(f"The agent did not report its address; see {log}.")
 
-            yield line.split(LISTENING, 1)[1]
+            yield url
         finally:
             process.terminate()
             process.wait(timeout=30)

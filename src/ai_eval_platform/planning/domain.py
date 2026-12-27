@@ -90,6 +90,7 @@ class AgentDescriptor(_FrozenModel):
     agent_id: str = Field(min_length=1)
     agent_type: str = Field(min_length=1)
     capabilities: frozenset[str] = frozenset()
+    requested_metrics: tuple[str, ...] | None = None
     agent_version_id: str | None = Field(default=None, min_length=1)
     agent_version: str | None = Field(default=None, min_length=1)
     metadata: dict[str, Any] = Field(default_factory=dict)

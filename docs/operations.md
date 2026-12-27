@@ -242,8 +242,21 @@ package. One-off development scratchpad files are excluded from the wheel.
 | `ai-eval-platform-tenancy-admin` | tenant creation and legacy ownership attestation CLI |
 | `ai-eval-platform-input-retention` | removes stored input text older than `--older-than-days` and keeps its SHA-256; dry run unless `--apply`; nothing starts it automatically |
 | `ai-eval-platform-gap-report` | read-only list of one tenant's most frequent refusals and coverage gaps |
+| `ai-eval-platform-import-dataset` | stores one finalized dataset version of one tenant from a JSON file; never overwrites; `data_class` and `quality_status` must come from the file or an option |
+| `ai-eval-platform-store-profile` | stores one agent profile version of one tenant from a JSON file; never overwrites |
 
 Exit codes: 0 clean shutdown, 2 invalid configuration, 1 runtime failure.
+
+## Metrics of an agent version
+
+`POST /api/v1/agents/versions` takes an optional list `requested_metrics`, for example `["answer_text", "expected_actions"]`. It is stored in the `config` of the version.
+
+- **Without the list**, the plan requires the default metrics, including `exact_match`.
+- **With the list**, the plan requires every listed metric. `exact_match` is required only if it is listed. The other default metrics stay required.
+- An unknown, repeated or empty entry, and an empty list, are refused with HTTP 422.
+- The dataset version must name each metric that is not a default one in `requirement_types_covered` and `metrics_covered`.
+- A different list alone is not a change of the agent and starts no evaluation.
+- `capabilities` never request a metric.
 
 Docker Compose defines seven services under profiles `core`, `messaging` and
 `tools`: `postgres`, `kafka`, `migrate`, `api`, `kafka-consumer`,

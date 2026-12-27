@@ -5,7 +5,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -63,7 +63,7 @@ class HoldOnce:
 
 
 class FaultProxy:
-    def __init__(self, target: str, fault: Fault = unchanged) -> None:
+    def __init__(self, target: str | Mapping[str, str], fault: Fault = unchanged) -> None:
         self._target = target
         self._fault = fault
         self._lock = threading.Lock()
@@ -85,8 +85,9 @@ class FaultProxy:
         return f"http://127.0.0.1:{self._server.server_address[1]}/invoke"
 
     def _forward(self, body: bytes) -> tuple[int, bytes]:
+        target = self._target if isinstance(self._target, str) else self._target[json.loads(body)["question"]]
         request = urllib.request.Request(
-            self._target, data=body, headers={"Content-Type": "application/json"}, method="POST"
+            target, data=body, headers={"Content-Type": "application/json"}, method="POST"
         )
         try:
             with urllib.request.urlopen(request, timeout=FORWARD_TIMEOUT_SECONDS) as response:

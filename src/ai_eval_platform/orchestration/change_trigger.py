@@ -67,6 +67,7 @@ from ai_eval_platform.planning.change_analysis import (
 )
 from ai_eval_platform.planning.domain import AgentDescriptor, EvaluationPlan
 from ai_eval_platform.planning.planner import EvaluationPlanner, PlanRequest
+from ai_eval_platform.planning.requested_metrics import agent_settings, stored_metrics
 from ai_eval_platform.planning.strategies import (
     AgenticRAGStrategy,
     StrategyRegistry,
@@ -351,12 +352,23 @@ class ChangeTrigger:
                 ),
             )
 
+        try:
+            requested = stored_metrics(after.config)
+        except ValueError as error:
+            return self._outcome(
+                before,
+                after,
+                ACTION_REFUSED,
+                reason=f"The stored metric list is not usable: {error}.",
+            )
+
         plan = self._planner.plan(
             PlanRequest(
                 agent=AgentDescriptor(
                     agent_id=agent_id,
                     agent_type=identity.agent_type,
                     capabilities=frozenset(identity.capabilities),
+                    requested_metrics=requested,
                 ),
                 changes=changes,
                 datasets=self._resolve_datasets(),
@@ -592,7 +604,7 @@ class ChangeTrigger:
             prompt_version=reference.prompt_version,
             model_provider=reference.model_provider,
             model_name=reference.model_name,
-            config=reference.config,
+            config=agent_settings(reference.config),
             declared_changes={},
             artifact_fingerprints=reference.artifacts,
         )

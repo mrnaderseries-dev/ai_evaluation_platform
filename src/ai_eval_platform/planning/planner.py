@@ -17,6 +17,11 @@ from .domain import (
     RiskEvidence,
     make_reason_ref,
 )
+from .requested_metrics import (
+    checked_metrics,
+    request_limitations,
+    with_requested_metrics,
+)
 from .strategies import StrategyRegistry
 
 # The planning layer pins a policy version into every plan, and the release
@@ -155,6 +160,9 @@ class PlanRequest:
                 "allowed_dataset_version_ids",
                 tuple(self.allowed_dataset_version_ids),
             )
+
+        if self.agent.requested_metrics is not None:
+            checked_metrics(self.agent.requested_metrics)
 
         if self.changes.agent_id != self.agent.agent_id:
             raise PlanningError(
@@ -428,7 +436,12 @@ class EvaluationPlanner:
       
         strategy = self._registry.get(request.agent.agent_type)
 
-        requirements = self._collect_requirements(request, strategy)
+        requirements = with_requested_metrics(
+            self._collect_requirements(request, strategy),
+            request.agent.requested_metrics,
+            agent_type=request.agent.agent_type,
+            strategy_name=strategy.name,
+        )
         requirements = _merge_requirements(requirements)
         requirements = _ensure_unique_ids(requirements)
 
@@ -491,7 +504,10 @@ class EvaluationPlanner:
             sorted({match.dataset_version_id for match in matches})
         )
 
-        limitations = list(request.changes.limitations)
+        limitations = [
+            *request.changes.limitations,
+            *request_limitations(request.agent.requested_metrics),
+        ]
 
         for gap in gaps:
             limitations.append(
