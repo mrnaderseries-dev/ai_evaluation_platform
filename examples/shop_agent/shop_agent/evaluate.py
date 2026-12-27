@@ -30,7 +30,12 @@ from .models import load_scripts, scripted_model_factory
 from .provider import MAX_RATE_LIMIT_REPEATS
 from .runs import NoFinishedAttemptError, last_finished_attempt, run_directory
 from .script_sets import DEFAULT_SET, SCRIPT_SETS
-from .server import DEFAULT_RUNS_ROOT, INSTRUCTIONS_PATH, AgentServer
+from .server import (
+    AGENT_VERSIONS,
+    DEFAULT_RUNS_ROOT,
+    INSTRUCTIONS_PATH,
+    AgentServer,
+)
 
 LARGEST_PER_RUN = DEFAULT_MAX_STEPS + 1 + MAX_RATE_LIMIT_REPEATS
 FAILURES_BEFORE_STOP = 3
@@ -42,8 +47,13 @@ PROVIDER_FAILURE = "PROVIDER_FAILURE"
 NO_RESPONSE = "NO_RESPONSE"
 AGENT_FAILURE = "AGENT_FAILURE"
 NOT_RUN = "NOT_RUN"
+AGENT_VERSION = "1.0.0"
 
 Record = dict[str, Any]
+
+
+class UnnamedInstructionsError(Exception):
+    pass
 
 
 def build_request(question: str, run_id: str) -> dict[str, Any]:
@@ -52,7 +62,7 @@ def build_request(question: str, run_id: str) -> dict[str, Any]:
         "context": {
             "agent_id": "shop-agent",
             "agent_version_id": "shop-agent-v1",
-            "agent_version": "1.0.0",
+            "agent_version": AGENT_VERSION,
         },
         "run": {
             "run_id": run_id,
@@ -81,9 +91,34 @@ def read_instructions(url: str) -> dict[str, str] | None:
             urllib.parse.urljoin(url, INSTRUCTIONS_PATH), timeout=10
         ) as response:
             document = json.loads(response.read())
-            return {name: str(document[name]) for name in ("version", "sha256")}
-    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError):
+    except (OSError, http.client.HTTPException, ValueError):
         return None
+
+    several = isinstance(document, dict) and AGENT_VERSIONS in document
+
+    try:
+        if several:
+            document = document[AGENT_VERSIONS][AGENT_VERSION]
+
+        return {name: str(document[name]) for name in ("version", "sha256")}
+    except (KeyError, TypeError):
+        if several:
+            raise UnnamedInstructionsError(
+                "the agent serves several versions and does not name instructions "
+                f"for {AGENT_VERSION!r}, which evaluate sends. Start it with "
+                f"--instructions-for {AGENT_VERSION}=..., or with --instructions"
+            ) from None
+
+        return None
+
+
+def _has_changed(url: str, instructions: dict[str, str] | None) -> bool:
+    try:
+        current = read_instructions(url)
+    except UnnamedInstructionsError:
+        return True
+
+    return current != instructions and None not in (current, instructions)
 
 
 @contextmanager
@@ -405,7 +440,11 @@ def main() -> int:
     )
 
     with agent as url:
-        instructions = read_instructions(url)
+        try:
+            instructions = read_instructions(url)
+        except UnnamedInstructionsError as error:
+            parser.error(str(error))
+
         version = instructions["version"] if instructions else "UNKNOWN"
         print(
             f"instructions {version}"
@@ -419,9 +458,7 @@ def main() -> int:
         update()
 
         for case, repeat in plan:
-            current = read_instructions(url)
-
-            if current != instructions and None not in (current, instructions):
+            if _has_changed(url, instructions):
                 update(stopped_early=True)
                 print("STOPPED: the agent has other instructions than at the start")
                 break

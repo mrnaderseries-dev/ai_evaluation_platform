@@ -33,6 +33,14 @@ def load(path: Path) -> Document:
     } <= set(document):
         raise NotComparableError(f"{path}: is not an output file of evaluate")
 
+    instructions = document.get("instructions")
+
+    if instructions is not None and not (
+        isinstance(instructions, dict)
+        and all(isinstance(instructions.get(name), str) for name in ("version", "sha256"))
+    ):
+        raise NotComparableError(f"{path}: does not say which instructions answered")
+
     return document
 
 

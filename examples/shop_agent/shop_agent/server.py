@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import traceback
+from collections.abc import Mapping
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -38,8 +39,10 @@ from .shop import Shop
 HOST = "127.0.0.1"
 PATH = "/invoke"
 INSTRUCTIONS_PATH = "/instructions"
+AGENT_VERSIONS = "agent_versions"
 SCHEMA_VERSION = "1.1"
 MAX_BODY_BYTES = 1_000_000
+MAX_SHOWN_VERSION_LENGTH = 80
 SCRIPTED = "scripted"
 OPENAI_COMPATIBLE = "openai-compatible"
 DEFAULT_RUNS_ROOT = Path(__file__).resolve().parent.parent / "runs"
@@ -49,9 +52,14 @@ class InvalidRequestError(Exception):
     pass
 
 
+class UnknownAgentVersionError(Exception):
+    pass
+
+
 @dataclass(frozen=True)
 class RunRequest:
     question: str
+    agent_version: str
     run_id: str
     started_event_id: str
 
@@ -102,6 +110,7 @@ def parse_request(body: bytes) -> RunRequest:
 
     return RunRequest(
         question=_text(document, "question"),
+        agent_version=context["agent_version"],
         run_id=run_id,
         started_event_id=_text(run, "started_event_id"),
     )
@@ -109,21 +118,56 @@ def parse_request(body: bytes) -> RunRequest:
 
 class AgentService:
     def __init__(
-        self, runs_root: Path, model_factory: ModelFactory, instructions: str
+        self,
+        runs_root: Path,
+        model_factory: ModelFactory,
+        instructions: str | None = None,
+        instructions_for: Mapping[str, str] | None = None,
     ) -> None:
+        if instructions is not None and instructions_for is not None:
+            raise ValueError("Give instructions or instructions_for, not both.")
+
+        self._single = instructions_identity(instructions or DEFAULT_INSTRUCTIONS)
+        self._listed = (
+            None
+            if instructions_for is None
+            else {
+                agent_version: instructions_identity(version)
+                for agent_version, version in instructions_for.items()
+            }
+        )
         self._runs = RunStore(runs_root)
         self._model_factory = model_factory
-        self.instructions = instructions
+
+    def instructions_report(self) -> dict[str, Any]:
+        return self._single if self._listed is None else {AGENT_VERSIONS: self._listed}
+
+    def _instructions_of(self, agent_version: str) -> dict[str, str]:
+        if self._listed is None:
+            return self._single
+
+        if agent_version not in self._listed:
+            shown = repr(agent_version[:MAX_SHOWN_VERSION_LENGTH])
+            listed = ", ".join(map(repr, self._listed))
+            raise UnknownAgentVersionError(
+                f"agent_version {shown} is not listed. Listed: {listed}."
+            )
+
+        return self._listed[agent_version]
 
     def invoke(self, request: RunRequest) -> dict[str, Any]:
+        identity = self._instructions_of(request.agent_version)
         attempt = self._runs.start(request.run_id)
+        attempt.record_instructions(
+            {"agent_version": request.agent_version, **identity}
+        )
         recorder = EventRecorder(request.run_id, request.started_event_id)
         result = run_agent(
             question=request.question,
             shop=Shop(attempt.database),
             source=self._model_factory(),
             recorder=recorder,
-            instructions=self.instructions,
+            instructions=identity["version"],
         )
         response: dict[str, Any] = {
             "content": result.content,
@@ -146,7 +190,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._reply(404, {"error": "NOT_FOUND"})
             return
 
-        self._reply(200, instructions_identity(self.server.service.instructions))
+        self._reply(200, self.server.service.instructions_report())
 
     def do_POST(self) -> None:
         if self.path != PATH:
@@ -158,6 +202,8 @@ class _Handler(BaseHTTPRequestHandler):
             response = self.server.service.invoke(request)
         except InvalidRequestError as error:
             self._reply(400, {"error": "INVALID_REQUEST", "message": str(error)})
+        except UnknownAgentVersionError as error:
+            self._reply(422, {"error": "UNKNOWN_AGENT_VERSION", "message": str(error)})
         except UnscriptedQuestionError as error:
             self._reply(422, {"error": "UNSCRIPTED_QUESTION", "message": str(error)})
         except RequestLimitReachedError as error:
@@ -212,10 +258,14 @@ class AgentServer(ThreadingHTTPServer):
         host: str = HOST,
         runs_root: Path = DEFAULT_RUNS_ROOT,
         model_factory: ModelFactory | None = None,
-        instructions: str = DEFAULT_INSTRUCTIONS,
+        instructions: str | None = None,
+        instructions_for: Mapping[str, str] | None = None,
     ) -> None:
         self.service = AgentService(
-            runs_root, model_factory or scripted_model_factory(), instructions
+            runs_root,
+            model_factory or scripted_model_factory(),
+            instructions,
+            instructions_for,
         )
         super().__init__((host, port), _Handler)
 
@@ -263,6 +313,47 @@ def _model_factory(
         parser.error(str(error))
 
 
+def _version_pair(text: str) -> tuple[str, str]:
+    agent_version, _, version = text.rpartition("=")
+
+    if not agent_version or agent_version != agent_version.strip():
+        raise argparse.ArgumentTypeError(f"{text!r} is not VERSION=v1|v2")
+
+    if version not in INSTRUCTION_VERSIONS:
+        raise argparse.ArgumentTypeError(
+            f"{text!r} must end with one of {', '.join(INSTRUCTION_VERSIONS)}"
+        )
+
+    return agent_version, version
+
+
+def _instruction_options(
+    parser: argparse.ArgumentParser, arguments: argparse.Namespace
+) -> dict[str, Any]:
+    if arguments.instructions_for is None:
+        return {"instructions": arguments.instructions or DEFAULT_INSTRUCTIONS}
+
+    listed = dict(arguments.instructions_for)
+
+    if len(listed) != len(arguments.instructions_for):
+        parser.error("--instructions-for: a version is given twice")
+
+    return {"instructions_for": listed}
+
+
+def _instruction_lines(report: dict[str, Any]) -> list[str]:
+    def line(identity: dict[str, str]) -> str:
+        return f"instructions {identity['version']} sha256={identity['sha256']}"
+
+    if AGENT_VERSIONS not in report:
+        return [line(report)]
+
+    return [
+        f"agent version {agent_version!r}: {line(identity)}"
+        for agent_version, identity in report[AGENT_VERSIONS].items()
+    ]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="shop_agent.server")
     parser.add_argument("--host", default=HOST)
@@ -272,13 +363,19 @@ def main() -> int:
     parser.add_argument(
         "--model", choices=(SCRIPTED, OPENAI_COMPATIBLE), default=SCRIPTED
     )
-    parser.add_argument(
-        "--instructions", choices=INSTRUCTION_VERSIONS, default=DEFAULT_INSTRUCTIONS
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--instructions", choices=INSTRUCTION_VERSIONS)
+    mode.add_argument(
+        "--instructions-for",
+        action="append",
+        type=_version_pair,
+        metavar="VERSION=" + "|".join(INSTRUCTION_VERSIONS),
     )
     parser.add_argument("--base-url")
     parser.add_argument("--model-id")
     parser.add_argument("--max-requests", type=int)
     arguments = parser.parse_args()
+    options = _instruction_options(parser, arguments)
     model_factory = _model_factory(parser, arguments)
 
     with AgentServer(
@@ -286,11 +383,10 @@ def main() -> int:
         port=arguments.port,
         runs_root=arguments.runs_root,
         model_factory=model_factory,
-        instructions=arguments.instructions,
+        **options,
     ) as server:
-        identity = instructions_identity(arguments.instructions)
-        print(f"instructions {identity['version']} sha256={identity['sha256']}")
-        print(f"shop agent listening on {server.url}", flush=True)
+        lines = _instruction_lines(server.service.instructions_report())
+        print(f"shop agent listening on {server.url}", *lines, sep="\n", flush=True)
 
         try:
             server.serve_forever()

@@ -14,6 +14,7 @@ from .shop import create_shop
 
 DATABASE_NAME = "shop.db"
 RESPONSE_NAME = "response.json"
+INSTRUCTIONS_NAME = "instructions.json"
 
 
 class NoFinishedAttemptError(Exception):
@@ -32,10 +33,16 @@ class Attempt:
     def response(self) -> Path:
         return self.directory / RESPONSE_NAME
 
+    def record_instructions(self, identity: dict[str, str]) -> None:
+        self._write(INSTRUCTIONS_NAME, identity)
+
     def finish(self, response: dict[str, Any]) -> None:
-        partial = self.directory / (RESPONSE_NAME + ".partial")
-        partial.write_text(json.dumps(response, indent=2), encoding="utf-8")
-        os.replace(partial, self.response)
+        self._write(RESPONSE_NAME, response)
+
+    def _write(self, name: str, document: dict[str, Any]) -> None:
+        partial = self.directory / (name + ".partial")
+        partial.write_text(json.dumps(document, indent=2), encoding="utf-8")
+        os.replace(partial, self.directory / name)
 
 
 class RunStore:
