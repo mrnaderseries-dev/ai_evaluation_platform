@@ -139,10 +139,10 @@ def test_repeats_are_counted_per_case_and_never_as_cases(real, tmp_path):
 
 def test_a_case_without_text_checks_has_no_text_count(run, tmp_path):
     path = tmp_path / "out.json"
-    code, out, _ = run("--cases", CANCEL, "--output", path)
+    code, out, _ = run("--scripts", "behavior", "--cases", "run-01", "--output", path)
     assert code == 0
-    assert f"{CANCEL}: database 1 of 1 repeats passed, text not declared" in out
-    assert written(path)["cases"][CANCEL]["text_passed"] is None
+    assert "run-01: database 1 of 1 repeats passed, text not declared" in out
+    assert written(path)["cases"]["run-01"]["text_passed"] is None
 
 
 def test_every_case_is_asked_once_before_any_is_repeated(run, tmp_path):

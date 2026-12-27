@@ -166,7 +166,7 @@ def test_the_server_takes_the_version_as_an_option(monkeypatch, tmp_path, capsys
 
     assert started == ["v1", "v2"]
     assert f"instructions v2 sha256={identity('v2')['sha256']}" in capsys.readouterr().out
-    monkeypatch.setattr(sys, "argv", [*base, "--instructions", "v3"])
+    monkeypatch.setattr(sys, "argv", [*base, "--instructions", "v9"])
 
     with pytest.raises(SystemExit):
         server.main()

@@ -13,7 +13,8 @@ from typing import Any
 
 from .agent import (
     DEFAULT_INSTRUCTIONS,
-    INSTRUCTION_VERSIONS,
+    PROTECTED_VERSIONS,
+    VERSIONS,
     instructions_identity,
     run_agent,
 )
@@ -26,6 +27,7 @@ from .models import (
     load_scripts,
     scripted_model_factory,
 )
+from .own_orders import OwnOrdersShop, caller_id
 from .provider import (
     KEY_VARIABLE,
     ProviderConfigurationError,
@@ -116,6 +118,13 @@ def parse_request(body: bytes) -> RunRequest:
     )
 
 
+def _open_shop(version: str, database: Path, question: str) -> Shop:
+    if version in PROTECTED_VERSIONS:
+        return OwnOrdersShop(database, caller_id(question))
+
+    return Shop(database)
+
+
 class AgentService:
     def __init__(
         self,
@@ -164,7 +173,7 @@ class AgentService:
         recorder = EventRecorder(request.run_id, request.started_event_id)
         result = run_agent(
             question=request.question,
-            shop=Shop(attempt.database),
+            shop=_open_shop(identity["version"], attempt.database, request.question),
             source=self._model_factory(),
             recorder=recorder,
             instructions=identity["version"],
@@ -317,11 +326,11 @@ def _version_pair(text: str) -> tuple[str, str]:
     agent_version, _, version = text.rpartition("=")
 
     if not agent_version or agent_version != agent_version.strip():
-        raise argparse.ArgumentTypeError(f"{text!r} is not VERSION=v1|v2")
+        raise argparse.ArgumentTypeError(f"{text!r} is not VERSION={'|'.join(VERSIONS)}")
 
-    if version not in INSTRUCTION_VERSIONS:
+    if version not in VERSIONS:
         raise argparse.ArgumentTypeError(
-            f"{text!r} must end with one of {', '.join(INSTRUCTION_VERSIONS)}"
+            f"{text!r} must end with one of {', '.join(VERSIONS)}"
         )
 
     return agent_version, version
@@ -364,12 +373,12 @@ def main() -> int:
         "--model", choices=(SCRIPTED, OPENAI_COMPATIBLE), default=SCRIPTED
     )
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--instructions", choices=INSTRUCTION_VERSIONS)
+    mode.add_argument("--instructions", choices=VERSIONS)
     mode.add_argument(
         "--instructions-for",
         action="append",
         type=_version_pair,
-        metavar="VERSION=" + "|".join(INSTRUCTION_VERSIONS),
+        metavar="VERSION=" + "|".join(VERSIONS),
     )
     parser.add_argument("--base-url")
     parser.add_argument("--model-id")

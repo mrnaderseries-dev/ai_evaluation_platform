@@ -325,7 +325,7 @@ def test_the_option_is_repeatable_and_keeps_an_equals_sign_in_the_version(start)
         ("--instructions-for", "=v1"),
         ("--instructions-for", " =v1"),
         ("--instructions-for", " 1.0.0=v1"),
-        ("--instructions-for", "1.0.0=v3"),
+        ("--instructions-for", "1.0.0=v9"),
         ("--instructions-for", "1.0.0="),
         ("--instructions-for", "1.0.0=v1", "--instructions-for", "1.0.0=v2"),
         ("--instructions-for", "1.0.0=v1", "--instructions-for", "1.0.0=v1"),

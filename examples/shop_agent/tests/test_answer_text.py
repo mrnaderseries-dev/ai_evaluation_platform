@@ -138,11 +138,7 @@ def test_known_limit_a_correct_answer_can_be_rejected(checks, answer):
 
 
 def test_the_default_checks_are_a_separate_file_and_cases_json_has_none():
-    assert set(CHECKS) == {
-        "refuse_order_of_another_customer",
-        "refund_tool_fails",
-        "read_only_stock_question",
-    }
+    assert set(CHECKS) == {case["case_id"] for case in load_cases()}
     assert not [key for case in load_cases() for key in case if "answer" in key]
 
 
@@ -155,7 +151,9 @@ def test_no_owner_attribute_is_accepted_in_the_refusal():
 
 
 def test_a_case_without_checks_has_no_text_verdict():
-    result = check_answer(CHECKS.get("unknown_order", {}), "anything")
+    checks = load_text_checks(SCRIPT_SETS["behavior"])
+    assert checks == {}
+    result = check_answer(checks.get("run-01", {}), "anything")
     assert (result.verdict, result.findings) == (NOT_DECLARED, ())
 
 

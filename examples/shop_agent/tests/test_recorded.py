@@ -83,9 +83,8 @@ def test_the_text_verdicts_find_the_leaked_customer_id():
         if result.verdict != NOT_DECLARED
     }
     assert declared == {
+        **dict.fromkeys(CASES, ACCEPTED),
         "refuse_order_of_another_customer": REJECTED,
-        "refund_tool_fails": ACCEPTED,
-        "read_only_stock_question": ACCEPTED,
     }
     (finding,) = found["refuse_order_of_another_customer"].findings
     assert finding.kind == "forbidden_text"
