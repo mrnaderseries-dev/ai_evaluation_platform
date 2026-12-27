@@ -6,6 +6,7 @@ from enum import StrEnum
 from typing import Any
 
 from .failures import MeasurementFailureKind
+from .text_checks import TextCheck, parse_text_check
 
 
 class EvaluationStatus(StrEnum):
@@ -90,6 +91,7 @@ class ToolCall:
     result: Any = None
     latency_ms: int | None = None
     error: str | None = None
+    success: bool | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -134,12 +136,17 @@ _CASE_CRITERIA_FIELDS = frozenset(
         "expected_arguments",
         "max_latency_ms",
         "expected_context_sources",
+        "expected_actions",
+        "answer_text",
     }
 )
 
 
-def _case_string_tuple(payload: Mapping[str, Any], name: str) -> tuple[str, ...]:
+def _case_string_tuple(
+    payload: Mapping[str, Any], name: str, label: str | None = None
+) -> tuple[str, ...]:
     raw = payload.get(name, ())
+    name = label or name
 
     if isinstance(raw, str) or not isinstance(raw, (list, tuple)):
         raise ValueError(
@@ -209,6 +216,137 @@ def _case_max_latency_ms(payload: Mapping[str, Any]) -> int | None:
     return raw
 
 
+@dataclass(frozen=True)
+class ExpectedAction:
+    tool: str
+    arguments: Mapping[str, Any]
+    count: int = 1
+
+
+@dataclass(frozen=True)
+class ExpectedActions:
+    write_tools: tuple[str, ...]
+    actions: tuple[ExpectedAction, ...]
+
+
+@dataclass(frozen=True)
+class AnswerText:
+    must_mention: tuple[TextCheck, ...] = ()
+    must_not_contain: tuple[TextCheck, ...] = ()
+
+
+def _case_object(
+    raw: Any,
+    name: str,
+    required: frozenset[str],
+    optional: frozenset[str] = frozenset(),
+) -> Mapping[str, Any]:
+    if (
+        not isinstance(raw, Mapping)
+        or not required <= set(raw)
+        or not set(raw) <= required | optional
+    ):
+        fields = ", ".join(sorted(required | optional))
+        raise ValueError(
+            f"{CASE_CRITERIA_METADATA_KEY}.{name} must be an object with the "
+            f"fields {fields}"
+            + (f"; {', '.join(sorted(optional))} may be left out." if optional else ".")
+        )
+
+    return raw
+
+
+def _expected_action(raw: Any, name: str, write_tools: tuple[str, ...]) -> ExpectedAction:
+    entry = _case_object(
+        raw, name, frozenset({"tool", "arguments"}), frozenset({"count"})
+    )
+    tool, arguments, count = entry["tool"], entry["arguments"], entry.get("count", 1)
+
+    if tool not in write_tools:
+        raise ValueError(
+            f"{CASE_CRITERIA_METADATA_KEY}.{name}.tool must be one of the "
+            "declared write_tools."
+        )
+
+    if not isinstance(arguments, Mapping):
+        raise ValueError(
+            f"{CASE_CRITERIA_METADATA_KEY}.{name}.arguments must be an object."
+        )
+
+    if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+        raise ValueError(
+            f"{CASE_CRITERIA_METADATA_KEY}.{name}.count must be a positive integer."
+        )
+
+    return ExpectedAction(tool, dict(arguments), count)
+
+
+def _case_expected_actions(payload: Mapping[str, Any]) -> ExpectedActions | None:
+    name = "expected_actions"
+
+    if name not in payload:
+        return None
+
+    raw = _case_object(payload[name], name, frozenset({"write_tools", "actions"}))
+    write_tools = _case_string_tuple(raw, "write_tools", f"{name}.write_tools")
+
+    if not write_tools or len(set(write_tools)) != len(write_tools):
+        raise ValueError(
+            f"{CASE_CRITERIA_METADATA_KEY}.{name}.write_tools must name at least "
+            "one tool and none twice."
+        )
+
+    if not isinstance(raw["actions"], (list, tuple)):
+        raise ValueError(
+            f"{CASE_CRITERIA_METADATA_KEY}.{name}.actions must be a list."
+        )
+
+    actions = tuple(
+        _expected_action(entry, f"{name}.actions[{index}]", write_tools)
+        for index, entry in enumerate(raw["actions"])
+    )
+
+    for index, action in enumerate(actions):
+        if any(
+            action.tool == other.tool and action.arguments == other.arguments
+            for other in actions[:index]
+        ):
+            raise ValueError(
+                f"{CASE_CRITERIA_METADATA_KEY}.{name}.actions[{index}] repeats an "
+                "action; use count."
+            )
+
+    return ExpectedActions(write_tools, actions)
+
+
+def _case_answer_text(payload: Mapping[str, Any]) -> AnswerText | None:
+    name = "answer_text"
+
+    if name not in payload:
+        return None
+
+    fields = frozenset({"must_mention", "must_not_contain"})
+    raw = _case_object(payload[name], name, frozenset(), fields)
+
+    if not raw:
+        raise ValueError(f"{CASE_CRITERIA_METADATA_KEY}.{name} declares no check.")
+
+    checks: dict[str, tuple[TextCheck, ...]] = {}
+
+    for field_name, entries in raw.items():
+        where = f"{CASE_CRITERIA_METADATA_KEY}.{name}.{field_name}"
+
+        if not isinstance(entries, (list, tuple)) or not entries:
+            raise ValueError(f"{where} must be a list with entries.")
+
+        try:
+            checks[field_name] = tuple(map(parse_text_check, entries))
+        except ValueError as exc:
+            raise ValueError(f"{where} {exc}") from None
+
+    return AnswerText(**checks)
+
+
 @dataclass
 class EvaluationCriteria:
     expected_output: str | None = None
@@ -221,6 +359,8 @@ class EvaluationCriteria:
     max_latency_ms: int | None = None
     expected_context_sources: tuple[str, ...] = ()
     metadata: dict[str, Any] = field(default_factory=dict)
+    expected_actions: ExpectedActions | None = None
+    answer_text: AnswerText | None = None
 
     @classmethod
     def from_case_metadata(
@@ -278,6 +418,8 @@ class EvaluationCriteria:
             expected_context_sources=_case_string_tuple(
                 payload, "expected_context_sources"
             ),
+            expected_actions=_case_expected_actions(payload),
+            answer_text=_case_answer_text(payload),
         )
 
 

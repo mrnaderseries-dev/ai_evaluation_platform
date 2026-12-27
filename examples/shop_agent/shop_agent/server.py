@@ -10,7 +10,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from .agent import run_agent
+from .agent import (
+    DEFAULT_INSTRUCTIONS,
+    INSTRUCTION_VERSIONS,
+    instructions_identity,
+    run_agent,
+)
 from .events import MAX_RUN_ID_LENGTH, EventRecorder
 from .models import (
     ModelFactory,
@@ -32,6 +37,7 @@ from .shop import Shop
 
 HOST = "127.0.0.1"
 PATH = "/invoke"
+INSTRUCTIONS_PATH = "/instructions"
 SCHEMA_VERSION = "1.1"
 MAX_BODY_BYTES = 1_000_000
 SCRIPTED = "scripted"
@@ -102,9 +108,12 @@ def parse_request(body: bytes) -> RunRequest:
 
 
 class AgentService:
-    def __init__(self, runs_root: Path, model_factory: ModelFactory) -> None:
+    def __init__(
+        self, runs_root: Path, model_factory: ModelFactory, instructions: str
+    ) -> None:
         self._runs = RunStore(runs_root)
         self._model_factory = model_factory
+        self.instructions = instructions
 
     def invoke(self, request: RunRequest) -> dict[str, Any]:
         attempt = self._runs.start(request.run_id)
@@ -114,6 +123,7 @@ class AgentService:
             shop=Shop(attempt.database),
             source=self._model_factory(),
             recorder=recorder,
+            instructions=self.instructions,
         )
         response: dict[str, Any] = {
             "content": result.content,
@@ -130,6 +140,13 @@ class AgentService:
 class _Handler(BaseHTTPRequestHandler):
     timeout = 30
     server: "AgentServer"
+
+    def do_GET(self) -> None:
+        if self.path != INSTRUCTIONS_PATH:
+            self._reply(404, {"error": "NOT_FOUND"})
+            return
+
+        self._reply(200, instructions_identity(self.server.service.instructions))
 
     def do_POST(self) -> None:
         if self.path != PATH:
@@ -195,9 +212,10 @@ class AgentServer(ThreadingHTTPServer):
         host: str = HOST,
         runs_root: Path = DEFAULT_RUNS_ROOT,
         model_factory: ModelFactory | None = None,
+        instructions: str = DEFAULT_INSTRUCTIONS,
     ) -> None:
         self.service = AgentService(
-            runs_root, model_factory or scripted_model_factory()
+            runs_root, model_factory or scripted_model_factory(), instructions
         )
         super().__init__((host, port), _Handler)
 
@@ -254,6 +272,9 @@ def main() -> int:
     parser.add_argument(
         "--model", choices=(SCRIPTED, OPENAI_COMPATIBLE), default=SCRIPTED
     )
+    parser.add_argument(
+        "--instructions", choices=INSTRUCTION_VERSIONS, default=DEFAULT_INSTRUCTIONS
+    )
     parser.add_argument("--base-url")
     parser.add_argument("--model-id")
     parser.add_argument("--max-requests", type=int)
@@ -265,7 +286,10 @@ def main() -> int:
         port=arguments.port,
         runs_root=arguments.runs_root,
         model_factory=model_factory,
+        instructions=arguments.instructions,
     ) as server:
+        identity = instructions_identity(arguments.instructions)
+        print(f"instructions {identity['version']} sha256={identity['sha256']}")
         print(f"shop agent listening on {server.url}", flush=True)
 
         try:

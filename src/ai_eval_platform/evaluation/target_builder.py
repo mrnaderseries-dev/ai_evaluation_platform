@@ -280,6 +280,8 @@ class EvaluationTargetBuilder:
                     }
 
                     tool_order.append(call_id)
+                else:
+                    tool_calls[call_id]["success"] = None
 
             elif event_type == EventType.TOOL_COMPLETED.value:
                 call_id = _call_id(payload)
@@ -307,6 +309,12 @@ class EvaluationTargetBuilder:
                     tool_order.append(call_id)
 
                 call["result"] = payload.get("result")
+
+                success = payload.get("success")
+                known = call.get("success", success) is success
+                call["success"] = (
+                    success if known and isinstance(success, bool) else None
+                )
 
                 latency = _latency_phase("tool_call", payload)
 
@@ -371,6 +379,7 @@ class EvaluationTargetBuilder:
                     result=tool_calls[call_id]["result"],
                     latency_ms=tool_calls[call_id]["latency_ms"],
                     error=tool_calls[call_id]["error"],
+                    success=tool_calls[call_id].get("success"),
                 )
                 for call_id in tool_order
             ),

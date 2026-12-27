@@ -6,3 +6,5 @@
 shop_agent/checker.py
 shop_agent/evaluate.py
 shop_agent/answer_text.py
+shop_agent/compare.py
+shop_agent/platform_cases.py
