@@ -4,9 +4,11 @@ import json
 from typing import Any
 
 from .checks import (
+    _platform_validation_summary,
+    _refused_event_counts,
+    _validate_lines,
     check_envelopes,
     check_identity,
-    check_platform_validation,
     check_runs,
     check_signals,
     check_tools,
@@ -52,8 +54,16 @@ def _compute_verdict(
             f"conflicting duplicate event_ids detected ({identity_summary['duplicate_conflict_count']})"
         )
     if counts["EVENT_REFUSED"] > 0:
+        refused_codes = sorted(
+            {
+                entry["code"]
+                for entry in gaps_export["entries"]
+                if entry["kind"] == "EVENT_REFUSED"
+            }
+        )
+        suffix = f": {', '.join(refused_codes)}" if refused_codes else ""
         not_usable_reasons.append(
-            f"invalid envelopes or lines refused ({counts['EVENT_REFUSED']})"
+            f"invalid envelopes or lines refused ({counts['EVENT_REFUSED']}){suffix}"
         )
     if counts["EVALUATION_REFUSED"] > 0:
         not_usable_reasons.append(
@@ -115,9 +125,13 @@ def _compute_verdict(
     if envelope_summary["refused_line_count"] > 0 and not not_usable_reasons:
         not_usable_reasons.append("refused lines present")
     if platform_validation["blocking_refused_line_count"] > 0:
+        platform_codes = sorted(
+            {item["code"] for item in platform_validation["refused_lines"]}
+        )
         not_usable_reasons.append(
             "platform validator refused lines "
-            f"({platform_validation['blocking_refused_line_count']})"
+            f"({platform_validation['blocking_refused_line_count']}): "
+            + ", ".join(platform_codes)
         )
 
     if not_usable_reasons:
@@ -133,10 +147,19 @@ def evaluate_conformance(lines: list[str], profile: AgentProfile) -> dict[str, A
         profile_version=profile.profile_version,
         adapter_version=profile.adapter_version,
     )
-    valid_envelope_events, envelope_summary = check_envelopes(lines, profile, gaps)
-    platform_validation = check_platform_validation(lines)
+    validated = _validate_lines(lines)
+    platform_validation = _platform_validation_summary(validated)
+    valid_envelope_events, envelope_summary = check_envelopes(
+        lines, profile, gaps, validated
+    )
     deduped_events, identity_summary = check_identity(valid_envelope_events, gaps)
-    runs = check_runs(deduped_events, profile, gaps)
+    runs = check_runs(
+        deduped_events,
+        profile,
+        gaps,
+        platform_events=valid_envelope_events,
+        refused_counts_by_run=_refused_event_counts(validated),
+    )
     visibility = check_visibility(runs, profile)
     tools = check_tools(deduped_events, profile)
     signals = check_signals(deduped_events, profile, visibility["effective"], gaps)
@@ -184,7 +207,9 @@ def evaluate_conformance(lines: list[str], profile: AgentProfile) -> dict[str, A
         "verdict_reasons": verdict_reasons,
         "summary": {
             "run_count": len(runs),
-            "valid_event_count": len(deduped_events),
+            "valid_event_count": sum(
+                1 for event in deduped_events if event.platform_accepted
+            ),
             "refused_line_count": envelope_summary["refused_line_count"],
             "error_count": error_count,
             "completeness_counts": completeness_counts,

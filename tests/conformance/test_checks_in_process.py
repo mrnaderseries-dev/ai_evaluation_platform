@@ -24,7 +24,13 @@ def _fixture_events(name: str) -> list[dict[str, Any]]:
 def _clean_events() -> list[dict[str, Any]]:
     events = _fixture_events("v3_clean.jsonl")
     _find(events, "e2")["event_type"] = "plan_created"
-    _find(events, "e2")["payload"] = {"plan_id": "plan-1", "steps": ["search", "answer"]}
+    _find(events, "e2")["payload"] = {
+        "plan_id": "plan-1",
+        "steps": [
+            {"step_id": "search", "description": "Search the documents"},
+            {"step_id": "answer", "description": "Write the answer"},
+        ],
+    }
     _find(events, "e3")["event_type"] = "memory_read"
     _find(events, "e3")["payload"] = {
         "memory_key": "user_pref",
@@ -115,7 +121,7 @@ def _event(
     timestamp: str = "2026-12-25T10:00:00Z",
     run_id: str = "run-test",
     parent_event_id: str | None = None,
-    schema_version: str = "1.0",
+    schema_version: str = "1.1",
     evidence_basis: str = "OBSERVED",
     **extra: Any,
 ) -> dict[str, Any]:
@@ -142,6 +148,39 @@ def _clean_without_tool_completion() -> list[dict[str, Any]]:
     events = [event for event in _clean_events() if event["event_id"] != "e5"]
     _find(events, "e6")["parent_event_id"] = "e4"
     return events
+
+
+def _complete_custom_run(payload: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    return [
+        _event(
+            "s",
+            "run_started",
+            _started_payload(),
+            sequence_number=0,
+            producer_id="worker",
+            timestamp="2026-12-25T10:00:00Z",
+        ),
+        _event(
+            "c1",
+            "demo-agent.cache_hit",
+            {} if payload is None else payload,
+            sequence_number=0,
+            parent_event_id="s",
+            timestamp="2026-12-25T10:00:01Z",
+        ),
+        _event(
+            "e",
+            "run_completed",
+            {
+                "stop_reason": "COMPLETED",
+                "last_sequence": {"worker": 1, "agent:demo-agent": 0},
+            },
+            sequence_number=1,
+            producer_id="worker",
+            parent_event_id="s",
+            timestamp="2026-12-25T10:00:02Z",
+        ),
+    ]
 
 
 def _guarded_call(function: Any, max_lines: int = 200) -> Any:
@@ -173,38 +212,38 @@ def test_003_registered_namespaced_event_is_registered_custom() -> None:
 
 def test_005_non_object_json_is_refused() -> None:
     report = evaluate_conformance(["[]"], _profile())
-    assert _entries(report)[("EVENT_REFUSED", "ENVELOPE_NOT_OBJECT")] == 1
+    assert _entries(report)[("EVENT_REFUSED", "NOT_A_JSON_OBJECT")] == 1
 
 
 def test_010_invalid_required_string_field_is_refused() -> None:
     event = _event("e1", "run_started", {}, producer_id="worker")
-    event["run_id"] = "   "
+    event["run_id"] = ""
     report = _evaluate([event])
-    assert _entries(report)[("EVENT_REFUSED", "ENVELOPE_INVALID_FIELD:run_id")] == 1
+    assert _entries(report)[("EVENT_REFUSED", "INVALID_ENVELOPE")] == 1
 
 
 def test_011_invalid_schema_version_is_refused() -> None:
     event = _event("e1", "run_started", {}, producer_id="worker", schema_version="1")
     report = _evaluate([event])
-    assert _entries(report)[("EVENT_REFUSED", "ENVELOPE_INVALID_SCHEMA_VERSION")] == 1
+    assert _entries(report)[("EVENT_REFUSED", "INVALID_ENVELOPE")] == 1
 
 
 def test_014_non_object_payload_is_refused() -> None:
     event = _event("e1", "run_started", ["bad"], producer_id="worker")
     report = _evaluate([event])
-    assert _entries(report)[("EVENT_REFUSED", "ENVELOPE_INVALID_PAYLOAD_TYPE")] == 1
+    assert _entries(report)[("EVENT_REFUSED", "INVALID_ENVELOPE")] == 1
 
 
 def test_015_invalid_sequence_number_is_refused() -> None:
     event = _event("e1", "run_started", {}, sequence_number=-1, producer_id="worker")
     report = _evaluate([event])
-    assert _entries(report)[("EVENT_REFUSED", "ENVELOPE_INVALID_SEQUENCE_NUMBER")] == 1
+    assert _entries(report)[("EVENT_REFUSED", "INVALID_ENVELOPE")] == 1
 
 
 def test_016_invalid_optional_field_is_refused() -> None:
-    event = _event("e1", "run_started", {}, producer_id="worker", parent_event_id="   ")
+    event = _event("e1", "run_started", {}, producer_id="worker", parent_event_id="")
     report = _evaluate([event])
-    assert _entries(report)[("EVENT_REFUSED", "ENVELOPE_INVALID_FIELD:parent_event_id")] == 1
+    assert _entries(report)[("EVENT_REFUSED", "INVALID_ENVELOPE")] == 1
 
 
 def _optional_field_conflict(code: str) -> None:
@@ -646,7 +685,8 @@ def test_067_retrieval_started_records_retrieval_id() -> None:
         _pairing_events("retrieval_started", "retrieval_completed", "retrieval_id", "r1")
     )
     assert "RETRIEVAL_COMPLETED_WITHOUT_START" not in _run(report)["lifecycle"]["issues"]
-    assert _run(report)["completeness"]["status"] == "COMPLETE"
+    assert _run(report)["completeness"]["status"] == "INCOMPLETE"
+    assert _run(report)["refused_event_count"] == 2
 
 
 def test_068_recovery_attempted_records_recovery_id() -> None:
@@ -654,7 +694,8 @@ def test_068_recovery_attempted_records_recovery_id() -> None:
         _pairing_events("recovery_attempted", "recovery_completed", "recovery_id", "rec1")
     )
     assert "RECOVERY_COMPLETED_WITHOUT_ATTEMPT" not in _run(report)["lifecycle"]["issues"]
-    assert _run(report)["completeness"]["status"] == "COMPLETE"
+    assert _run(report)["completeness"]["status"] == "INCOMPLETE"
+    assert _run(report)["refused_event_count"] == 2
 
 
 def test_069_human_review_requested_records_review_id() -> None:
@@ -664,7 +705,8 @@ def test_069_human_review_requested_records_review_id() -> None:
     assert (
         "HUMAN_REVIEW_COMPLETED_WITHOUT_REQUEST" not in _run(report)["lifecycle"]["issues"]
     )
-    assert _run(report)["completeness"]["status"] == "COMPLETE"
+    assert _run(report)["completeness"]["status"] == "INCOMPLETE"
+    assert _run(report)["refused_event_count"] == 2
 
 
 def test_070_duplicate_tool_completion_is_contradictory() -> None:
@@ -946,22 +988,22 @@ def test_080_max_events_limit_marks_run_incomplete() -> None:
     limits = dict(base.limits)
     limits["max_events"] = 5
     report = _evaluate(_clean_events(), replace(base, limits=limits))
-    assert "MAX_EVENTS_EXCEEDED" in _run(report)["lifecycle"]["issues"]
-    assert _entries(report)[("RUN_INCOMPLETE", "MAX_EVENTS_EXCEEDED")] == 1
+    assert "EVENT_LIMIT_EXCEEDED" in _run(report)["lifecycle"]["issues"]
+    assert _entries(report)[("RUN_INCOMPLETE", "EVENT_LIMIT_EXCEEDED")] == 1
 
 
 def test_084_max_payload_size_alias_is_used() -> None:
     profile = _profile(limits={"max_payload_size": 10, "max_events": 100})
     report = _evaluate(_clean_events(), profile)
     assert _run(report)["payload"]["payload_limit_exceeded"] is True
-    assert ("RUN_INCOMPLETE", "MAX_PAYLOAD_BYTES_EXCEEDED") in _entries(report)
+    assert ("RUN_INCOMPLETE", "PAYLOAD_LIMIT_EXCEEDED") in _entries(report)
 
 
 def test_085_max_payload_bytes_limit_is_enforced() -> None:
     profile = _profile(limits={"max_payload_bytes": 10, "max_events": 100})
     report = _evaluate(_clean_events(), profile)
     assert _run(report)["payload"]["payload_limit_exceeded"] is True
-    assert ("RUN_INCOMPLETE", "MAX_PAYLOAD_BYTES_EXCEEDED") in _entries(report)
+    assert ("RUN_INCOMPLETE", "PAYLOAD_LIMIT_EXCEEDED") in _entries(report)
 
 
 def test_089_invalid_tool_error_code_is_missing_field() -> None:
@@ -1019,7 +1061,10 @@ def test_104_plan_changed_plan_id_must_be_non_empty() -> None:
     event["payload"] = {"reason": "why", "steps_added": ["x"]}
     report = _evaluate(events)
     assert _run(report)["payload"]["missing_section5_fields"] == [
-        "FIELD_MISSING:plan_changed.plan_id"
+        "FIELD_MISSING:plan_changed.added_steps",
+        "FIELD_MISSING:plan_changed.plan_id",
+        "FIELD_MISSING:plan_changed.removed_step_ids",
+        "FIELD_MISSING:plan_changed.reordered_step_ids",
     ]
 
 
@@ -1029,7 +1074,12 @@ def test_105_plan_changed_requires_step_changes() -> None:
     event["event_type"] = "plan_changed"
     event["payload"] = {"plan_id": "plan-1", "reason": "why"}
     report = _evaluate(events)
-    assert _entries(report)[("FIELD_MISSING", "FIELD_MISSING:plan_changed.step_changes")] == 1
+    assert _entries(report)[("FIELD_MISSING", "FIELD_MISSING:plan_changed.added_steps")] == 1
+    assert _entries(report)[("FIELD_MISSING", "FIELD_MISSING:plan_changed.removed_step_ids")] == 1
+    assert (
+        _entries(report)[("FIELD_MISSING", "FIELD_MISSING:plan_changed.reordered_step_ids")]
+        == 1
+    )
 
 
 def test_106_plan_changed_requires_known_reason() -> None:
@@ -1045,7 +1095,7 @@ def test_107_memory_read_payload_fields_are_checked() -> None:
     events = _clean_events()
     _find(events, "e3")["payload"] = {}
     report = _evaluate(events)
-    assert _entries(report)[("FIELD_MISSING", "FIELD_MISSING:memory_read.key")] == 1
+    assert _entries(report)[("FIELD_MISSING", "FIELD_MISSING:memory_read.memory_key")] == 1
 
 
 def test_109_memory_read_key_must_be_non_empty() -> None:
@@ -1057,7 +1107,7 @@ def test_109_memory_read_key_must_be_non_empty() -> None:
     }
     report = _evaluate(events)
     assert _run(report)["payload"]["missing_section5_fields"] == [
-        "FIELD_MISSING:memory_read.key"
+        "FIELD_MISSING:memory_read.memory_key"
     ]
 
 
@@ -1069,7 +1119,7 @@ def test_110_memory_read_requires_age() -> None:
         "found": True,
     }
     report = _evaluate(events)
-    assert _entries(report)[("FIELD_MISSING", "FIELD_MISSING:memory_read.age")] == 1
+    assert _entries(report)[("FIELD_MISSING", "FIELD_MISSING:memory_read.age_seconds")] == 1
 
 
 def test_111_memory_read_requires_known_source() -> None:
@@ -1100,7 +1150,7 @@ def test_113_memory_written_payload_fields_are_checked() -> None:
     event["event_type"] = "memory_written"
     event["payload"] = {}
     report = _evaluate(events)
-    assert _entries(report)[("FIELD_MISSING", "FIELD_MISSING:memory_written.key")] == 1
+    assert _entries(report)[("FIELD_MISSING", "FIELD_MISSING:memory_written.memory_key")] == 1
 
 
 def test_114_memory_written_prefers_memory_key_over_key() -> None:
@@ -1109,7 +1159,7 @@ def test_114_memory_written_prefers_memory_key_over_key() -> None:
     event["event_type"] = "memory_written"
     event["payload"] = {"memory_key": "k", "source": "session", "replaced": True}
     report = _evaluate(events)
-    assert "FIELD_MISSING:memory_written.key" not in _codes(report)
+    assert "FIELD_MISSING:memory_written.memory_key" not in _codes(report)
     assert _run(report)["payload"]["missing_section5_fields"] == []
 
 
@@ -1119,7 +1169,7 @@ def test_115_memory_written_key_must_be_non_empty() -> None:
     event["event_type"] = "memory_written"
     event["payload"] = {"source": "session", "replaced": True}
     report = _evaluate(events)
-    assert _entries(report)[("FIELD_MISSING", "FIELD_MISSING:memory_written.key")] == 1
+    assert _entries(report)[("FIELD_MISSING", "FIELD_MISSING:memory_written.memory_key")] == 1
 
 
 def test_116_memory_written_requires_known_source() -> None:
@@ -2067,3 +2117,243 @@ def test_190_hesitation_signal_without_events_has_no_data() -> None:
     item = _signal(report, "hesitation")
     assert item["status"] == "NO_DATA"
     assert item["reason"] == "no answer or verification events present"
+
+
+def test_unregistered_namespaced_event_schema_1_1_is_a_gap_but_accepted() -> None:
+    report = _evaluate([_event("u1", "other-agent.extra", {})])
+    assert report["platform_validation"]["refused_line_count"] == 0
+    assert report["envelope"]["unregistered_event_types"] == ["other-agent.extra"]
+    assert _entries(report)[("EVENT_UNREGISTERED", "EVENT_UNREGISTERED:other-agent.extra")] == 1
+
+
+def test_unregistered_namespaced_event_schema_1_0_is_refused_without_unregistered_gap() -> None:
+    report = _evaluate([_event("u1", "other-agent.extra", {}, schema_version="1.0")])
+    assert _entries(report)[("EVENT_REFUSED", "INVALID_ENVELOPE")] == 1
+    assert report["envelope"]["unregistered_event_types"] == []
+    assert "EVENT_UNREGISTERED" not in _codes(report)
+
+
+def test_namespaced_unregistered_event_type_accepts_150_chars_and_refuses_151() -> None:
+    prefix = "demo-agent."
+    accepted_name = prefix + "a" * (150 - len(prefix))
+    refused_name = prefix + "a" * (151 - len(prefix))
+    accepted = _evaluate([_event("u1", accepted_name, {})])
+    refused = _evaluate([_event("u2", refused_name, {})])
+    assert len(accepted_name) == 150
+    assert len(refused_name) == 151
+    assert _entries(accepted)[("EVENT_UNREGISTERED", f"EVENT_UNREGISTERED:{accepted_name}")] == 1
+    assert accepted["platform_validation"]["refused_line_count"] == 0
+    assert _entries(refused)[("EVENT_REFUSED", "INVALID_ENVELOPE")] == 1
+    assert "EVENT_UNREGISTERED" not in _codes(refused)
+
+
+def test_plan_changed_current_payload_fields_are_accepted() -> None:
+    events = _clean_events()
+    event = _find(events, "e2")
+    event["event_type"] = "plan_changed"
+    event["payload"] = {
+        "plan_id": "plan-1",
+        "added_steps": [{"step_id": "answer", "description": "Answer"}],
+        "removed_step_ids": ["old"],
+        "reordered_step_ids": ["search"],
+        "reason": "adjusted",
+    }
+    report = _evaluate(events)
+    assert _run(report)["payload"]["missing_section5_fields"] == []
+    assert report["platform_validation"]["refused_line_count"] == 0
+
+
+def test_memory_read_found_false_allows_null_source_and_age() -> None:
+    events = _clean_events()
+    _find(events, "e3")["payload"] = {
+        "memory_key": "user_pref",
+        "source": None,
+        "age_seconds": None,
+        "found": False,
+    }
+    report = _evaluate(events)
+    assert _run(report)["payload"]["missing_section5_fields"] == []
+    assert report["platform_validation"]["refused_line_count"] == 0
+
+
+def test_memory_read_null_fields_need_unknown_fields_declaration() -> None:
+    events = _clean_events()
+    _find(events, "e3")["payload"] = {
+        "memory_key": "user_pref",
+        "source": None,
+        "age_seconds": None,
+        "found": True,
+    }
+    undeclared = _evaluate(events)
+    assert "FIELD_MISSING:memory_read.source" in _codes(undeclared)
+    assert "FIELD_MISSING:memory_read.age_seconds" in _codes(undeclared)
+    _find(events, "e3")["payload"]["unknown_fields"] = ["source", "age_seconds"]
+    declared = _evaluate(events)
+    assert _run(declared)["payload"]["missing_section5_fields"] == []
+    assert declared["platform_validation"]["refused_line_count"] == 0
+
+
+def test_plan_changed_null_fields_need_unknown_fields_declaration() -> None:
+    events = _clean_events()
+    event = _find(events, "e2")
+    event["event_type"] = "plan_changed"
+    event["payload"] = {
+        "plan_id": "plan-1",
+        "added_steps": None,
+        "removed_step_ids": None,
+        "reordered_step_ids": None,
+        "reason": None,
+    }
+    undeclared = _evaluate(events)
+    assert _run(undeclared)["payload"]["missing_section5_fields"] == [
+        "FIELD_MISSING:plan_changed.added_steps",
+        "FIELD_MISSING:plan_changed.reason",
+        "FIELD_MISSING:plan_changed.removed_step_ids",
+        "FIELD_MISSING:plan_changed.reordered_step_ids",
+    ]
+    event["payload"]["unknown_fields"] = [
+        "added_steps",
+        "removed_step_ids",
+        "reordered_step_ids",
+        "reason",
+    ]
+    declared = _evaluate(events)
+    assert _run(declared)["payload"]["missing_section5_fields"] == []
+    assert declared["platform_validation"]["refused_line_count"] == 0
+
+
+def _derived_conflict(first: Any, second: Any) -> dict[str, Any]:
+    payload = {"answer_id": "a1", "answer_type": "final"}
+    events = [
+        _event("same", "answer_generated", payload, derived_from=first),
+        _event("same", "answer_generated", payload, derived_from=second),
+    ]
+    return _evaluate(events)
+
+
+def test_derived_from_difference_is_event_id_conflict() -> None:
+    report = _derived_conflict(["e2"], ["e3"])
+    assert report["identity"]["duplicate_conflict_count"] == 1
+
+
+def test_derived_from_order_is_event_id_conflict() -> None:
+    report = _derived_conflict(["e2", "e3"], ["e3", "e2"])
+    assert report["identity"]["duplicate_conflict_count"] == 1
+
+
+def test_derived_from_absent_and_null_are_equal_for_identity() -> None:
+    payload = {"answer_id": "a1", "answer_type": "final"}
+    events = [
+        _event("same", "answer_generated", payload),
+        _event("same", "answer_generated", payload, derived_from=None),
+    ]
+    report = _evaluate(events)
+    assert report["identity"]["duplicate_exact_count"] == 1
+    assert report["identity"]["duplicate_conflict_count"] == 0
+
+
+def test_derived_from_null_and_empty_list_are_not_equal_for_identity() -> None:
+    payload = {"answer_id": "a1", "answer_type": "final"}
+    events = [
+        _event("same", "answer_generated", payload, derived_from=None),
+        _event("same", "answer_generated", payload, derived_from=[]),
+    ]
+    report = _evaluate(events)
+    assert report["identity"]["duplicate_conflict_count"] == 1
+
+
+def test_derived_from_limit_and_invalid_forms_are_refused() -> None:
+    payload = {"answer_id": "a1", "answer_type": "final"}
+    accepted = _evaluate(
+        [
+            _event(
+                "same",
+                "answer_generated",
+                payload,
+                derived_from=[f"d{index}" for index in range(50)],
+            )
+        ]
+    )
+    assert accepted["platform_validation"]["refused_line_count"] == 0
+    assert "EVENT_REFUSED" not in _codes(accepted)
+    invalid_variants = [
+        {"derived_from": [f"d{index}" for index in range(51)]},
+        {"derived_from": ["same"]},
+        {"derived_from": ["d1", "d1"]},
+        {"schema_version": "1.0", "derived_from": ["d1"]},
+    ]
+    for extra in invalid_variants:
+        report = _evaluate([_event("same", "answer_generated", payload, **extra)])
+        assert _entries(report)[("EVENT_REFUSED", "INVALID_ENVELOPE")] == 1
+        assert report["platform_validation"]["refused_line_count"] == 1
+
+
+def test_derived_from_dependencies_are_diagnostics_only() -> None:
+    events = _clean_events()
+    _find(events, "e2")["derived_from"] = ["e1"]
+    _find(events, "e3")["derived_from"] = ["missing"]
+    _find(events, "e4")["derived_from"] = ["e5"]
+    _find(events, "e5")["derived_from"] = ["e4"]
+    _find(events, "e7")["derived_from"] = []
+    report = _evaluate(events)
+    assert _run(report)["completeness"]["status"] == "COMPLETE"
+    assert _run(report)["dependencies"] == {
+        "links": [
+            {"event_id": "e2", "source_event_id": "e1"},
+            {"event_id": "e4", "source_event_id": "e5"},
+            {"event_id": "e5", "source_event_id": "e4"},
+        ],
+        "not_found": [{"event_id": "e3", "source_event_id": "missing"}],
+        "cycles": [["e4", "e5"]],
+        "not_reported": ["e1", "e10", "e6", "e8", "e9"],
+        "used_nothing": ["e7"],
+    }
+    assert ("RUN_CONTRADICTORY", "DERIVED_FROM_NOT_FOUND") not in _entries(report)
+    assert ("RUN_CONTRADICTORY", "DERIVED_FROM_CYCLE") not in _entries(report)
+    assert _entries(report) == {}
+
+
+def test_max_events_boundary_excludes_worker_lifecycle() -> None:
+    base = _profile()
+    limits = dict(base.limits)
+    limits["max_events"] = 1
+    at_limit = _evaluate(_complete_custom_run(), replace(base, limits=limits))
+    assert ("RUN_INCOMPLETE", "EVENT_LIMIT_EXCEEDED") not in _entries(at_limit)
+    limits["max_events"] = 0
+    over_limit = _evaluate(_complete_custom_run(), replace(base, limits=limits))
+    assert _entries(over_limit)[("RUN_INCOMPLETE", "EVENT_LIMIT_EXCEEDED")] == 1
+
+
+def test_payload_limit_boundary_excludes_worker_lifecycle() -> None:
+    base = _profile()
+    limits = dict(base.limits)
+    limits["max_payload_bytes"] = 2
+    at_limit = _evaluate(_complete_custom_run(), replace(base, limits=limits))
+    assert _run(at_limit)["payload"]["payload_limit_exceeded"] is False
+    assert ("RUN_INCOMPLETE", "PAYLOAD_LIMIT_EXCEEDED") not in _entries(at_limit)
+    limits["max_payload_bytes"] = 1
+    over_limit = _evaluate(_complete_custom_run(), replace(base, limits=limits))
+    assert _run(over_limit)["payload"]["payload_limit_exceeded"] is True
+    assert _entries(over_limit)[("RUN_INCOMPLETE", "PAYLOAD_LIMIT_EXCEEDED")] == 1
+
+
+def test_max_events_handles_more_than_1000_events_without_truncation() -> None:
+    def event(index: int) -> dict[str, Any]:
+        return _event(
+            f"e{index}",
+            "demo-agent.cache_hit",
+            {},
+            sequence_number=index,
+            timestamp="2026-12-25T10:00:00Z",
+        )
+
+    base = _profile()
+    limits = dict(base.limits)
+    limits["max_events"] = 1001
+    at_limit = _evaluate([event(index) for index in range(1001)], replace(base, limits=limits))
+    assert ("RUN_INCOMPLETE", "EVENT_LIMIT_EXCEEDED") not in _entries(at_limit)
+    over_limit = _evaluate(
+        [event(index) for index in range(1002)],
+        replace(base, limits={**limits, "max_events": 1001}),
+    )
+    assert _entries(over_limit)[("RUN_INCOMPLETE", "EVENT_LIMIT_EXCEEDED")] == 1

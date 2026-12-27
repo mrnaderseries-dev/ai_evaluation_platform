@@ -14,13 +14,13 @@ Interpreter: `C:\Users\user\AppData\Local\Programs\Python\Python312\python.exe`.
 - `tools/conformance/cli.py`
 - `tests/conformance/test_conformance.py`
 - `tests/conformance/conftest.py` (follow-up: loads the current worktree package)
-- `tests/conformance/test_checks_in_process.py` (follow-up: 124 in-process survivor tests)
-- `tests/conformance/test_platform_agreement.py` (follow-up: platform completeness agreement; phase 3B: every `READY` fixture line must be validator-valid except documented known differences)
-- `tests/conformance/test_plan_executor_conformance.py` (phase 3B: end-to-end SQLite executor export through `EventValidator` and checker)
-- `tests/conformance/fixtures/` (30 synthetic JSON/JSONL fixture files: 22 original plus 8 platform-valid schema `1.1` fixtures; phase 3B canonicalized `v3_clean.jsonl`, `defect_duplicate_equal.jsonl`, and `defect_unknown_event_type.jsonl`, and updated `v3_profile.json`)
+- `tests/conformance/test_checks_in_process.py` (follow-up: 142 in-process tests)
+- `tests/conformance/test_platform_agreement.py` (follow-up: platform completeness agreement including a >1,000-event run; every `READY` fixture line must be validator-valid except documented known differences)
+- `tests/conformance/test_plan_executor_conformance.py` (phase 3B and follow-up: real SQLite executor export through `EventValidator`, checker and platform completeness across completed, refused, wrong-answer and failed outcomes)
+- `tests/conformance/fixtures/` (31 synthetic fixture files: profiles and JSONL fixtures; phase 3B canonicalized `v3_clean.jsonl`, `defect_duplicate_equal.jsonl`, and `defect_unknown_event_type.jsonl`, and updated `v3_profile.json`)
 - `docs/reports/adapter_conformance.md`
 
-The initial implementation modified no existing file; the follow-up and phase 3B changes are confined to `tools/conformance/`, `tests/conformance/`, and this report. No database, worker, or ingestion module is imported by the checker; the checker uses only the Python standard library plus `ai_eval_platform.schemas.events.common.EventType`. The new executor conformance test uses the platform package, SQLite, the executor, and the checker; no worker runtime is imported. No new dependencies, no code comments, no model calls, no network calls, and no Git commands were used.
+The initial implementation modified no existing file; the follow-up and phase 3B changes are confined to `tools/conformance/`, `tests/conformance/`, and this report. The checker uses the platform event validator, event schemas, dependency analysis and limit helpers, without starting a worker or opening a network connection. The executor conformance test uses the platform package, SQLite, the executor, and the checker; no worker runtime is imported. No new dependencies, no code comments, no model calls, no network calls, and no Git commands were used.
 
 ## CLI Usage
 
@@ -52,8 +52,18 @@ Exit codes: `0` (`READY`), `1` (`USABLE_WITH_GAPS`), `2` (`NOT_USABLE`), `3` (un
 | Phase 3B final combined suite, run 2 (after the final code/test edits): `pytest tests/standins tests/conformance -q --tb=short -rs` | 178 passed, 0 failed in 21.97s (18 stand-ins + 160 conformance) | TESTED AND PASSED |
 | Phase 3B targeted mutation rerun (6 changed/added conditions; copied worktree, in-memory-equivalent full conformance tests, exact byte restore) | 6/6 caught (`exit 1`), 0 equivalent survivors, 0 timeouts; restored `checks.py` SHA-256 `40c73b61ba21d60c5e01be166082a6e6c101cc0e895ebbb5a562f377706b5faa`, `RESTORED_EXACT=True` | TESTED AND PASSED |
 | Follow-up mutation rerun with updated suite (`mutate_run.py`, 4 workers, 191 conditions) | Initial rerun 189 caught, 2 survivors (`042`, `132`), 0 timeouts; added `test_132_repeated_identical_tool_calls_are_counted`; targeted retest of `132` failed as expected (`exit 1`); final 190 caught, 1 explained equivalent survivor (`042`), 0 timeouts | TESTED AND PASSED |
-| Platform agreement across all `EventValidator`-accepted fixtures | 8 new fixtures plus the accepted empty fixture; all four completeness values covered; exactly one known disagreement (`platform_duplicate_start.jsonl`) | TESTED AND PASSED |
-| `python -m tools.packaging.import_check` | 290 found, 290 imported, 0 failures, 13 excluded scratchpad modules (`RESULT: OK`) — not re-run after Part A edits | INSPECTED ONLY (stale after Part A; previously TESTED AND PASSED) |
+| Platform agreement across all `EventValidator`-accepted fixtures | 8 new fixtures plus the accepted empty fixture; all four completeness values covered; exactly one known disagreement (`defect_lifecycle_missing_end.jsonl` / `run-noend`) | TESTED AND PASSED |
+| Follow-up Part B/C targeted new in-process tests | 15 passed, 126 deselected in 3.50s | TESTED AND PASSED |
+| Follow-up Part B/C derived-from limit/invalid test | 1 passed in 1.26s | TESTED AND PASSED |
+| Follow-up Part B/C platform agreement suite | 6 passed in 7.60s | TESTED AND PASSED |
+| Follow-up Part B/C executor conformance suite | 4 passed in 18.84s | TESTED AND PASSED |
+| Follow-up Part B/C final combined suite (after final code/test edits): `python -m pytest tests/conformance tests/standins -q --tb=short -rs` | 202 passed, 0 failed in 75.35s (18 stand-ins + 184 conformance: 32 CLI + 142 in-process + 6 platform agreement + 4 executor E2E) | TESTED AND PASSED |
+| Follow-up Part B/C collection | 184 conformance tests collected in 3.42s | TESTED AND PASSED |
+| Follow-up Part B/C mutation proof (8 rules; baseline probes all rc `0`; each scratch mutation caught by its selected test at rc `1`) | 8/8 `MUTANT_KILLED`, 0 survivors, 0 timeouts; repository untouched; current `checks.py` SHA-256 `cdce732982d5e32356a91b7ecb7913c86d62f5a0e386ec21e8b2addcdeb9c5cc` | TESTED AND PASSED |
+| `python -m tools.packaging.import_check` | `314 modules found, 314 imported, 0 failures, 13 scratchpad modules excluded (RESULT: OK)` | TESTED AND PASSED |
+| Latest conformance suite after review fixes: `pytest tests/conformance -q --tb=short -rs` | `192 passed` in 62.45s (32 CLI + 142 in-process + 8 platform agreement + 10 executor) | TESTED AND PASSED |
+| Latest stand-ins suite after review fixes: `pytest tests/standins -q --tb=short -rs` | `18 passed` in 0.18s | TESTED AND PASSED |
+| Latest review mutation proof (10 scratch mutations; baseline probes all `rc=0`) | 10/10 caught (`rc=1`), 0 survivors, 0 timeouts | TESTED AND PASSED |
 | Full pytest suite | Intentionally not run per instructions | NOT TESTED |
 
 ## Checks Implemented and Verification Status
@@ -377,9 +387,10 @@ The 8 new schema `1.1` fixtures cover all four platform completeness values and 
 | `platform_duplicate_end.jsonl` | `CONTRADICTORY` | `CONTRADICTORY` |
 | `platform_failed.jsonl` | `COMPLETE` | `COMPLETE` |
 | `platform_orphan_completion.jsonl` | `CONTRADICTORY` | `CONTRADICTORY` |
-| `platform_duplicate_start.jsonl` | `COMPLETE` | `CONTRADICTORY` (known disagreement) |
+| `platform_duplicate_start.jsonl` | `CONTRADICTORY` | `CONTRADICTORY` |
+| `defect_lifecycle_missing_end.jsonl` (`run-noend`) | `None` | `INCOMPLETE` (known disagreement) |
 
-`defect_empty.jsonl` is also accepted by `EventValidator`; it has no run or completeness status in either implementation and produces no disagreement. The known-disagreement set is compared for exact equality, so the agreement test fails if a new disagreement appears or the documented duplicate-start disagreement disappears.
+`defect_empty.jsonl` is also accepted by `EventValidator`; it has no run or completeness status in either implementation and produces no disagreement. The current known-disagreement set is exactly `defect_lifecycle_missing_end.jsonl` / `run-noend`: platform `None`, checker `INCOMPLETE`. The agreement test fails if a new disagreement appears or this documented missing-end disagreement disappears.
 
 ## Phase 3B: Platform Schema Alignment, Valid Fixtures and Executor E2E
 
@@ -394,7 +405,7 @@ The checker now validates payload names that the platform schemas actually defin
 | `run_started` declared unknown fields | `unknown_fields` may list a field that the payload cannot supply (for example, a platform schema version without that field). | A declared missing field with `unknown_fields` is a completeness gap (`FIELD_MISSING`, `error_count == 0`, verdict `USABLE_WITH_GAPS`), not an error or refusal (`test_200_declared_unknown_run_started_field_is_gap_not_error`). |
 | `model_output` model name | `ModelOutputPayload` has `model_id`, not `model_name`; the contract prose says “model name”. | Checker requires known non-empty canonical `model_id` and emits `FIELD_MISSING:model_output.model_id`; legacy `model_name` does not substitute (`test_095_legacy_model_name_does_not_substitute_for_model_id`). |
 | Visibility model identity | Visibility must be based on platform `model_id` evidence, not the legacy `model_name` alias. | `_assess_run_visibility` uses `model_id` only; `test_153_model_name_does_not_substitute_for_model_id_in_visibility` proves a `model_name`-only output does not raise observed visibility to `V3`. |
-| Custom namespaced event types | The platform `EventType` enum is locked to supported event types and rejects custom namespaced types such as `demo-agent.mystery_event`; the checker still checks the namespaced envelope shape. | Retained the checker's custom-event coverage, but converted `defect_unknown_event_type.jsonl` to schema `1.1` with canonical payloads and documented its custom-event line as the sole expected `READY` fixture exception. `EventValidator` rejects that line (`INVALID_ENVELOPE`); all other fixture lines validate. |
+| Custom namespaced event types | The platform `EventType` enum is locked to core event types, while schema `1.1` accepts namespaced custom types through the unregistered event path; schema `1.0` refuses them. | Retained checker custom-event coverage: schema `1.1` namespaced unregistered types are accepted, recorded as `UNREGISTERED`, and produce an `EVENT_UNREGISTERED` gap without refusal; profile-registered namespaced types are `REGISTERED_CUSTOM` with no unregistered gap; schema `1.0` namespaced unregistered types are refused as `INVALID_ENVELOPE`. `KNOWN_UNSUPPORTED_READY_EVENT_TYPES` is empty and `defect_unknown_event_type.jsonl` validates. |
 | `run_completed.reported_totals` | Platform `RunCompletedPayload` has `stop_reason`, `last_sequence`, optional `answering_models`, and `unknown_fields`; it has no `reported_totals`. | Kept as an intentional checker-only contract-section-9 mismatch check; platform fixtures omit `reported_totals`. This remains a documented platform/checker difference rather than a fixture defect. |
 | `model_output` token shape | Platform uses `input_tokens`, `output_tokens`, and `total_tokens`; contract section 5 accepts split or total token counts. | Checker accepts either non-negative `total_tokens` or both non-negative split counts, matching the existing ambiguity note. |
 
@@ -407,12 +418,81 @@ Fixture changes:
 
 ### Platform agreement and executor E2E
 
-- `test_platform_agreement.py` now has 3 tests, including `test_every_ready_fixture_line_is_platform_valid_except_known_event_types`: every line of every `READY` fixture must pass `EventValidator` except the one documented custom namespaced event line.
-- `test_plan_executor_conformance.py` executes `EvaluationPlanExecutor` against an in-memory SQLite store with a scripted invoker reporting `tool_calls` and `model_calls`: the executor returns `2` evaluation runs while the invoker executes `4` case/runs; persisted `Event` rows are exported to JSONL; every exported line passes `EventValidator`; the checker reports `4` run IDs, no refused lines, no duplicate conflicts, no `RUN_CONTRADICTORY`, no `RUN_INCOMPLETE`, four `COMPLETE` statuses, and a non-`NOT_USABLE` verdict.
+- `test_platform_agreement.py` now has 6 tests, including `test_every_ready_fixture_line_is_platform_valid_except_known_event_types` and `test_more_than_1000_event_run_agrees_with_platform_completeness`: every line of every `READY` fixture must pass `EventValidator` (no unsupported event-type exception remains).
+- `test_plan_executor_conformance.py` executes `EvaluationPlanExecutor` against an in-memory SQLite store with a scripted invoker reporting `tool_calls` and `model_calls`. Its four tests cover completed passing runs, `AGENT_REFUSED` runs, wrong answers, and a `STEP_LIMIT` failure: persisted `Event` rows are exported to JSONL, validated by `EventValidator`, checked by the conformance checker, and every real-executor run's completeness status is compared with platform `compute_completeness`.
 
 ### Phase 3B verification
 
-- Final combined runs: `178 passed` twice (`18` stand-ins + `160` conformance; `160` conformance = `30` CLI + `126` in-process + `3` platform agreement + `1` executor E2E), labels `TESTED AND PASSED`.
-- Targeted mutation verification: six mutations covering the changed/added conditions — `model_output` `model_id` condition, `model_output` legacy `model_name` fallback, run-start SHA condition, run-start field-kind condition, run-start missing-field condition, and visibility legacy `model_name` fallback — all six were caught (`exit 1`). The copied `checks.py` was restored byte-for-byte (`RESTORED_EXACT=True`; SHA-256 `40c73b61ba21d60c5e01be166082a6e6c101cc0e895ebbb5a562f377706b5faa`), with no survivors or timeouts.
-- Full repository suite: intentionally not run per instructions (`NOT TESTED`); `tools.packaging.import_check` remains stale and was not re-run (`INSPECTED ONLY`).
+- Historical combined verification: `178 passed` (18 stand-ins + 160 conformance; 160 conformance = 30 CLI + 126 in-process + 3 platform agreement + 1 executor E2E), status labels `TESTED AND PASSED` for that revision.
+- Historical targeted mutation verification: six mutations covering the changed/added conditions were caught at `exit 1`; the copied `checks.py` was restored byte-for-byte. Current verification after Part B/C edits is 202 passed (18 stand-ins + 184 conformance) and 8/8 new mutation rules caught; see the Verification Summary.
+- Full repository suite: intentionally not run per instructions (`NOT TESTED`); `tools.packaging.import_check` was not re-run after Part B/C edits (`INSPECTED ONLY`, stale).
+
+## Follow-up Part B/C: Alignment, Diagnostics, Limits and Agreement
+
+### Checker changes
+
+- `tools/conformance/checks.py`:
+  - `derived_from` missing sources and cycles are diagnostics under `run["dependencies"]`; they no longer add `RUN_CONTRADICTORY` gaps or affect completeness, verdict or release limits.
+  - Unified envelope field allowance comes from `AIEvent.model_fields` (includes `derived_from`); `tools/conformance/models.py` optional envelope fields now include `derived_from`.
+  - `blocking_refused_line_count` and `refused_line_count` count every refused line; the unreachable `UNREGISTERED_NOT_YET_SUPPORTED` exclusion branch has been removed.
+- `tools/conformance/checks.py` envelope and payload behavior verified against current platform:
+  - Registered namespaced types are `REGISTERED_CUSTOM` without an unregistered gap.
+  - Unregistered namespaced schema `1.1` types are accepted and produce an `EVENT_UNREGISTERED` gap; schema `1.0` and >150-character names are refused as `INVALID_ENVELOPE` without an unregistered gap; 150 characters is accepted.
+  - `plan_changed` requires current platform fields `plan_id`, `added_steps`, `removed_step_ids`, `reordered_step_ids`, `reason`; `memory_read` with `found: false` permits null `source` and `age_seconds`; null fields in plan/memory payloads require `unknown_fields` declaration.
+  - `derived_from` is ordered in event identity: absent and null are equal, null and `[]` conflict, order differences conflict; 50 entries accepted; 51, self-reference, duplicates, and schema `1.0` refused.
+  - `max_events` and payload limits exclude worker lifecycle events; equality at a limit is accepted; 1,001 counted events is accepted at limit 1,001 and 1,002 is refused without truncation.
+- `tools/conformance/models.py`: added `derived_from` to optional envelope fields.
+
+### Tests and verification
+
+- Added 16 in-process tests bringing `test_checks_in_process.py` to 142 tests; added one >1,000-event platform-agreement test bringing that file to 6 tests; expanded `test_plan_executor_conformance.py` to 4 tests (completed, `AGENT_REFUSED`, wrong answers, `STEP_LIMIT` failure), each comparing every real-executor run's checker completeness with platform `compute_completeness`.
+- Initial current baseline before Part B/C edits: `182 passed`; targeted platform agreement: `5 passed`.
+- Current final combined run: `python -m pytest tests/conformance tests/standins -q --tb=short -rs` -> `202 passed` in 75.35s (`18` stand-ins + `184` conformance = `32` CLI + `142` in-process + `6` platform agreement + `4` executor E2E); `TESTED AND PASSED`.
+- Current 8-rule mutation proof, run in a scratch copy outside the repository with baseline probes all passing (`rc=0`), each rule in turn breaking its selected test (`rc=1`): registered custom classification; unregistered gap only for accepted schema-`1.1` namespaced events; `plan_changed` current fields; `memory_read` `found: false` nullable source/age; `derived_from` in identity; `derived_from` dependencies diagnostics-only; `max_events` excludes worker lifecycle; payload limit excludes worker lifecycle. Result: `8/8 MUTANT_KILLED`, `0` survivors, `0` timeouts; repository source/tests were not mutated.
+- Preserved the single known platform completeness disagreement: `defect_lifecycle_missing_end.jsonl` / `run-noend` -> platform `None`, checker `INCOMPLETE`.
+
+## Latest Review Follow-up: Deep JSON, Platform Completeness, Refusals and Executor Events
+
+### Implemented changes
+
+- `tools/conformance/checks.py`:
+  - Both raw JSON parsing paths (`check_envelopes` and `_refused_event_counts`) catch `RecursionError` alongside `json.JSONDecodeError`, so deeply nested invalid lines are isolated as refused lines rather than internal errors.
+  - `_platform_events` filters to platform-accepted events, deduplicates by `event_id`, and fills missing sequence numbers using storage-like `max(previous)+1` allocation per `(run_id, producer_id)` starting from `1` in input order.
+  - `_refused_event_counts` counts every validation-refused line whose raw JSON is a top-level object with a stripped, non-empty string `run_id`; counts are not limited to schema-only failures.
+  - `_platform_assessments` applies `assess_completeness` to the normalized accepted events and exposes `platform_completeness` as `{value, causes}` with sorted causes.
+  - Each run exposes `refused_event_count`; a refused count downgrades `COMPLETE`/`UNKNOWN` to `INCOMPLETE`, preserves stronger statuses, forces `counts_as_passed=False`, and keeps the refusal diagnostic.
+  - Removed the unreachable `UNREGISTERED_NOT_YET_SUPPORTED` exclusion branch; every refused line is counted and blocks release limits uniformly.
+- `tools/conformance/report.py`: passes `valid_envelope_events` and refused counts by run into `check_runs`.
+- `tests/conformance/test_conformance.py`: deep nesting regression raised to `100000` levels while preserving the refusal/isolation assertions.
+- `tests/conformance/test_checks_in_process.py`: tests 067-069 now expect `INCOMPLETE` with `refused_event_count == 2` for refused-line scenarios; in-process suite remains 142 tests.
+- `tests/conformance/test_platform_agreement.py`:
+  - Platform completeness helper mirrors accepted-event deduplication, storage-like sequence allocation, and `assess_completeness` causes.
+  - Exhaustive single-change mutation test covers the requested remove/repeat events, repeat/conflicting `event_id`, sequence change/reuse, producer change, naive timestamp, parent removal/cycle/missing parent, missing/self `derived_from`, unregistered type, and payload-field removal.
+  - Agreement assertions enforce checker never softer than platform under `COMPLETE`, `UNKNOWN`, then `INCOMPLETE`/`CONTRADICTORY`/`null`; stricter checker status is permitted only for refused events or lifecycle/cause codes `MISSING_RUN_STARTED`, `MISSING_RUN_END`, `PARENT_CYCLE`, `RETRIEVAL_COMPLETED_WITHOUT_START`.
+  - Added missing-sequence normalization agreement coverage (`e7` -> `COMPLETE`, `e1` -> `CONTRADICTORY`/`SEQUENCE_REUSED`) and assertion of refused counts/status/non-passing results. File now has 8 tests.
+- `tests/conformance/test_plan_executor_conformance.py`:
+  - `_export_event` includes `derived_from` when not `None`, preserving `[]` distinct from absent.
+  - Platform status helper deduplicates by `event_id` and assigns storage-like missing sequences.
+  - Added `EventsAgentInvoker` plus parametrized scenarios `healthy`, `repeated_calls`, `failed_tool`, `refusal`, and `unregistered_type`; added a one-run >1,000-event execution case. File now has 10 tests.
+
+### Verification
+
+- `python -m pytest tests/conformance -q --tb=short -rs` -> `192 passed in 60.91s`; `TESTED AND PASSED`.
+- `python -m pytest tests/standins -q --tb=short -rs` -> `18 passed in 0.18s`; `TESTED AND PASSED`.
+- `python -m tools.packaging.import_check` -> `314 modules found in src`, `314 modules imported from the wheel`, `0 import failures`, `13 scratchpad modules excluded`, `RESULT: OK`; `TESTED AND PASSED`.
+- Scratch-copy mutation proof (`C:\Users\user\AppData\Local\Temp\opencode\review_mutation_proof.py`; baseline probes all `rc=0`; repository untouched):
+  - `M1` remove deep-JSON `RecursionError` catches -> failed `test_deeply_nested_json_reported_as_invalid_line_without_crash` (`rc=1`, internal error).
+  - `M2` include refused events in platform completeness -> failed exhaustive agreement (`rc=1`).
+  - `M3` remove accepted-event `event_id` deduplication -> failed exhaustive agreement (`rc=1`).
+  - `M4` assign wrong missing sequence number -> failed missing-sequence normalization test (`rc=1`).
+  - `M5` drop platform completeness causes -> failed missing-sequence normalization test (`rc=1`).
+  - `M6` count only schema-refused lines -> failed exhaustive agreement on naive timestamp (`rc=1`).
+  - `M7` remove refused-status downgrade -> failed exhaustive agreement (`rc=1`).
+  - `M8` remove refusal status/count handling -> failed exhaustive agreement (`rc=1`); the standalone `counts_as_passed` guard is redundant with the status downgrade, so its removal alone is an equivalent mutant.
+  - `M9` omit `derived_from` from executor export field list -> failed executor `healthy` scenario (`rc=1`, `KeyError`).
+  - `M10` export `derived_from` only when truthy -> failed executor `healthy` scenario (`rc=1`, `[]` lost).
+  - Result: `10/10` caught, `0` survivors, `0` timeouts; all restored to scratch originals.
+- Static check after edits: an occurrence search finds `UNREGISTERED_NOT_YET_SUPPORTED` only in this report's history; no occurrence remains under `tools/` or `tests/`; `INSPECTED ONLY`.
+- Known disagreement remains exactly `defect_lifecycle_missing_end.jsonl` / `run-noend`: platform `None`, checker `INCOMPLETE`.
+
 

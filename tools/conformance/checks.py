@@ -1,31 +1,39 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import replace
+import json
 from typing import Any
-
-from pydantic import ValidationError
 
 from ai_eval_platform.ingestion.event_validator import (
     EventValidator,
-    ValidationFailure,
     ValidationCode,
+    ValidationFailure,
 )
 from ai_eval_platform.schemas.events.common import AIEvent
+from ai_eval_platform.schemas.events.plan_memory_events import (
+    MemoryReadPayload,
+    MemoryWrittenPayload,
+    PlanChangedPayload,
+    PlanCreatedPayload,
+)
+from ai_eval_platform.storage.completeness import assess_completeness
+from ai_eval_platform.storage.event_dependencies import event_dependencies
+from ai_eval_platform.storage.event_limits import is_worker_lifecycle
 
 from .models import (
-    ALLOWED_ENVELOPE_FIELDS,
     COMPLETENESS_PRECEDENCE,
     CORE_EVENT_TYPES,
-    EVIDENCE_BASIS_VALUES,
+    EVENT_LIMIT_CODE,
     NAMESPACED_EVENT_TYPE_RE,
+    PAYLOAD_LIMIT_CODE,
     RELEASE_LIMITS,
-    REQUIRED_ENVELOPE_FIELDS,
     RUN_COMPLETED_STOP_REASONS,
     RUN_FAILED_STOP_REASONS,
     RUN_STARTED_REQUIRED_FIELDS,
-    SCHEMA_VERSION_RE,
     SHA256_RE,
     STOP_REASONS,
+    UNREGISTERED_REGISTRATION,
     VISIBILITY_ORDER,
     AgentProfile,
     GapAccumulator,
@@ -36,66 +44,70 @@ from .models import (
     is_non_negative_int,
     is_non_negative_number,
     is_strict_int,
+    names_unregistered_type,
     parse_tz_timestamp,
+    payload_size,
 )
-import json
 
-UNREGISTERED_NOT_YET_SUPPORTED = "UNREGISTERED_NOT_YET_SUPPORTED"
-
-
-def _is_type_only_namespaced_refusal(
-    line: str,
-    failure: ValidationFailure,
-) -> bool:
-    if failure.code not in {
-        ValidationCode.INVALID_ENVELOPE,
-        ValidationCode.UNKNOWN_EVENT_TYPE,
-    }:
-        return False
-    try:
-        raw = json.loads(line)
-    except (json.JSONDecodeError, RecursionError):
-        return False
-    if not isinstance(raw, dict):
-        return False
-    event_type = raw.get("event_type")
-    if not isinstance(event_type, str):
-        return False
-    event_type = event_type.strip()
-    if not NAMESPACED_EVENT_TYPE_RE.match(event_type):
-        return False
-    if event_type in CORE_EVENT_TYPES:
-        return False
-    probe = dict(raw)
-    probe["event_type"] = "run_completed"
-    try:
-        AIEvent.model_validate(probe)
-    except (ValidationError, RecursionError):
-        return False
-    return True
+_ENVELOPE_FIELDS = frozenset(AIEvent.model_fields)
+_DIAGNOSTIC_REQUIRED_FIELDS = (
+    "event_id",
+    "schema_version",
+    "system_id",
+    "system_version",
+    "run_id",
+    "event_type",
+    "producer_id",
+    "evidence_basis",
+)
 
 
-def check_platform_validation(lines: list[str]) -> dict[str, Any]:
+def _validate_lines(lines: list[str]) -> list[tuple[int, str, Any]]:
     validator = EventValidator()
-    refused_lines: list[dict[str, Any]] = []
-    blocking_refused_line_count = 0
+    results: list[tuple[int, str, Any]] = []
     for line_number, line in enumerate(lines, start=1):
         if not line.strip():
             continue
-        result = validator.validate(line)
-        if not isinstance(result, ValidationFailure):
-            continue
-        if _is_type_only_namespaced_refusal(line, result):
-            code = UNREGISTERED_NOT_YET_SUPPORTED
-        else:
-            code = result.code.value
-            blocking_refused_line_count += 1
-        refused_lines.append({"line_number": line_number, "code": code})
+        results.append((line_number, line, validator.validate(line)))
+    return results
+
+
+def _platform_validation_summary(
+    validated: list[tuple[int, str, Any]],
+) -> dict[str, Any]:
+    refused_lines = [
+        {"line_number": line_number, "code": result.code.value}
+        for line_number, _, result in validated
+        if isinstance(result, ValidationFailure)
+    ]
     return {
         "refused_line_count": len(refused_lines),
-        "blocking_refused_line_count": blocking_refused_line_count,
+        "blocking_refused_line_count": len(refused_lines),
         "refused_lines": refused_lines,
     }
+
+
+def _refused_event_counts(
+    validated: list[tuple[int, str, Any]],
+) -> dict[str, int]:
+    counts: dict[str, int] = defaultdict(int)
+    for _, line, result in validated:
+        if not isinstance(result, ValidationFailure):
+            continue
+        try:
+            raw = json.loads(line)
+        except (json.JSONDecodeError, RecursionError):
+            continue
+        if not isinstance(raw, dict):
+            continue
+        run_id = raw.get("run_id")
+        if isinstance(run_id, str) and run_id.strip():
+            counts[run_id.strip()] += 1
+    return dict(counts)
+
+
+def check_platform_validation(lines: list[str]) -> dict[str, Any]:
+    return _platform_validation_summary(_validate_lines(lines))
 
 
 def _classify_event_type(event_type: str, profile: AgentProfile) -> str:
@@ -108,201 +120,204 @@ def _classify_event_type(event_type: str, profile: AgentProfile) -> str:
     return "UNNAMESPACED"
 
 
+def _diagnostic_event(
+    raw: dict[str, Any],
+    profile: AgentProfile,
+) -> tuple[dict[str, Any], ParsedEvent] | None:
+    if not all(is_non_empty_str(raw.get(name)) for name in _DIAGNOSTIC_REQUIRED_FIELDS):
+        return None
+    payload = raw.get("payload")
+    if not isinstance(payload, dict):
+        return None
+    parsed_ts, _ = parse_tz_timestamp(raw.get("timestamp"))
+    if parsed_ts is None:
+        return None
+    ts_utc = parsed_ts.isoformat()
+    event_type = raw["event_type"].strip()
+    schema_version = raw["schema_version"]
+    event_type_class = _classify_event_type(event_type, profile)
+    sequence_number = raw.get("sequence_number")
+    if sequence_number is not None and not is_non_negative_int(sequence_number):
+        sequence_number = None
+    derived_raw = raw.get("derived_from")
+    if isinstance(derived_raw, list) and all(isinstance(item, str) for item in derived_raw):
+        derived_from: tuple[str, ...] | None = tuple(derived_raw)
+    elif derived_raw is None:
+        derived_from = None
+    else:
+        derived_from = None
+    normalized = {
+        "event_id": raw["event_id"].strip(),
+        "schema_version": schema_version,
+        "system_id": raw["system_id"].strip(),
+        "system_version": raw["system_version"].strip(),
+        "run_id": raw["run_id"].strip(),
+        "event_type": event_type,
+        "timestamp": ts_utc,
+        "producer_id": raw["producer_id"].strip(),
+        "evidence_basis": raw["evidence_basis"],
+        "payload": payload,
+        "sequence_number": sequence_number,
+        "parent_event_id": raw["parent_event_id"].strip()
+        if isinstance(raw.get("parent_event_id"), str)
+        else None,
+        "correlation_id": raw["correlation_id"].strip()
+        if isinstance(raw.get("correlation_id"), str)
+        else None,
+        "causation_id": raw["causation_id"].strip()
+        if isinstance(raw.get("causation_id"), str)
+        else None,
+        "step_id": raw["step_id"].strip() if isinstance(raw.get("step_id"), str) else None,
+        "trace_id": raw["trace_id"].strip() if isinstance(raw.get("trace_id"), str) else None,
+        "session_id": raw["session_id"].strip()
+        if isinstance(raw.get("session_id"), str)
+        else None,
+        "derived_from": list(derived_from) if derived_from is not None else None,
+    }
+    try:
+        digest = canonical_json(normalized)
+        payload_bytes = payload_size(payload)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    registration = (
+        UNREGISTERED_REGISTRATION
+        if event_type_class == "UNREGISTERED"
+        and names_unregistered_type(event_type, schema_version)
+        else None
+    )
+    parsed = ParsedEvent(
+        event_id=normalized["event_id"],
+        schema_version=schema_version,
+        system_id=normalized["system_id"],
+        system_version=normalized["system_version"],
+        run_id=normalized["run_id"],
+        event_type=event_type,
+        event_type_class=event_type_class,
+        timestamp=parsed_ts,
+        timestamp_utc=ts_utc,
+        producer_id=normalized["producer_id"],
+        evidence_basis=normalized["evidence_basis"],
+        payload=payload,
+        sequence_number=sequence_number,
+        parent_event_id=normalized["parent_event_id"],
+        correlation_id=normalized["correlation_id"],
+        causation_id=normalized["causation_id"],
+        step_id=normalized["step_id"],
+        trace_id=normalized["trace_id"],
+        session_id=normalized["session_id"],
+        canonical_digest=digest,
+        payload_bytes=payload_bytes,
+        derived_from=derived_from,
+        registration=registration,
+    )
+    return (normalized, parsed)
+
+
 def check_envelopes(
     lines: list[str],
     profile: AgentProfile,
     gaps: GapAccumulator,
+    validated: list[tuple[int, str, Any]] | None = None,
 ) -> tuple[list[ParsedEvent], dict[str, Any]]:
+    if validated is None:
+        validated = _validate_lines(lines)
     valid_events: list[ParsedEvent] = []
     issue_counts: dict[str, int] = defaultdict(int)
     unregistered_types: set[str] = set()
     unknown_field_lines: list[dict[str, int]] = []
     refused_line_count = 0
-    total_lines = 0
+    total_lines = len(validated)
 
-    for line_number, line in enumerate(lines, start=1):
-        if not line.strip():
-            continue
-        total_lines += 1
+    for line_number, line, result in validated:
+        refused = isinstance(result, ValidationFailure)
+        refusal_code = result.code.value if refused else None
         try:
             raw = json.loads(line)
         except (json.JSONDecodeError, RecursionError):
-            gaps.add("EVENT_REFUSED", "INVALID_JSON", "envelope")
-            issue_counts["INVALID_JSON"] += 1
+            raw = None
+        ts_utc: str | None = None
+        if isinstance(raw, dict):
+            parsed_ts_for_gap, _ = parse_tz_timestamp(raw.get("timestamp"))
+            if parsed_ts_for_gap is not None:
+                ts_utc = parsed_ts_for_gap.isoformat()
+        if refused:
             refused_line_count += 1
-            continue
+            assert refusal_code is not None
+            gaps.add("EVENT_REFUSED", refusal_code, "platform_validation", ts_utc)
+            issue_counts[refusal_code] += 1
 
         if not isinstance(raw, dict):
-            gaps.add("EVENT_REFUSED", "ENVELOPE_NOT_OBJECT", "envelope")
-            issue_counts["ENVELOPE_NOT_OBJECT"] += 1
-            refused_line_count += 1
             continue
 
-        line_errors: list[str] = []
-        raw_ts = raw.get("timestamp")
-        parsed_ts, ts_error = parse_tz_timestamp(raw_ts)
-        ts_utc = parsed_ts.isoformat() if parsed_ts is not None else None
-
-        unknown_keys = sorted(key for key in raw if key not in ALLOWED_ENVELOPE_FIELDS)
-        unknown_field_count = len(unknown_keys)
-        if unknown_field_count > 0:
+        unknown_keys = sorted(key for key in raw if key not in _ENVELOPE_FIELDS)
+        if unknown_keys:
             unknown_field_lines.append(
                 {
                     "line_number": line_number,
-                    "unknown_field_count": unknown_field_count,
+                    "unknown_field_count": len(unknown_keys),
                 }
             )
-
-        for field_name in REQUIRED_ENVELOPE_FIELDS:
-            if field_name not in raw or raw[field_name] is None:
-                line_errors.append(f"ENVELOPE_MISSING_FIELD:{field_name}")
-
-        for str_field in (
-            "event_id",
-            "system_id",
-            "system_version",
-            "run_id",
-            "event_type",
-            "producer_id",
-        ):
-            if str_field in raw and raw[str_field] is not None and not is_non_empty_str(raw[str_field]):
-                line_errors.append(f"ENVELOPE_INVALID_FIELD:{str_field}")
-
-        schema_version = raw.get("schema_version")
-        if schema_version is not None and (
-            not isinstance(schema_version, str) or not SCHEMA_VERSION_RE.match(schema_version)
-        ):
-            line_errors.append("ENVELOPE_INVALID_SCHEMA_VERSION")
-
-        if "timestamp" in raw and raw["timestamp"] is not None and ts_error is not None:
-            line_errors.append(ts_error)
-
-        evidence_basis = raw.get("evidence_basis")
-        if evidence_basis is not None and (
-            not isinstance(evidence_basis, str) or evidence_basis not in EVIDENCE_BASIS_VALUES
-        ):
-            line_errors.append("ENVELOPE_INVALID_EVIDENCE_BASIS")
-
-        payload = raw.get("payload")
-        if "payload" in raw and raw["payload"] is not None and not isinstance(payload, dict):
-            line_errors.append("ENVELOPE_INVALID_PAYLOAD_TYPE")
-
-        seq = raw.get("sequence_number")
-        if seq is not None and not is_non_negative_int(seq):
-            line_errors.append("ENVELOPE_INVALID_SEQUENCE_NUMBER")
-
-        for opt_str in (
-            "parent_event_id",
-            "correlation_id",
-            "causation_id",
-            "step_id",
-            "trace_id",
-            "session_id",
-        ):
-            opt_val = raw.get(opt_str)
-            if opt_val is not None and not is_non_empty_str(opt_val):
-                line_errors.append(f"ENVELOPE_INVALID_FIELD:{opt_str}")
 
         event_type_val = raw.get("event_type")
         event_type_class = "INVALID"
         if is_non_empty_str(event_type_val):
-            event_type_class = _classify_event_type(event_type_val.strip(), profile)
+            event_type_clean = event_type_val.strip()
+            event_type_class = _classify_event_type(event_type_clean, profile)
             if event_type_class == "UNNAMESPACED":
-                line_errors.append("ENVELOPE_UNNAMESPACED_EVENT_TYPE")
-                gaps.add("EVENT_UNREGISTERED", "EVENT_UNREGISTERED:unnamespaced", "envelope", ts_utc)
-                issue_counts["EVENT_UNREGISTERED"] += 1
-
-        if line_errors or unknown_field_count > 0:
-            refused_line_count += 1
-            if unknown_field_count > 0:
                 gaps.add(
-                    "EVENT_REFUSED",
-                    "ENVELOPE_UNKNOWN_FIELD",
+                    "EVENT_UNREGISTERED",
+                    "EVENT_UNREGISTERED:unnamespaced",
                     "envelope",
                     ts_utc,
-                    count=unknown_field_count,
                 )
-                issue_counts["ENVELOPE_UNKNOWN_FIELD"] += unknown_field_count
-            for code in sorted(set(line_errors)):
-                gaps.add("EVENT_REFUSED", code, "envelope", ts_utc)
-                issue_counts[code] += 1
+                issue_counts["EVENT_UNREGISTERED"] += 1
+            elif (
+                event_type_class == "UNREGISTERED"
+                and not refused
+                and names_unregistered_type(event_type_clean, raw.get("schema_version"))
+            ):
+                unregistered_types.add(event_type_clean)
+                gaps.add(
+                    "EVENT_UNREGISTERED",
+                    f"EVENT_UNREGISTERED:{event_type_clean}",
+                    "envelope",
+                    ts_utc,
+                )
+
+        if refused and result.code is not ValidationCode.SCHEMA_VALIDATION_ERROR:
             continue
 
-        assert parsed_ts is not None
-        assert ts_utc is not None
-        assert isinstance(payload, dict)
-
-        event_type_clean = raw["event_type"].strip()
-        if event_type_class == "UNREGISTERED":
-            unregistered_types.add(event_type_clean)
-            gaps.add(
-                "EVENT_UNREGISTERED",
-                f"EVENT_UNREGISTERED:{event_type_clean}",
-                "envelope",
-                ts_utc,
-            )
-
-        normalized = {
-            "event_id": raw["event_id"].strip(),
-            "schema_version": raw["schema_version"],
-            "system_id": raw["system_id"].strip(),
-            "system_version": raw["system_version"].strip(),
-            "run_id": raw["run_id"].strip(),
-            "event_type": event_type_clean,
-            "timestamp": ts_utc,
-            "producer_id": raw["producer_id"].strip(),
-            "evidence_basis": raw["evidence_basis"],
-            "payload": payload,
-            "sequence_number": seq,
-            "parent_event_id": raw["parent_event_id"].strip()
-            if isinstance(raw.get("parent_event_id"), str)
-            else None,
-            "correlation_id": raw["correlation_id"].strip()
-            if isinstance(raw.get("correlation_id"), str)
-            else None,
-            "causation_id": raw["causation_id"].strip()
-            if isinstance(raw.get("causation_id"), str)
-            else None,
-            "step_id": raw["step_id"].strip() if isinstance(raw.get("step_id"), str) else None,
-            "trace_id": raw["trace_id"].strip() if isinstance(raw.get("trace_id"), str) else None,
-            "session_id": raw["session_id"].strip()
-            if isinstance(raw.get("session_id"), str)
-            else None,
-        }
-        try:
-            digest = canonical_json(normalized)
-            payload_bytes = len(canonical_json(payload).encode("utf-8"))
-        except RecursionError:
-            gaps.add("EVENT_REFUSED", "INVALID_JSON", "envelope", ts_utc)
-            issue_counts["INVALID_JSON"] += 1
-            refused_line_count += 1
+        built = _diagnostic_event(raw, profile)
+        if built is None:
             continue
-
-        valid_events.append(
-            ParsedEvent(
-                event_id=normalized["event_id"],
-                schema_version=normalized["schema_version"],
-                system_id=normalized["system_id"],
-                system_version=normalized["system_version"],
-                run_id=normalized["run_id"],
-                event_type=normalized["event_type"],
-                event_type_class=event_type_class,
-                timestamp=parsed_ts,
-                timestamp_utc=ts_utc,
-                producer_id=normalized["producer_id"],
-                evidence_basis=normalized["evidence_basis"],
-                payload=payload,
-                sequence_number=normalized["sequence_number"],
-                parent_event_id=normalized["parent_event_id"],
-                correlation_id=normalized["correlation_id"],
-                causation_id=normalized["causation_id"],
-                step_id=normalized["step_id"],
-                trace_id=normalized["trace_id"],
-                session_id=normalized["session_id"],
-                canonical_digest=digest,
-                payload_bytes=payload_bytes,
-            )
+        _, parsed = built
+        parsed = ParsedEvent(
+            event_id=parsed.event_id,
+            schema_version=parsed.schema_version,
+            system_id=parsed.system_id,
+            system_version=parsed.system_version,
+            run_id=parsed.run_id,
+            event_type=parsed.event_type,
+            event_type_class=parsed.event_type_class,
+            timestamp=parsed.timestamp,
+            timestamp_utc=parsed.timestamp_utc,
+            producer_id=parsed.producer_id,
+            evidence_basis=parsed.evidence_basis,
+            payload=parsed.payload,
+            sequence_number=parsed.sequence_number,
+            parent_event_id=parsed.parent_event_id,
+            correlation_id=parsed.correlation_id,
+            causation_id=parsed.causation_id,
+            step_id=parsed.step_id,
+            trace_id=parsed.trace_id,
+            session_id=parsed.session_id,
+            canonical_digest=parsed.canonical_digest,
+            payload_bytes=parsed.payload_bytes,
+            derived_from=parsed.derived_from,
+            platform_accepted=not refused,
+            registration=parsed.registration,
         )
+        valid_events.append(parsed)
 
     summary = {
         "total_lines": total_lines,
@@ -310,6 +325,10 @@ def check_envelopes(
         "refused_line_count": refused_line_count,
         "issue_counts": {key: issue_counts[key] for key in sorted(issue_counts)},
         "unregistered_event_types": sorted(unregistered_types),
+        "unregistered_registrations": {
+            event_type: UNREGISTERED_REGISTRATION
+            for event_type in sorted(unregistered_types)
+        },
         "unknown_field_lines": unknown_field_lines,
     }
     return valid_events, summary
@@ -736,10 +755,12 @@ def _check_lifecycle_for_run(
         gaps.add("RUN_CONTRADICTORY", "PARENT_CYCLE", "lifecycle")
 
     max_events = profile.limits.get("max_events")
-    if is_strict_int(max_events) and max_events >= 0 and len(run_events) > max_events:
-        issues.add("MAX_EVENTS_EXCEEDED")
-        incomplete = True
-        gaps.add("RUN_INCOMPLETE", "MAX_EVENTS_EXCEEDED", "lifecycle")
+    if is_strict_int(max_events) and max_events >= 0:
+        counted_events = [ev for ev in run_events if not is_worker_lifecycle(ev)]
+        if len(counted_events) > max_events:
+            issues.add(EVENT_LIMIT_CODE)
+            incomplete = True
+            gaps.add("RUN_INCOMPLETE", EVENT_LIMIT_CODE, "lifecycle")
 
     unexplained_failure = False
     if len(end_events) == 1 and end_events[0].event_type == "run_failed" and stop_reason != "AGENT_REFUSED":
@@ -787,15 +808,37 @@ def _check_payload_for_run(
     if max_payload_bytes is None:
         max_payload_bytes = profile.limits.get("max_payload_size")
 
+    plan_created_fields = tuple(
+        name
+        for name in PlanCreatedPayload.model_fields
+        if name not in {"unknown_fields", "time_basis"}
+    )
+    plan_changed_fields = tuple(
+        name
+        for name in PlanChangedPayload.model_fields
+        if name not in {"unknown_fields", "time_basis"}
+    )
+    memory_read_fields = tuple(
+        name
+        for name in MemoryReadPayload.model_fields
+        if name not in {"unknown_fields", "time_basis"}
+    )
+    memory_written_fields = tuple(
+        name
+        for name in MemoryWrittenPayload.model_fields
+        if name not in {"unknown_fields", "time_basis"}
+    )
+
     for ev in run_events:
         payload = ev.payload
         if (
             is_strict_int(max_payload_bytes)
             and max_payload_bytes >= 0
+            and not is_worker_lifecycle(ev)
             and ev.payload_bytes > max_payload_bytes
         ):
             payload_limit_exceeded = True
-            gaps.add("RUN_INCOMPLETE", "MAX_PAYLOAD_BYTES_EXCEEDED", "payload", ev.timestamp_utc)
+            gaps.add("RUN_INCOMPLETE", PAYLOAD_LIMIT_CODE, "payload", ev.timestamp_utc)
 
         if ev.event_type == "tool_completed":
             if not isinstance(payload.get("success"), bool):
@@ -849,77 +892,151 @@ def _check_payload_for_run(
                 gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
 
         elif ev.event_type == "plan_created":
-            if not is_non_empty_str(payload.get("plan_id")):
-                code = "FIELD_MISSING:plan_created.plan_id"
-                missing_section5.add(code)
-                gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
-            if not isinstance(payload.get("steps"), list):
-                code = "FIELD_MISSING:plan_created.steps"
-                missing_section5.add(code)
-                gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
+            declared_unknown = payload.get("unknown_fields")
+            if not isinstance(declared_unknown, list):
+                declared_unknown = []
+            for field_name in plan_created_fields:
+                if field_name not in payload:
+                    code = f"FIELD_MISSING:plan_created.{field_name}"
+                    missing_section5.add(code)
+                    gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
+                    continue
+                value = payload.get(field_name)
+                if field_name == "plan_id" and not is_non_empty_str(value):
+                    code = "FIELD_MISSING:plan_created.plan_id"
+                    missing_section5.add(code)
+                    gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
+                elif field_name == "steps":
+                    if value is None and "steps" in declared_unknown:
+                        continue
+                    if value is None or not isinstance(value, list):
+                        code = "FIELD_MISSING:plan_created.steps"
+                        missing_section5.add(code)
+                        gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
 
         elif ev.event_type == "plan_changed":
-            if not is_non_empty_str(payload.get("plan_id")):
-                code = "FIELD_MISSING:plan_changed.plan_id"
-                missing_section5.add(code)
-                gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
-            has_diff = any(
-                isinstance(payload.get(key), list)
-                for key in (
-                    "steps_added",
-                    "steps_removed",
-                    "steps_reordered",
-                    "added",
-                    "removed",
-                    "reordered",
-                )
-            )
-            if not has_diff:
-                code = "FIELD_MISSING:plan_changed.step_changes"
-                missing_section5.add(code)
-                gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
-            if not is_known_str(payload.get("reason")):
-                code = "FIELD_MISSING:plan_changed.reason"
-                missing_section5.add(code)
-                gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
+            declared_unknown = payload.get("unknown_fields")
+            if not isinstance(declared_unknown, list):
+                declared_unknown = []
+            for field_name in plan_changed_fields:
+                if field_name not in payload:
+                    code = f"FIELD_MISSING:plan_changed.{field_name}"
+                    missing_section5.add(code)
+                    gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
+                    continue
+                value = payload.get(field_name)
+                if field_name == "plan_id":
+                    if not is_non_empty_str(value):
+                        code = "FIELD_MISSING:plan_changed.plan_id"
+                        missing_section5.add(code)
+                        gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
+                elif field_name == "reason":
+                    if value is not None and not is_known_str(value):
+                        code = "FIELD_MISSING:plan_changed.reason"
+                        missing_section5.add(code)
+                        gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
+                    elif value is None and field_name not in declared_unknown:
+                        code = "FIELD_MISSING:plan_changed.reason"
+                        missing_section5.add(code)
+                        gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
+                elif value is None:
+                    if field_name not in declared_unknown:
+                        code = f"FIELD_MISSING:plan_changed.{field_name}"
+                        missing_section5.add(code)
+                        gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
+                elif not isinstance(value, list):
+                    code = f"FIELD_MISSING:plan_changed.{field_name}"
+                    missing_section5.add(code)
+                    gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
 
         elif ev.event_type == "memory_read":
-            mem_key = payload.get("memory_key") if "memory_key" in payload else payload.get("key")
-            if not is_non_empty_str(mem_key):
-                code = "FIELD_MISSING:memory_read.key"
-                missing_section5.add(code)
-                gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
-            has_age = any(
-                is_non_negative_number(payload.get(key))
-                for key in ("age_seconds", "age", "entry_age")
-            )
-            if not has_age:
-                code = "FIELD_MISSING:memory_read.age"
-                missing_section5.add(code)
-                gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
-            if not is_known_str(payload.get("source")):
-                code = "FIELD_MISSING:memory_read.source"
-                missing_section5.add(code)
-                gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
-            if not isinstance(payload.get("found"), bool):
-                code = "FIELD_MISSING:memory_read.found"
-                missing_section5.add(code)
-                gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
+            declared_unknown = payload.get("unknown_fields")
+            if not isinstance(declared_unknown, list):
+                declared_unknown = []
+            for field_name in memory_read_fields:
+                if field_name not in payload:
+                    code = f"FIELD_MISSING:memory_read.{field_name}"
+                    missing_section5.add(code)
+                    gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
+            raw_found = payload.get("found")
+            found = raw_found if isinstance(raw_found, bool) else None
+            if "memory_key" in payload:
+                value = payload.get("memory_key")
+                if value is None and "memory_key" in declared_unknown:
+                    pass
+                elif not is_non_empty_str(value):
+                    code = "FIELD_MISSING:memory_read.memory_key"
+                    missing_section5.add(code)
+                    gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
+            if "found" in payload:
+                if raw_found is None and "found" in declared_unknown:
+                    pass
+                elif not isinstance(raw_found, bool):
+                    code = "FIELD_MISSING:memory_read.found"
+                    missing_section5.add(code)
+                    gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
+            if found is not False:
+                if "source" in payload:
+                    source = payload.get("source")
+                    if source is None and "source" in declared_unknown:
+                        pass
+                    elif not is_known_str(source):
+                        code = "FIELD_MISSING:memory_read.source"
+                        missing_section5.add(code)
+                        gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
+                if "age_seconds" in payload:
+                    age = payload.get("age_seconds")
+                    if age is None and "age_seconds" in declared_unknown:
+                        pass
+                    elif not is_non_negative_number(age):
+                        code = "FIELD_MISSING:memory_read.age_seconds"
+                        missing_section5.add(code)
+                        gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
+            elif found is False:
+                source = payload.get("source")
+                age = payload.get("age_seconds")
+                if source is not None and not is_known_str(source):
+                    code = "FIELD_MISSING:memory_read.source"
+                    missing_section5.add(code)
+                    gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
+                if age is not None and not is_non_negative_number(age):
+                    code = "FIELD_MISSING:memory_read.age_seconds"
+                    missing_section5.add(code)
+                    gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
 
         elif ev.event_type == "memory_written":
-            mem_key = payload.get("memory_key") if "memory_key" in payload else payload.get("key")
-            if not is_non_empty_str(mem_key):
-                code = "FIELD_MISSING:memory_written.key"
-                missing_section5.add(code)
-                gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
-            if not is_known_str(payload.get("source")):
-                code = "FIELD_MISSING:memory_written.source"
-                missing_section5.add(code)
-                gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
-            if not isinstance(payload.get("replaced"), bool):
-                code = "FIELD_MISSING:memory_written.replaced"
-                missing_section5.add(code)
-                gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
+            declared_unknown = payload.get("unknown_fields")
+            if not isinstance(declared_unknown, list):
+                declared_unknown = []
+            for field_name in memory_written_fields:
+                if field_name not in payload:
+                    code = f"FIELD_MISSING:memory_written.{field_name}"
+                    missing_section5.add(code)
+                    gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
+            if "memory_key" in payload:
+                value = payload.get("memory_key")
+                if value is None and "memory_key" in declared_unknown:
+                    pass
+                elif not is_non_empty_str(value):
+                    code = "FIELD_MISSING:memory_written.memory_key"
+                    missing_section5.add(code)
+                    gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
+            if "source" in payload:
+                value = payload.get("source")
+                if value is None and "source" in declared_unknown:
+                    pass
+                elif not is_known_str(value):
+                    code = "FIELD_MISSING:memory_written.source"
+                    missing_section5.add(code)
+                    gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
+            if "replaced" in payload:
+                value = payload.get("replaced")
+                if value is None and "replaced" in declared_unknown:
+                    pass
+                elif not isinstance(value, bool):
+                    code = "FIELD_MISSING:memory_written.replaced"
+                    missing_section5.add(code)
+                    gaps.add("FIELD_MISSING", code, "payload", ev.timestamp_utc)
 
         elif ev.event_type == "run_started":
             sha = payload.get("input_sha256")
@@ -1107,14 +1224,51 @@ def _assess_run_visibility(run_events: list[ParsedEvent], profile: AgentProfile)
     return "V3", []
 
 
+def _platform_events(events: list[ParsedEvent]) -> list[ParsedEvent]:
+    accepted: dict[str, ParsedEvent] = {}
+    for event in events:
+        if event.platform_accepted and event.event_id not in accepted:
+            accepted[event.event_id] = event
+
+    next_number: dict[tuple[str, str | None], int] = {}
+    normalized: list[ParsedEvent] = []
+    for event in accepted.values():
+        key = (event.run_id, event.producer_id)
+        sequence_number = event.sequence_number
+        if sequence_number is None:
+            sequence_number = next_number.get(key, 0) + 1
+        next_number[key] = max(next_number.get(key, 0), int(sequence_number))
+        normalized.append(replace(event, sequence_number=int(sequence_number)))
+    return normalized
+
+
+def _platform_assessments(
+    events: list[ParsedEvent],
+) -> dict[str, Any]:
+    by_run: dict[str, list[ParsedEvent]] = defaultdict(list)
+    for event in _platform_events(events):
+        by_run[event.run_id].append(event)
+    return {
+        run_id: assess_completeness(run_events)
+        for run_id, run_events in by_run.items()
+    }
+
+
 def check_runs(
     events: list[ParsedEvent],
     profile: AgentProfile,
     gaps: GapAccumulator,
+    *,
+    platform_events: list[ParsedEvent] | None = None,
+    refused_counts_by_run: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
     by_run: dict[str, list[ParsedEvent]] = defaultdict(list)
     for event in events:
         by_run[event.run_id].append(event)
+    platform_assessments = _platform_assessments(
+        events if platform_events is None else platform_events
+    )
+    refused_counts = refused_counts_by_run or {}
 
     runs_out: list[dict[str, Any]] = []
     for run_id in sorted(by_run):
@@ -1131,6 +1285,20 @@ def check_runs(
         payload_info, payload_incomplete = _check_payload_for_run(run_events, profile, gaps)
         observed_vis, vis_reasons = _assess_run_visibility(run_events, profile)
         derived = _compute_derived_measures(run_events, life_info["stop_reason"])
+        deps = event_dependencies(run_events)
+        dependencies = {
+            "links": [
+                {"event_id": link.event_id, "source_event_id": link.source_event_id}
+                for link in deps.links
+            ],
+            "not_found": [
+                {"event_id": link.event_id, "source_event_id": link.source_event_id}
+                for link in deps.not_found
+            ],
+            "cycles": [list(cycle) for cycle in deps.cycles],
+            "not_reported": list(deps.not_reported),
+            "used_nothing": list(deps.used_nothing),
+        }
 
         flags = {
             "CONTRADICTORY": seq_contra or life_contra,
@@ -1141,7 +1309,12 @@ def check_runs(
         completeness_status = next(
             status for status in COMPLETENESS_PRECEDENCE if flags[status]
         )
+        refused_event_count = refused_counts.get(run_id, 0)
+        if refused_event_count > 0 and completeness_status in {"COMPLETE", "UNKNOWN"}:
+            completeness_status = "INCOMPLETE"
         release_info = RELEASE_LIMITS[completeness_status]
+        counts_as_passed = release_info["counts_as_passed"] and refused_event_count == 0
+        assessment = platform_assessments.get(run_id)
 
         runs_out.append(
             {
@@ -1154,14 +1327,26 @@ def check_runs(
                     "status": completeness_status,
                     "analysis_mode": release_info["analysis_mode"],
                     "release_limit": release_info["release_limit"],
-                    "counts_as_passed": release_info["counts_as_passed"],
+                    "counts_as_passed": counts_as_passed,
                 },
+                "platform_completeness": {
+                    "value": (
+                        assessment.value.value
+                        if assessment is not None and assessment.value is not None
+                        else None
+                    ),
+                    "causes": (
+                        sorted(assessment.causes) if assessment is not None else []
+                    ),
+                },
+                "refused_event_count": refused_event_count,
                 "payload": payload_info,
                 "visibility": {
                     "observed": observed_vis,
                     "reasons": vis_reasons,
                 },
                 "derived_measures": derived,
+                "dependencies": dependencies,
             }
         )
     return runs_out

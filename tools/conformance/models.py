@@ -9,29 +9,42 @@ from pathlib import Path
 from typing import Any
 
 from ai_eval_platform.schemas.events.common import EventType
+from ai_eval_platform.schemas.events.lifecycle_events import (
+    COMPLETED_STOP_REASONS,
+    FAILED_STOP_REASONS,
+    RUN_INPUT_FIELDS,
+    StopReason,
+)
+from ai_eval_platform.schemas.events.unregistered_events import (
+    NAMESPACED_EVENT_TYPE_PATTERN,
+    UNREGISTERED,
+    is_namespaced_event_type,
+    names_unregistered_type,
+)
+from ai_eval_platform.storage.event_limits import (
+    EVENT_LIMIT_CODE,
+    PAYLOAD_LIMIT_CODE,
+    payload_size,
+)
 
 LIFECYCLE_EVENT_TYPES: frozenset[str] = frozenset(
     {
-        "run_started",
-        "run_completed",
-        "run_failed",
+        EventType.RUN_STARTED.value,
+        EventType.RUN_COMPLETED.value,
+        EventType.RUN_FAILED.value,
     }
 )
 
 NEW_CONTRACT_EVENT_TYPES: frozenset[str] = frozenset(
     {
-        "plan_created",
-        "plan_changed",
-        "memory_read",
-        "memory_written",
+        EventType.PLAN_CREATED.value,
+        EventType.PLAN_CHANGED.value,
+        EventType.MEMORY_READ.value,
+        EventType.MEMORY_WRITTEN.value,
     }
 )
 
-CORE_EVENT_TYPES: frozenset[str] = (
-    frozenset(item.value for item in EventType)
-    | LIFECYCLE_EVENT_TYPES
-    | NEW_CONTRACT_EVENT_TYPES
-)
+CORE_EVENT_TYPES: frozenset[str] = frozenset(item.value for item in EventType)
 
 REQUIRED_ENVELOPE_FIELDS: tuple[str, ...] = (
     "event_id",
@@ -54,6 +67,7 @@ OPTIONAL_ENVELOPE_FIELDS: tuple[str, ...] = (
     "step_id",
     "trace_id",
     "session_id",
+    "derived_from",
 )
 
 ALLOWED_ENVELOPE_FIELDS: frozenset[str] = frozenset(
@@ -62,30 +76,14 @@ ALLOWED_ENVELOPE_FIELDS: frozenset[str] = frozenset(
 
 EVIDENCE_BASIS_VALUES: frozenset[str] = frozenset({"OBSERVED", "CLAIMED"})
 
-STOP_REASONS: frozenset[str] = frozenset(
-    {
-        "COMPLETED",
-        "STEP_LIMIT",
-        "TIMEOUT",
-        "AGENT_ERROR",
-        "AGENT_REFUSED",
-        "INVALID_OUTPUT",
-        "CANCELLED",
-        "WORKER_LOST",
-    }
+STOP_REASONS: frozenset[str] = frozenset(item.value for item in StopReason)
+
+RUN_COMPLETED_STOP_REASONS: frozenset[str] = frozenset(
+    item.value for item in COMPLETED_STOP_REASONS
 )
 
-RUN_COMPLETED_STOP_REASONS: frozenset[str] = frozenset({"COMPLETED", "AGENT_REFUSED"})
-
 RUN_FAILED_STOP_REASONS: frozenset[str] = frozenset(
-    {
-        "STEP_LIMIT",
-        "TIMEOUT",
-        "AGENT_ERROR",
-        "INVALID_OUTPUT",
-        "CANCELLED",
-        "WORKER_LOST",
-    }
+    item.value for item in FAILED_STOP_REASONS
 )
 
 VISIBILITY_ORDER: dict[str, int] = {
@@ -138,20 +136,10 @@ RELEASE_LIMITS: dict[str, dict[str, Any]] = {
 }
 
 SCHEMA_VERSION_RE = re.compile(r"^\d+\.\d+$")
-NAMESPACED_EVENT_TYPE_RE = re.compile(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+$")
+NAMESPACED_EVENT_TYPE_RE = re.compile(NAMESPACED_EVENT_TYPE_PATTERN)
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-RUN_STARTED_REQUIRED_FIELDS = (
-    "input_data_class",
-    "evaluation_case_id",
-    "dataset_version_id",
-    "requested_model_name",
-    "requested_model_version",
-    "requested_model_provider",
-    "prompt_version",
-    "code_hash",
-    "run_settings",
-    "tool_versions",
-)
+RUN_STARTED_REQUIRED_FIELDS = RUN_INPUT_FIELDS
+UNREGISTERED_REGISTRATION = UNREGISTERED
 
 
 class InputReadError(Exception):
@@ -248,6 +236,9 @@ class ParsedEvent:
     session_id: str | None
     canonical_digest: str
     payload_bytes: int
+    derived_from: tuple[str, ...] | None = None
+    platform_accepted: bool = True
+    registration: str | None = None
 
 
 @dataclass

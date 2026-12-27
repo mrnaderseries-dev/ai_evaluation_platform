@@ -128,9 +128,10 @@ def test_bad_envelope_lines_do_not_hide_other_errors_or_valid_lines(tmp_path: Pa
     assert report["gaps"]["counts_by_kind"]["EVENT_REFUSED"] == 4
     codes = {entry["code"] for entry in report["gaps"]["entries"]}
     assert "INVALID_JSON" in codes
-    assert "ENVELOPE_NAIVE_TIMESTAMP" in codes
-    assert "ENVELOPE_INVALID_EVIDENCE_BASIS" in codes
-    assert "ENVELOPE_MISSING_FIELD:producer_id" in codes
+    assert "INVALID_ENVELOPE" in codes
+    assert "ENVELOPE_NAIVE_TIMESTAMP" not in codes
+    assert "ENVELOPE_INVALID_EVIDENCE_BASIS" not in codes
+    assert "ENVELOPE_MISSING_FIELD:producer_id" not in codes
     assert report["platform_validation"] == {
         "refused_line_count": 4,
         "blocking_refused_line_count": 4,
@@ -405,15 +406,13 @@ def test_unknown_namespaced_event_type_does_not_fail_run(tmp_path: Path) -> None
     assert report["verdict"] == "READY"
     assert report["gaps"]["counts_by_kind"]["EVENT_UNREGISTERED"] == 1
     assert report["runs"][0]["completeness"]["status"] == "COMPLETE"
+    assert report["envelope"]["unregistered_registrations"] == {
+        "demo-agent.mystery_event": "UNREGISTERED"
+    }
     assert report["platform_validation"] == {
-        "refused_line_count": 1,
+        "refused_line_count": 0,
         "blocking_refused_line_count": 0,
-        "refused_lines": [
-            {
-                "line_number": 4,
-                "code": "UNREGISTERED_NOT_YET_SUPPORTED",
-            }
-        ],
+        "refused_lines": [],
     }
 
 
@@ -429,7 +428,8 @@ def test_unnamespaced_custom_event_type_is_flagged(tmp_path: Path) -> None:
 
     assert report["verdict"] == "NOT_USABLE"
     codes = {entry["code"] for entry in report["gaps"]["entries"]}
-    assert "ENVELOPE_UNNAMESPACED_EVENT_TYPE" in codes
+    assert "INVALID_ENVELOPE" in codes
+    assert "ENVELOPE_UNNAMESPACED_EVENT_TYPE" not in codes
     assert report["gaps"]["counts_by_kind"]["EVENT_UNREGISTERED"] == 1
     assert report["platform_validation"] == {
         "refused_line_count": 1,
@@ -528,7 +528,7 @@ def test_unreadable_inputs_return_exit_3_and_no_verdict(tmp_path: Path) -> None:
 
 
 def test_deeply_nested_json_reported_as_invalid_line_without_crash(tmp_path: Path) -> None:
-    deep_line = ("[" * 5000) + ("]" * 5000)
+    deep_line = ("[" * 100000) + ("]" * 100000)
     clean_text = (FIXTURES / "v3_clean.jsonl").read_text(encoding="utf-8")
     events_path = tmp_path / "deep.jsonl"
     events_path.write_text(clean_text + deep_line + "\n", encoding="utf-8")
@@ -597,7 +597,7 @@ def test_unknown_envelope_field_reports_line_and_count_without_name(tmp_path: Pa
     extra_event = json.dumps(
         {
             "event_id": "e-extra-unk",
-            "schema_version": "1.0",
+            "schema_version": "1.1",
             "system_id": "demo-agent",
             "system_version": "1.0.0",
             "run_id": "run-v3",
@@ -622,7 +622,7 @@ def test_unknown_envelope_field_reports_line_and_count_without_name(tmp_path: Pa
     assert secret_key not in json.dumps(report)
     assert secret_key not in md
     codes = {entry["code"]: entry["count"] for entry in report["gaps"]["entries"]}
-    assert codes == {"ENVELOPE_UNKNOWN_FIELD": 1}
+    assert codes == {"INVALID_ENVELOPE": 1}
     assert report["envelope"]["unknown_field_lines"] == [
         {"line_number": 11, "unknown_field_count": 1}
     ]
