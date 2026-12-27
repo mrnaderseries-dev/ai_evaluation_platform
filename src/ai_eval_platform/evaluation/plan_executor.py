@@ -136,6 +136,7 @@ from .evaluators.latency import LatencyEvaluator
 from .evaluators.retrieval import RetrievalEvaluator
 from .evaluators.tool_usage import ToolUsageEvaluator
 from .service import EvaluationService, ensure_manifests
+from .write_handling import write_handling_refusal
 
 logger = logging.getLogger(__name__)
 
@@ -600,6 +601,15 @@ class EvaluationPlanExecutor:
                     "nothing to evaluate."
                 ),
                 RefusalCode.NO_DATASET_SELECTED,
+            )
+
+        with session_factory() as session:
+            unhandled = write_handling_refusal(session, _versions_for(plan))
+
+        if unhandled is not None:
+            raise refused(
+                EvaluationExecutionError(unhandled),
+                RefusalCode.WRITE_HANDLING_MISSING,
             )
 
         manifests = {

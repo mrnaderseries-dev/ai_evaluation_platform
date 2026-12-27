@@ -23,6 +23,7 @@ class RefusalCode(str, Enum):
     CASE_COUNT_MISMATCH = "CASE_COUNT_MISMATCH"
     NO_CASES = "NO_CASES"
     CASE_TEXT_CHANGED = "CASE_TEXT_CHANGED"
+    WRITE_HANDLING_MISSING = "WRITE_HANDLING_MISSING"
 
 
 def refused(error: E, code: RefusalCode) -> E:

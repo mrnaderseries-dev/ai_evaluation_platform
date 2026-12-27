@@ -1,0 +1,339 @@
+from __future__ import annotations
+
+import subprocess
+from collections import Counter
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from typing import Any
+
+from sqlalchemy import func, select
+
+from ai_eval_platform.evaluation.manifest import content_hash
+from ai_eval_platform.storage.models import (
+    CoverageGapOccurrence,
+    EvaluationResult,
+    EvaluationRun,
+    Event,
+    PersistedPlanExecution,
+    PolicyDecision,
+    Run,
+)
+
+from .faults import FaultProxy, HoldOnce, broken_second_event, slow_for, unchanged, without_second_event
+from .setup import SHOP_AGENT, Stack, add_dataset, add_profile, add_tenant, child_environment, shop_cases, wait_for
+
+FINISHED = ("completed", "failed")
+FAULT_CASE = 3
+STOP_AFTER_RUNS = 3
+HELD_REQUEST = 14
+JOB_SECONDS = 400
+
+
+@dataclass
+class Report:
+    scenario: str
+    title: str
+    states: dict[str, dict[str, Any]] = field(default_factory=dict)
+    notes: dict[str, Any] = field(default_factory=dict)
+    problems: list[str] = field(default_factory=list)
+
+    def expect(self, condition: bool, message: str) -> None:
+        if not condition:
+            self.problems.append(message)
+
+
+def _count(rows: Any) -> dict[str, int]:
+    return dict(sorted(Counter(" ".join(str(part) for part in row) for row in rows).items()))
+
+
+def snapshot(stack: Stack, api: Any = None, execution_id: str | None = None) -> dict[str, Any]:
+    with stack.session() as session:
+        jobs = list(session.scalars(select(PersistedPlanExecution).order_by(PersistedPlanExecution.created_at)))
+        reasons = {
+            run_id: payload.get("stop_reason")
+            for run_id, payload in session.execute(
+                select(Event.run_id, Event.payload).where(Event.event_type.in_(("run_completed", "run_failed")))
+            )
+        }
+        runs = session.execute(select(Run.run_id, Run.status, Run.completeness)).all()
+        used = [run_id for job in jobs for run_id in job.evaluation_run_ids or ()]
+        state = {
+            "jobs": [
+                {"status": job.status, "attempts": job.attempt_count, "error": (job.error_message or "")[-240:]}
+                for job in jobs
+            ],
+            "runs": _count((status, reasons.get(run_id, "-"), completeness) for run_id, status, completeness in runs),
+            "evaluation_runs": _count(session.execute(select(EvaluationRun.status)).all()),
+            "gaps": _count(session.execute(
+                select(CoverageGapOccurrence.kind, CoverageGapOccurrence.code, CoverageGapOccurrence.stage)
+            ).all()),
+            "decisions": [
+                {"outcome": row.outcome, "rule": row.rule_id, "reasons": (row.details or {}).get("reasons")}
+                for row in session.scalars(select(PolicyDecision).order_by(PolicyDecision.decided_at))
+            ],
+            "bad_runs_behind_the_job": session.scalar(
+                select(func.count(func.distinct(Run.run_id)))
+                .join(EvaluationResult, EvaluationResult.run_id == Run.run_id)
+                .where(
+                    EvaluationResult.evaluation_run_id.in_(used),
+                    Run.completeness.in_(("INCOMPLETE", "CONTRADICTORY")),
+                )
+            ),
+            "measured_cases_behind_the_job": sum(
+                1 for row in session.scalars(
+                    select(EvaluationResult).where(EvaluationResult.evaluation_run_id.in_(used))
+                ) if (row.metrics or {}).get("status") == "success"
+            ),
+        }
+    if api is not None and execution_id is not None:
+        state["api_status"] = api.call("GET", f"/api/v1/executions/{execution_id}")[1].get("status")
+    return state
+
+
+def allowed_without_data(state: dict[str, Any], expected: int) -> bool:
+    outcomes = {str(item["outcome"]).lower() for item in state["decisions"]} | {str(state.get("api_status")).lower()}
+    return "allowed" in outcomes and (
+        state["measured_cases_behind_the_job"] < expected or state["bad_runs_behind_the_job"] > 0
+    )
+
+
+class Prepared:
+    def __init__(self, stack: Stack, agent_url: str, *, write_handling: str | None = "ISOLATED_COPY") -> None:
+        self.stack = stack
+        self.agent_url = agent_url
+        self.cases = shop_cases()
+        with stack.session() as session:
+            tenant_id = add_tenant(session)
+            add_dataset(session, tenant_id, self.cases)
+        self.api = stack.start_api(agent_url, tenant_id)
+        self.baseline = self.api.register("1", None)
+        self.candidate = self.api.register("2", self.baseline)
+        with stack.session() as session:
+            for version_id in (self.baseline, self.candidate):
+                add_profile(session, version_id, write_handling=write_handling)
+
+    def trigger(self) -> tuple[int, dict[str, Any]]:
+        return self.api.call("POST", "/api/v1/evaluations/trigger", {"agent_version_id": self.candidate})
+
+    def job(self) -> str:
+        status, answer = self.trigger()
+        if status != 202:
+            raise RuntimeError(f"The trigger answered {status}: {answer}")
+        return answer["execution_id"]
+
+    def finished(self, execution_id: str) -> None:
+        def ended() -> bool:
+            with self.stack.session() as session:
+                row = session.get(PersistedPlanExecution, execution_id)
+                if row.status == "completed":
+                    return bool(session.scalar(select(func.count()).select_from(PolicyDecision)))
+                return row.status == "failed" and row.attempt_count >= row.max_attempts
+
+        wait_for("The end of the job", ended, seconds=JOB_SECONDS, pause=0.2)
+
+    def snapshot(self, execution_id: str | None = None) -> dict[str, Any]:
+        return snapshot(self.stack, self.api, execution_id)
+
+
+def _shop_verdicts(stack: Stack, python: str) -> dict[str, int]:
+    names = {case["question"]: case["case_id"] for case in shop_cases()}
+    with stack.session() as session:
+        pairs = [
+            (names[event.payload["input_text"]], event.run_id)
+            for event in session.scalars(select(Event).where(Event.event_type == "run_started"))
+        ]
+
+    def verdict(pair: tuple[str, str]) -> str:
+        done = subprocess.run(
+            [python, "-m", "shop_agent.checker", "--case", pair[0], "--run-id", pair[1],
+             "--runs-root", str(stack.runs_root)],
+            cwd=SHOP_AGENT, env=child_environment(PYTHONDONTWRITEBYTECODE="1"),
+            capture_output=True, text=True, timeout=60,
+        )
+        return (done.stdout.strip().splitlines() or ["NO_VERDICT"])[-1]
+
+    with ThreadPoolExecutor(3) as pool:
+        return dict(Counter(pool.map(verdict, pairs)))
+
+
+def _measurements(stack: Stack, baseline: str) -> tuple[dict[str, Any], list[Any]]:
+    with stack.session() as session:
+        versions = dict(session.execute(select(EvaluationRun.evaluation_run_id, EvaluationRun.agent_version_id)).all())
+        results = sorted(
+            ("baseline" if versions[row.evaluation_run_id] == baseline else "candidate",
+             row.case_id, row.metric_name, str((row.metrics or {}).get("status")), str(row.score), str(row.passed))
+            for row in session.scalars(select(EvaluationResult))
+        )
+        events = sorted(
+            [event_type, producer, basis, count]
+            for event_type, producer, basis, count in session.execute(
+                select(Event.event_type, Event.producer_id, Event.evidence_basis, func.count())
+                .group_by(Event.event_type, Event.producer_id, Event.evidence_basis)
+            )
+        )
+    summary = {
+        "metrics": _count((side, metric, status, score) for side, _case, metric, status, score, _passed in results),
+        "events": {f"{name} {producer} {basis}": count for name, producer, basis, count in events},
+    }
+    return summary, [results, events]
+
+
+def complete(stack: Stack, report: Report) -> None:
+    _agent, url = stack.start_agent()
+    prepared = Prepared(stack, url)
+    execution_id = prepared.job()
+    report.states["after the trigger"] = prepared.snapshot(execution_id)
+    stack.start_worker(url)
+    prepared.finished(execution_id)
+    state = report.states["end"] = prepared.snapshot(execution_id)
+    summary, measured = _measurements(stack, prepared.baseline)
+    report.notes.update(summary)
+    report.notes["shop database verdicts"] = _shop_verdicts(stack, str(stack._agent_python))
+    report.notes["comparisons over the API"] = len(
+        prepared.api.call("GET", f"/evaluations/{execution_id}/comparisons")[1]
+    )
+    report.notes["repeatable part"] = content_hash([
+        measured, state["runs"], state["gaps"],
+        [[item["outcome"], item["rule"]] for item in state["decisions"]], report.notes["shop database verdicts"],
+    ])
+    both = 2 * len(prepared.cases)
+    report.expect(state["runs"] == {"completed COMPLETED COMPLETE": both}, "not every run is complete")
+    report.expect(state["measured_cases_behind_the_job"] == both, "not every case was measured")
+    report.expect(len(state["decisions"]) == 1, "there is not exactly one decision")
+    report.expect(report.notes["shop database verdicts"] == {"ACCEPTED": both}, "a shop database is wrong")
+
+
+def _no_decision(report: Report, state: dict[str, Any]) -> None:
+    report.expect(state["decisions"] == [], "a decision exists although data is missing")
+    report.expect(state["api_status"] == "failed", "the API does not report the job as failed")
+    report.expect([(job["status"], job["attempts"]) for job in state["jobs"]] == [("failed", 3)],
+                  "the job did not fail after three attempts")
+
+
+def agent_stopped(stack: Stack, report: Report) -> None:
+    agent, url = stack.start_agent()
+    prepared = Prepared(stack, url)
+    execution_id = prepared.job()
+    stack.start_worker(url)
+
+    def some_runs() -> bool:
+        with stack.session() as session:
+            return session.scalar(
+                select(func.count()).select_from(Run).where(Run.status == "completed")
+            ) >= STOP_AFTER_RUNS
+
+    wait_for("The first runs", some_runs, pause=0.02)
+    stack.processes.kill(agent)
+    prepared.finished(execution_id)
+    state = report.states["end"] = prepared.snapshot(execution_id)
+    _no_decision(report, state)
+    report.expect(any("AGENT_ERROR" in name for name in state["runs"]), "no run says AGENT_ERROR")
+
+
+def agent_slow(stack: Stack, report: Report) -> None:
+    _agent, url = stack.start_agent()
+    with FaultProxy(url, slow_for(shop_cases()[FAULT_CASE]["question"], 6)) as proxy:
+        prepared = Prepared(stack, proxy.url)
+        execution_id = prepared.job()
+        stack.start_worker(proxy.url, AI_EVAL_AGENT_TIMEOUT_SECONDS="4")
+        prepared.finished(execution_id)
+        state = report.states["end"] = prepared.snapshot(execution_id)
+    _no_decision(report, state)
+    report.expect(any("TIMEOUT" in name for name in state["runs"]), "no run says TIMEOUT")
+
+
+def worker_killed(stack: Stack, report: Report) -> None:
+    _agent, url = stack.start_agent()
+    hold = HoldOnce(HELD_REQUEST)
+    lease = {"AI_EVAL_WORKER_LEASE_SECONDS": "8", "AI_EVAL_WORKER_LEASE_RENEW_SECONDS": "2"}
+    with FaultProxy(url, hold) as proxy:
+        prepared = Prepared(stack, proxy.url)
+        execution_id = prepared.job()
+        first = stack.start_worker(proxy.url, "worker-1", **lease)
+        wait_for("The held request", hold.reached.is_set)
+        stack.processes.kill(first)
+        between = report.states["after the kill"] = prepared.snapshot(execution_id)
+        hold.release.set()
+        stack.start_worker(proxy.url, "worker-2", **lease)
+        prepared.finished(execution_id)
+        report.notes["agent requests"] = proxy.requests
+        state = report.states["after a second worker took over"] = prepared.snapshot(execution_id)
+    report.expect(between["decisions"] == [] and between["api_status"] != "allowed", "a decision exists after the kill")
+    report.expect(any("WORKER_LOST" in name for name in state["runs"]), "the lost run is not closed as WORKER_LOST")
+    report.expect(state["measured_cases_behind_the_job"] == 2 * len(prepared.cases), "the second worker left a hole")
+
+
+def events_refused(stack: Stack, report: Report) -> None:
+    _agent, url = stack.start_agent()
+    with FaultProxy(url, broken_second_event(shop_cases()[FAULT_CASE]["question"])) as proxy:
+        prepared = Prepared(stack, proxy.url)
+        execution_id = prepared.job()
+        stack.start_worker(proxy.url)
+        prepared.finished(execution_id)
+        state = report.states["end"] = prepared.snapshot(execution_id)
+    _no_decision(report, state)
+    report.expect(any(name.startswith("EVENT_REFUSED") for name in state["gaps"]), "no EVENT_REFUSED gap")
+
+
+def event_missing(stack: Stack, report: Report) -> None:
+    _agent, url = stack.start_agent()
+    with FaultProxy(url, without_second_event(shop_cases()[FAULT_CASE]["question"])) as proxy:
+        prepared = Prepared(stack, proxy.url)
+        execution_id = prepared.job()
+        stack.start_worker(proxy.url)
+        prepared.finished(execution_id)
+        state = report.states["end"] = prepared.snapshot(execution_id)
+    report.expect(any(name.startswith("RUN_") for name in state["gaps"]), "no gap names the hole")
+
+
+def write_handling_missing(stack: Stack, report: Report) -> None:
+    _agent, url = stack.start_agent()
+    with FaultProxy(url, unchanged) as proxy:
+        prepared = Prepared(stack, proxy.url, write_handling=None)
+        status, answer = prepared.trigger()
+        report.notes["trigger answer"] = f"{status} {answer.get('detail')}"
+        at_trigger = report.states["refused at the trigger"] = prepared.snapshot()
+        with stack.session() as session:
+            for version_id in (prepared.baseline, prepared.candidate):
+                add_profile(session, version_id, number="2", write_handling="ISOLATED_COPY")
+        execution_id = prepared.job()
+        with stack.session() as session:
+            add_profile(session, prepared.candidate, number="3", write_handling=None)
+        stack.start_worker(proxy.url)
+        prepared.finished(execution_id)
+        state = report.states["refused in the worker"] = prepared.snapshot(execution_id)
+        report.notes["agent requests"] = proxy.requests
+    report.expect(status == 409 and at_trigger["jobs"] == [], "the trigger started a job")
+    _no_decision(report, state)
+    report.expect(report.notes["agent requests"] == 0 and state["runs"] == {}, "the agent was called")
+    report.expect(state["gaps"] == {
+        "EVALUATION_REFUSED WRITE_HANDLING_MISSING execution": 1,
+        "EVALUATION_REFUSED WRITE_HANDLING_MISSING trigger": 1,
+    }, "the ledger does not hold the two refusals")
+
+
+SCENARIOS: dict[str, tuple[str, Callable[[Stack, Report], None]]] = {
+    "complete": ("Complete run", complete),
+    "agent_stopped": ("Agent stopped during the job", agent_stopped),
+    "agent_slow": ("Agent slower than the timeout for one case", agent_slow),
+    "worker_killed": ("Worker killed while a request was open", worker_killed),
+    "events_refused": ("Agent sends an event without its content", events_refused),
+    "event_missing": ("Agent leaves out one event", event_missing),
+    "write_handling_missing": ("Profile names WRITE tools without write handling", write_handling_missing),
+}
+
+
+def run_scenario(name: str, stack: Stack) -> Report:
+    title, scenario = SCENARIOS[name]
+    report = Report(name, title)
+    try:
+        scenario(stack, report)
+    except Exception as error:
+        report.problems.append(f"{type(error).__name__}: {error}")
+    finally:
+        stack.close()
+    expected = 2 * len(shop_cases())
+    for label, state in report.states.items():
+        report.expect(not allowed_without_data(state, expected), f"ALLOWED with missing data: {label}")
+    return report

@@ -50,6 +50,11 @@ class ToolEffect(str, Enum):
     WRITE = "WRITE"
 
 
+class WriteHandling(str, Enum):
+    STAND_IN = "STAND_IN"
+    ISOLATED_COPY = "ISOLATED_COPY"
+
+
 class _Strict(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -116,6 +121,7 @@ class AgentProfile(_Strict):
     limits: ProfileLimits = ProfileLimits()
     registered_event_types: tuple[EventTypeName, ...] = ()
     fixed_settings: FixedRunSettings = FixedRunSettings()
+    write_handling: WriteHandling | None = None
 
     @field_validator("tools")
     @classmethod
@@ -158,4 +164,5 @@ __all__ = [
     "ToolEffect",
     "ToolProfile",
     "VisibilityLevel",
+    "WriteHandling",
 ]

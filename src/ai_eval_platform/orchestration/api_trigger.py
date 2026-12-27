@@ -58,6 +58,7 @@ from ai_eval_platform.policy.engine import (
     rules_content_hash,
 )
 from ai_eval_platform.evaluation.refusals import RefusalCode, refused
+from ai_eval_platform.evaluation.write_handling import write_handling_refusal
 from ai_eval_platform.release.domain import ReleaseResult
 from ai_eval_platform.release.matrix import ComponentStatus, build_expected_matrix
 from ai_eval_platform.release.plan_admission import case_outcome_metric_refusal
@@ -545,6 +546,14 @@ class ApiTriggerService:
         refusal = case_outcome_metric_refusal(plan, self._rules)
         if refusal is not None:
             raise TriggerNotReady(refusal, RefusalCode.METRIC_NEEDS_CASE_OUTCOMES)
+
+        with self._session_factory() as session:
+            unhandled = write_handling_refusal(
+                session, (plan.from_agent_version_id, plan.to_agent_version_id)
+            )
+
+        if unhandled is not None:
+            raise TriggerNotReady(unhandled, RefusalCode.WRITE_HANDLING_MISSING)
 
         plan_row = self._plans.persist_plan(plan, tenant_id=tenant_id)
         # A second accepted trigger for a plan that is already queued, retrying

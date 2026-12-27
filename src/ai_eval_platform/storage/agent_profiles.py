@@ -6,7 +6,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ai_eval_platform.evaluation.manifest import content_hash
-from ai_eval_platform.schemas.agent_profile import AgentProfile
+from ai_eval_platform.schemas.agent_profile import (
+    AgentProfile,
+    ToolEffect,
+    WriteHandling,
+)
 
 from .event_limits import RunLimits
 from .models import AgentProfileRecord, AgentVersion, new_id, utc_now
@@ -22,7 +26,7 @@ def profile_content(profile: AgentProfile) -> dict[str, Any]:
     content = profile.model_dump(mode="json")
 
     for values, names in (
-        (content, ("adapter_version",)),
+        (content, ("adapter_version", "write_handling")),
         (content["limits"], ("max_events", "max_payload_bytes")),
     ):
         for name in names:
@@ -34,6 +38,9 @@ def profile_content(profile: AgentProfile) -> dict[str, Any]:
 
 def profile_content_hash(profile: AgentProfile) -> str:
     return content_hash(profile_content(profile))
+
+
+WRITE_HANDLING_VALUES = frozenset(item.value for item in WriteHandling)
 
 
 class AgentProfileConflictError(RepositoryError):
@@ -120,6 +127,21 @@ class AgentProfileRepository:
         if content is None:
             return None
         return frozenset(tool["name"] for tool in content.get("tools") or ())
+
+    def unhandled_write_tools(self, agent_version_id: str) -> tuple[str, ...]:
+        content = self.session.scalar(
+            self._newest(agent_version_id, AgentProfileRecord.content)
+        )
+
+        if content is None or content.get("write_handling") in WRITE_HANDLING_VALUES:
+            return ()
+        return tuple(
+            sorted(
+                tool["name"]
+                for tool in content.get("tools") or ()
+                if tool.get("effect") != ToolEffect.READ.value
+            )
+        )
 
     def latest_limits(self, agent_version_id: str) -> RunLimits:
         content = self.session.scalar(
