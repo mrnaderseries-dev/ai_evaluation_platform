@@ -1,6 +1,12 @@
 # Next stage plan
 
-Companion to `agent_event_contract_v1.md`. State on 2026-12-26. Owner: Nader Nassreddine. A layer is finished only when a real run passes through it and reaches the next layer.
+Companion to `agent_event_contract_v1.md`. State on 2026-12-28. Owner: Nader Nassreddine. A layer is finished only when a real run passes through it and reaches the next layer.
+
+## Goal
+
+An open source platform that can evaluate almost any agent that answers a question over HTTP. The agent does not change: its owner writes a small adapter and a profile. The more the adapter shows (`V0` to `V3`), the more is checked. What cannot be seen is reported as unknown, never as passed. Long conversations, voice and screen control are later work.
+
+No system is free of errors. The promise that is tested is: **a failure is visible, and it never becomes `ALLOWED`.**
 
 ## Rules of work
 
@@ -28,17 +34,19 @@ Companion to `agent_event_contract_v1.md`. State on 2026-12-26. Owner: Nader Nas
 | 4 | Six behaviour signals and the mapper from stored events | Done, e68113b, rules 1.4.0 | - |
 | 5A | Step events over HTTP | Done, eb2bf85. Runs above 1,000 events are read in full, a82a78a | - |
 | 5B | Steps of a run that hits its step limit | Done and reviewed, 2026-12-26 | - |
-| 5C | Input privacy in `runs`, retention period, `TOOL_UNDECLARED`, command for frequent refusals | Next, Claude Code | A confidential question is found only in its dataset case, and an undeclared tool is visible in the ledger |
-| 5D | Real model in the shop agent, isolation, stand-ins connected | After 5B and 5C | 10 cases with 3 repeats run with a real model, and the agent cannot read the platform's files, secrets or database |
-| 5E | Conformance checker aligned with the platform | In progress, DeepSeek | Checker and platform give the same completeness on real exported runs |
-| 6 | Runtime for the signals, one profile mapping, three gates, late signals, timing record, fingerprints, rules 5.0.0 (off by default), required tools per case, trace to the outbox relay | Not started, Claude Code | A late signal returns `ALLOWED` to `REVIEW`, and its delay has a stage |
-| 7 | Error rates per signal, repeats, statistics, budget, one failing case does not stop the others, relationship as the first step of the cause search, check of false claims in the answer | Started early: 30 labelled runs, 24 held-out runs, measurement tool, rules 1.5.0 | Planted cause found, decoy not accused, same version against itself is quiet, at least 59 healthy runs |
+| 5C | Input privacy in `runs`, retention period, `TOOL_UNDECLARED`, command for frequent refusals | Done | - |
+| 5D | Real model in the shop agent, isolation, write handling, one complete local run | Built and reviewed | The comparison of v3 and v1 with a real model has run through the platform |
+| 5E | Conformance checker aligned with the platform | Done | - |
+| 5F | Two evaluators in a plan, requested metrics, import commands, shop agent v3, comparison command | In progress, Claude Code | Reviewed, pushed, and CI is green |
+| 6A | Safety: rules 5.0.0 (off by default) in which missing or contradictory events never give `ALLOWED`; checks chosen from the profile instead of the agent type; the shop agent registered as what it is; a do-nothing agent in CI; the decision names evidence that only the agent claims | Next, Claude Code | A planted missing event no longer gives `ALLOWED`, an empty answer passes no case, and an agent that is not `agentic_rag` gets a decision |
+| 6B | Signals: runtime, one profile mapping, three gates, late signals, fingerprints, required tools per case, a first detector of false success claims (advisory until phase 7), the time of every stage, trace to the outbox relay | Not started, Claude Code | A late signal returns `ALLOWED` to `REVIEW`, its delay has a stage, and the slowest stage of a complete run is known from measurements |
+| 7 | Error rates per signal, repeats and `pass^k`, paired statistics, a stopping rule fixed in advance, budget, one failing case does not stop the others, the same case in other words, partial tool results, relationship as the first step of the cause search, check of false claims in the answer | Started early: 30 labelled runs, 24 held-out runs, measurement tool, rules 1.5.0 | Planted cause found, decoy not accused, same version against itself is quiet, at least 59 healthy runs without a false alarm |
 | - | Stop point | Owner | If 7 fails, 8 does not start |
-| 8 | Root cause by revert experiment | Not started | One cause proven in both directions |
-| 9 | Second agent: RAG over synthetic policy documents | Not started | Profile and adapter only, no core change |
-| 10 | Frozen export and full demo | Not started | The demo runs from a clean machine |
+| 8 | Root cause by experiment on versions: repeat both versions unchanged, revert one change in the new version, add the same change to the old one | Not started | In a version with three changes, the one real cause is proven in both directions and the two harmless ones are not accused; "unknown" is a valid result |
+| 9 | Other agents: RAG over synthetic policy documents, and one agent that shows only its answer (`V0`). A tool proxy, so that tool calls are observed instead of claimed | Not started. The RAG agent may be prepared beside 6B | Profile and adapter only, no core change |
+| 10 | Adapter template, quick start, licence, contribution and security files, check of the Git history for secrets, frozen export and full demo | Not started | The demo runs from a clean machine, and a new agent is connected by following the guide only |
 
-Phase 5 closes when 5A to 5E are done and the contract's section 16 has no line for phase 5.
+Phase 5 closes when 5A to 5F are done and the contract's section 16 has no line for phase 5.
 
 ## Known defects and where they are fixed
 
@@ -54,12 +62,19 @@ Phase 5 closes when 5A to 5E are done and the contract's section 16 has no line 
 | `continued_after_bad_result` accused 3 of 16 correct runs | 1.5.0 |
 | Three lists cut silently: `PriorEvidenceProvider`, `MemoryEvidenceStore`, `reconcile` | Needs a decision before any of them gets a runtime caller |
 | `worker` as a producer name is not authenticated on Kafka | Open, before real data |
-| `tool_usage` counts distinct tools, not calls | 6 |
+| A run with a missing or contradictory event can still get `ALLOWED` | 6A |
+| The API and change triggers know only the agent type `agentic_rag`; the shop agent is registered under it | 6A |
+| An empty answer without any action passes `refuse_order_of_another_customer` | 6A |
+| `expected_actions` reads tool events that the agent reports about itself | 6A names it, 9 fixes it |
+| A false success claim is found by nothing (3 of 3 labelled runs) | 6B, measured in 7 |
+| An agent that is slow or stops leaves no gap in the ledger | 6A |
+| A killed worker leaves its evaluation run as `running`, and the lost attempt may not be counted (the second point was read in the code, not tested) | 6A |
+| `tool_usage` counts distinct tools, not calls | 6B |
 | Relationship analysis looks under a different subject than the one evidence is stored under | 7 |
 | Detector signals on the orchestration path write no evidence | 7 |
 | The statistical stage compares shared cases with an unpaired default | 7 |
 | Each case runs once per evaluation, so repeats cannot be combined per case | 7 |
-| Detectors, relationship, memory gate and root cause analysis have no runtime caller | 6, 7, 8 |
+| Detectors, relationship, memory gate and root cause analysis have no runtime caller | 6B, 7, 8 |
 
 ## Outside this stage
 
@@ -89,7 +104,16 @@ Approved on 2026-12-26:
 2. Rules 1.5.0, tested once on a held-out set that was labelled before the change.
 3. A refused step in a `STEP_LIMIT` run keeps that stop reason.
 
+Approved on 2026-12-28:
+
+1. The platform becomes open source and works with almost any agent. The order is 6A, 6B, 7, 8, 9, 10.
+2. Statistics, relationship analysis, signals and root cause analysis are strengthened before the first public version.
+3. A cause is proven only by an experiment. A language model may suggest a hypothesis and never confirms one.
+4. Ideas from other projects are rewritten here. Code is copied only after its licence is checked. The study is the owner's doc "RCA and ideas for agent evaluation".
+
 Still open:
 
 1. The length of the retention period for stored inputs.
 2. The items marked PROPOSED at the end of the contract.
+3. The licence. Apache-2.0 is suggested.
+4. Whether a version that drops a default metric such as `exact_match` needs an approval, because the version chooses how it is measured.

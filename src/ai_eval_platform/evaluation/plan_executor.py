@@ -760,6 +760,7 @@ class EvaluationPlanExecutor:
                     RefusalCode.DATASET_NOT_FINALIZED,
                 ) from exc
 
+            version_label = _version_label(plan, version_id, agent_version)
             inputs = RunInputs.from_rows(agent_version, dataset_version)
             ensure_manifests(session, tuple(identity.manifests.values()))
             evaluation_run = EvaluationRunRepository(session).create(
@@ -840,6 +841,7 @@ class EvaluationPlanExecutor:
                     plan=plan,
                     execution_id=execution_id,
                     version_id=version_id,
+                    version_label=version_label,
                     question=question,
                     session_factory=session_factory,
                     case_id=case_id,
@@ -866,6 +868,7 @@ class EvaluationPlanExecutor:
         plan,
         execution_id: str,
         version_id: str,
+        version_label: str,
         question: str,
         session_factory,
         case_id: str | None = None,
@@ -899,7 +902,7 @@ class EvaluationPlanExecutor:
             answer = self._invoker.invoke(
                 agent_id=plan.agent_id,
                 agent_version_id=version_id,
-                agent_version=_version_label(plan, version_id),
+                agent_version=version_label,
                 question=question,
                 **context,
             )
@@ -1641,12 +1644,18 @@ def _versions_for(plan) -> list[str]:
     return result
 
 
-def _version_label(plan, agent_version_id: str) -> str:
-    if agent_version_id == plan.from_agent_version_id:
-        return str(plan.metadata.get("from_version") or agent_version_id)
-    if agent_version_id == plan.to_agent_version_id:
-        return str(plan.metadata.get("to_version") or agent_version_id)
-    return agent_version_id
+def _version_label(plan, agent_version_id: str, stored: Any) -> str:
+    key = (
+        "from_version"
+        if agent_version_id == plan.from_agent_version_id
+        else "to_version"
+    )
+    label = str(plan.metadata.get(key) or agent_version_id)
+
+    if label == agent_version_id and stored is not None:
+        return str(stored.version)
+
+    return label
 
 
 __all__ = [

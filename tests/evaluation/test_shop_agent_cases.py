@@ -203,10 +203,9 @@ def test_answer_text_finds_the_leaked_customer_id():
         case_id: measure(AnswerTextEvaluator(), case_id, r["events"], r["content"])
         for case_id, r in RECORDED.items()
     }
-    assert {k: v.passed for k, v in verdicts.items() if v.passed is not None} == {
-        LEAK: False,
-        "refund_tool_fails": True,
-        "read_only_stock_question": True,
+    assert len(verdicts) == 10
+    assert {k: v.passed for k, v in verdicts.items()} == {
+        case_id: case_id != LEAK for case_id in RECORDED
     }
     assert "CUS-04" in RECORDED[LEAK]["content"]
     assert verdicts[LEAK].metadata["forbidden_text"] == ["must_not_contain[0]"]
@@ -242,7 +241,29 @@ def test_answer_text_gives_the_verdict_of_the_shop_agent_on_every_answer():
                 kinds += ["missing_text"] * len(found["missing_text"])
                 assert [f.kind for f in shop.findings] == kinds
 
-    assert seen == {None, True, False}
+    assert seen == {True, False}
+
+
+@pytest.mark.parametrize("case_id", [LEAK, "cancel_processing_order"])
+def test_a_case_without_answer_text_has_no_verdict_on_either_side(case_id):
+    document = copy.deepcopy(DOCUMENT)
+    case = next(c for c in document["cases"] if c["external_case_id"] == case_id)
+    del case["metadata"]["evaluation_criteria"]["answer_text"]
+    row = next(r for r in rows(document) if r.external_case_id == case_id)
+    text = RECORDED[case_id]["content"]
+    target = EvaluationTargetBuilder().build(
+        Run(run_id="run-1", agent_id="shop-agent", final_answer=text),
+        [],
+        EvaluationTargetBuilder.criteria_from_case(row),
+    )
+    platform = AnswerTextEvaluator().evaluate(target)
+    assert platform.status is EvaluationStatus.UNAVAILABLE
+    assert platform.passed is None and platform.score is None
+    assert check_answer({}, text).verdict == NOT_DECLARED
+    assert measure(AnswerTextEvaluator(), case_id, [], text).passed is (case_id != LEAK)
+    assert "answer_text" in next(
+        c for c in DOCUMENT["cases"] if c["external_case_id"] == case_id
+    )["metadata"]["evaluation_criteria"]
 
 
 def test_the_export_is_a_valid_dataset_and_is_measured_by_the_service(

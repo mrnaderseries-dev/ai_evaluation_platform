@@ -147,35 +147,40 @@ class Prepared:
             raise RuntimeError(f"The trigger answered {status}: {answer}")
         return answer["execution_id"]
 
-    def finished(self, execution_id: str) -> None:
-        def ended() -> bool:
-            with self.stack.session() as session:
-                row = session.get(PersistedPlanExecution, execution_id)
-                if row.status == "completed":
-                    return row.error_type is not None or bool(session.scalar(select(func.count()).select_from(PolicyDecision)))
-                return row.status == "failed" and row.attempt_count >= row.max_attempts
+    def ended(self, execution_id: str) -> bool:
+        with self.stack.session() as session:
+            row = session.get(PersistedPlanExecution, execution_id)
+            if row.status == "completed":
+                return row.error_type is not None or bool(session.scalar(select(func.count()).select_from(PolicyDecision)))
+            return row.status == "failed" and row.attempt_count >= row.max_attempts
 
-        wait_for("The end of the job", ended, seconds=JOB_SECONDS, pause=0.2)
+    def finished(self, execution_id: str) -> None:
+        wait_for("The end of the job", lambda: self.ended(execution_id), seconds=JOB_SECONDS, pause=0.2)
 
     def snapshot(self, execution_id: str | None = None) -> dict[str, Any]:
         return snapshot(self.stack, self.api, execution_id)
 
 
 class PreparedFromFile(Prepared):
-    def __init__(self, stack: Stack, agent_url: str, cases: Path, metrics: tuple[str, ...]) -> None:
+    def __init__(
+        self, stack: Stack, agent_url: str, cases: Path, metrics: tuple[str, ...], *,
+        versions: tuple[tuple[str, dict[str, Any]], tuple[str, dict[str, Any]]] = (("1", {}), ("2", {})),
+        evidence: str = "docs/reports/shop_agent_v2.md",
+    ) -> None:
         self.stack = stack
         self.agent_url = agent_url
         with stack.session() as session:
             tenant_id = add_tenant(session)
         self.imported = stack.command(
             "import_dataset", "--tenant-id", tenant_id, "--file", str(cases), "--version", "1",
-            "--quality-status", "validated", "--evidence", "docs/reports/shop_agent_v2.md",
+            "--quality-status", "validated", "--evidence", evidence,
             "--covers-requirement", *(() if metrics == LISTED_METRICS else ("answer_correctness",)), *LISTED_METRICS,
             "--covers-metric", *metrics,
         )
         self.api = stack.start_api(agent_url, tenant_id)
-        self.baseline = self.api.register("1", None, metrics)
-        self.candidate = self.api.register("2", self.baseline, metrics)
+        (baseline, about_baseline), (candidate, about_candidate) = versions
+        self.baseline = self.api.register(baseline, None, metrics, **about_baseline)
+        self.candidate = self.api.register(candidate, self.baseline, metrics, **about_candidate)
         profile = stack.output / "profile.json"
         profile.write_text(
             json.dumps(shop_profile("1", "ISOLATED_COPY").model_dump(mode="json", exclude_none=True)), encoding="utf-8"

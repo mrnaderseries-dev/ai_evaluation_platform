@@ -258,6 +258,12 @@ Exit codes: 0 clean shutdown, 2 invalid configuration, 1 runtime failure.
 - A different list alone is not a change of the agent and starts no evaluation.
 - `capabilities` never request a metric.
 
+The agent receives the registered name of a version in `context.agent_version` and its id in `context.agent_version_id`.
+
+## Compare two shop agent versions
+
+`python -m tools.full_run.compare` compares two versions that a running shop agent server serves, through its own PostgreSQL container, API and worker. It never starts that server and never reads a provider key. `docs/reports/phase_5_real_comparison.md` has the options, the commands for a real model and the meaning of each result.
+
 Docker Compose defines seven services under profiles `core`, `messaging` and
 `tools`: `postgres`, `kafka`, `migrate`, `api`, `kafka-consumer`,
 `kafka-retry-consumer` and `outbox-relay`. There is no Compose service for the

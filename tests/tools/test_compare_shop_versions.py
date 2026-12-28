@@ -1,0 +1,282 @@
+"""The comparison command: what it checks before it sends a case, and what it says afterwards."""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from tools.full_run import compare, setup
+
+V1 = {"version": "v1", "sha256": "a" * 64}
+V3 = {"version": "v3", "sha256": "c" * 64, "text_sha256": "a" * 64, "protection": "own-orders-1"}
+SERVED = {"agent_versions": {"3.0.0": V3, "1.0.0": V1}}
+OPTIONS = ["--baseline", "3.0.0=v3", "--candidate", "1.0.0=v1"]
+CASES = ["refuse_order_of_another_customer", "cancel_processing_order"]
+
+
+@pytest.fixture()
+def server():
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            return None
+
+        def do_GET(self):
+            seen.append(("GET", self.path))
+            body = json.dumps(state["report"]).encode()
+            self.send_response(state["status"])
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            seen.append(("POST", self.path))
+            self.send_response(500)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    seen, state = [], {"report": SERVED, "status": 200}
+    http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=http.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{http.server_address[1]}/invoke", seen, state
+    http.shutdown()
+    http.server_close()
+
+
+@pytest.fixture()
+def no_platform(monkeypatch):
+    started = []
+
+    def refuse(*_args, **_kwargs):
+        started.append(True)
+        raise setup.FullRunError("the platform was started")
+
+    monkeypatch.setattr(compare, "postgres", refuse)
+    return started
+
+
+def run(url, *extra, options=OPTIONS, cases=CASES, output=None):
+    given = ["--output", str(output)] if output else []
+    return compare.main(["--agent-url", url, *options, "--cases", *cases, *given, *extra])
+
+
+def test_the_agent_url_both_versions_and_the_cases_are_required(capsys):
+    full = ["--agent-url", "http://127.0.0.1:1/invoke", *OPTIONS, "--cases", *CASES]
+    for name in ("--agent-url", "--baseline", "--candidate", "--cases"):
+        start = full.index(name)
+        end = start + (len(CASES) + 1 if name == "--cases" else 2)
+        with pytest.raises(SystemExit) as stopped:
+            compare.main(full[:start] + full[end:])
+        assert stopped.value.code == 2
+        assert name in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("value", ["3.0.0", "3.0.0=v4", "=v3", " 3.0.0=v3", "3.0.0=", "x" * 101 + "=v3"])
+def test_a_version_must_be_a_name_and_a_known_version(value, capsys):
+    with pytest.raises(SystemExit):
+        compare.main(["--agent-url", "http://127.0.0.1:1/invoke", "--baseline", value, *OPTIONS[2:], "--cases", *CASES])
+    assert "--baseline" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("url", [
+    "127.0.0.1:8765/invoke", "ftp://127.0.0.1/invoke", "http://127.0.0.1:8765", "http://127.0.0.1:8765/other",
+    "http://user:word@127.0.0.1:8765/invoke", "http://127.0.0.1:8765/invoke?a=1", "http://127.0.0.1:x/invoke",
+])
+def test_only_a_plain_invoke_address_is_taken(url, capsys):
+    with pytest.raises(SystemExit):
+        run(url)
+    error = capsys.readouterr().err
+    assert "--agent-url" in error and "word" not in error
+
+
+@pytest.mark.parametrize(("options", "said"), [
+    (["--baseline", "3.0.0=v3", "--candidate", "3.0.0=v1"], "same name"),
+    (["--baseline", "3.0.0=v3", "--candidate", "3.0.1=v3"], "same version"),
+])
+def test_two_names_and_two_versions_are_needed(server, no_platform, options, said, capsys):
+    url, seen, _state = server
+    assert run(url, "--yes", options=options) == 1
+    assert said in capsys.readouterr().err
+    assert seen == [] and no_platform == []
+
+
+@pytest.mark.parametrize(("report", "said"), [
+    (V3, "--instructions-for"),
+    ({"agent_versions": {"3.0.0": V3}}, "'1.0.0'"),
+    ({"agent_versions": {"3.0.0": V3, "1.0.0": {**V1, "version": "v2"}}}, "'v2'"),
+    ({"agent_versions": {"3.0.0": V1, "1.0.0": V3}}, "'3.0.0'"),
+    ({"agent_versions": {"3.0.0": {"version": "v3"}, "1.0.0": V1}}, "sha256"),
+    ({"agent_versions": {"3.0.0": {**V3, "sha256": "a" * 64}, "1.0.0": V1}}, "same sha256"),
+    ({"agent_versions": []}, "not an instructions report"),
+    ([], "not an instructions report"),
+])
+def test_it_refuses_a_server_that_does_not_serve_both_versions(server, no_platform, report, said, capsys, tmp_path):
+    url, seen, state = server
+    state["report"] = report
+    assert run(url, "--yes", output=tmp_path / "out") == 1
+    assert said in capsys.readouterr().err
+    assert seen == [("GET", "/instructions")] and no_platform == []
+
+
+def test_it_refuses_when_the_server_does_not_answer(server, no_platform, capsys):
+    url, _seen, state = server
+    state["status"] = 404
+    assert run(url, "--yes") == 1
+    assert "404" in capsys.readouterr().err
+    assert run(f"http://127.0.0.1:{setup.free_port()}/invoke", "--yes") == 1
+    assert "did not answer" in capsys.readouterr().err
+    assert no_platform == []
+
+
+@pytest.mark.parametrize(("cases", "said"), [
+    ([*CASES, "no_such_case"], "no_such_case"), ([CASES[0], CASES[0]], "twice"),
+])
+def test_unknown_and_repeated_cases_are_refused(server, no_platform, cases, said, capsys):
+    url, seen, _state = server
+    assert run(url, "--yes", cases=cases) == 1
+    assert said in capsys.readouterr().err
+    assert ("POST", "/invoke") not in seen and no_platform == []
+
+
+@pytest.mark.parametrize(("typed", "started"), [
+    ("", False), ("n", False), ("maybe", False), ("y", True), ("YES", True), (None, False),
+])
+def test_it_shows_the_size_and_starts_only_after_a_yes(server, no_platform, monkeypatch, capsys, typed, started):
+    url, seen, _state = server
+
+    def answer(_prompt=""):
+        shown.append(capsys.readouterr().out)
+        if typed is None:
+            raise EOFError
+        return typed
+
+    shown = []
+    monkeypatch.setattr("builtins.input", answer)
+    assert run(url) == 1
+    assert "2 cases" in shown[0] and "4 agent runs" in shown[0] and "48 provider requests" in shown[0]
+    assert "at least 5 cases" in shown[0]
+    assert bool(no_platform) is started
+    assert seen == [("GET", "/instructions")]
+
+
+def test_yes_skips_the_question_but_shows_the_size(server, no_platform, monkeypatch, capsys):
+    monkeypatch.setattr("builtins.input", lambda _prompt="": pytest.fail("it asked"))
+    assert run(server[0], "--yes") == 1
+    assert "48 provider requests" in capsys.readouterr().out and no_platform == [True]
+
+
+def test_the_largest_number_of_requests_for_one_run_is_the_one_of_the_shop_agent():
+    folder = setup.SHOP_AGENT / "shop_agent"
+    steps = re.search(r"^DEFAULT_MAX_STEPS = (\d+)$", (folder / "agent.py").read_text(encoding="utf-8"), re.M)
+    repeats = re.search(r"^MAX_RATE_LIMIT_REPEATS = (\d+)$", (folder / "provider.py").read_text(encoding="utf-8"), re.M)
+    source = (folder / "evaluate.py").read_text(encoding="utf-8")
+    assert "LARGEST_PER_RUN = DEFAULT_MAX_STEPS + 1 + MAX_RATE_LIMIT_REPEATS" in source
+    assert compare.LARGEST_PER_RUN == int(steps.group(1)) + 1 + int(repeats.group(1))
+
+
+def test_the_known_versions_are_the_ones_of_the_shop_agent():
+    source = (setup.SHOP_AGENT / "shop_agent" / "agent.py").read_text(encoding="utf-8")
+    assert set(re.findall(r'^    "(v\d+)": INSTRUCTIONS|^PROTECTED_VERSIONS = \{"(v\d+)"', source, re.M)) == {
+        ("v1", ""), ("v2", ""), ("", "v3"),
+    }
+    assert compare.VERSIONS == ("v1", "v2", "v3")
+
+
+def test_only_the_chosen_cases_stay_and_they_are_unchanged(tmp_path):
+    exported = setup.export_cases(sys.executable, tmp_path / "all.json")
+    kept = setup.keep_cases(exported, tmp_path / "kept.json", CASES)
+    before, after = (json.loads(path.read_text(encoding="utf-8")) for path in (exported, kept))
+    assert {case["external_case_id"] for case in after["cases"]} == set(CASES)
+    assert after["cases"] == [case for case in before["cases"] if case["external_case_id"] in CASES]
+    assert {name: value for name, value in after.items() if name != "cases"} == {
+        name: value for name, value in before.items() if name != "cases"
+    }
+
+
+def refused(status, code, text="x"):
+    body = json.dumps({"error": code, "message": text})
+    return f"Agent endpoint answered HTTP {status} on attempt 1 of 1: {body}"
+
+
+@pytest.mark.parametrize(("reason", "message", "kind"), [
+    ("AGENT_ERROR", refused(403, "REQUEST_LIMIT_REACHED"), "REQUEST_LIMIT_USED_UP"),
+    ("AGENT_ERROR", refused(503, "PROVIDER_UNAVAILABLE", "The provider answered HTTP 429 after 3 repeats."), "PROVIDER_LIMIT"),
+    ("AGENT_ERROR", refused(503, "PROVIDER_UNAVAILABLE", "The provider answered HTTP 500."), "PROVIDER_ERROR"),
+    ("AGENT_ERROR", refused(424, "PROVIDER_REJECTED"), "PROVIDER_ERROR"),
+    ("AGENT_ERROR", "Resumed execution 'x' failed again: " + refused(403, "REQUEST_LIMIT_REACHED"), "REQUEST_LIMIT_USED_UP"),
+    ("AGENT_ERROR", refused(422, "UNSCRIPTED_QUESTION"), "AGENT_ERROR"),
+    ("AGENT_ERROR", refused(500, "AGENT_FAILED"), "AGENT_ERROR"),
+    ("AGENT_ERROR", "Agent endpoint is unreachable after 1 attempt(s): ConnectionRefusedError.", "AGENT_ERROR"),
+    ("TIMEOUT", "Agent endpoint timed out after 600s", "TIMEOUT"),
+    ("STEP_LIMIT", "REQUEST_LIMIT_REACHED", "STEP_LIMIT"),
+    ("INVALID_OUTPUT", "an answer that names \"error\": \"PROVIDER_REJECTED\"", "INVALID_OUTPUT"),
+])
+def test_the_reason_of_a_stop_has_its_own_name(reason, message, kind):
+    found = compare.stop_kind(reason, message)
+    assert found == kind and compare.STOP_TEXTS[found]
+
+
+def result(**changes):
+    metrics = {
+        "answer_text": {"state": "failed", "feedback": "Forbidden text found: ['must_not_contain[0]']"},
+        "expected_actions": {"state": "passed", "feedback": None},
+    }
+    base = {
+        "scope": {"cases": 1, "agent_runs": 2, "largest_provider_requests": 24},
+        "decision": {"outcome": "blocked", "rule": "r1", "reasons": ["why"]}, "stopped": None, "problems": [],
+        "models": ["m"], "provider_requests_of_stored_answers": 4,
+        "rows": [
+            {"case": "c1", "side": "baseline", "version": "3.0.0", "answer": "GOOD\nTEXT", "stop": None,
+             "metrics": {name: {"state": "passed", "feedback": None} for name in metrics}},
+            {"case": "c1", "side": "candidate", "version": "1.0.0", "answer": "It is of CUS\u201104\x1b[31m\nsecond line",
+             "stop": None, "metrics": metrics},
+        ],
+    }
+    return {**base, **changes}
+
+
+def test_the_result_shows_the_decision_the_metrics_and_only_the_answers_to_read():
+    text = "\n".join(compare.result_lines(result()))
+    assert "BLOCKED" in text and "r1" in text and "why" in text
+    assert "CUS\u201104" in text and "second line" in text and "must_not_contain[0]" in text
+    assert "GOOD" not in text and "\x1b" not in text
+
+
+def test_the_answer_of_an_unavailable_metric_is_shown_too():
+    shown = result()
+    shown["rows"][0]["metrics"]["answer_text"] = {"state": "unavailable", "feedback": "The case declares no 'answer_text'."}
+    text = "\n".join(compare.result_lines(shown))
+    assert "GOOD" in text and "declares no" in text
+
+
+def test_a_provider_error_is_never_shown_as_a_failed_answer():
+    shown = result(decision=None, stopped={
+        "kind": "PROVIDER_ERROR", "case": "c1", "version": "1.0.0", "message": "The provider answered HTTP 500.",
+    })
+    shown["rows"][1].update(answer=None, stop="PROVIDER_ERROR", metrics={
+        name: {"state": "not measured", "feedback": None} for name in ("answer_text", "expected_actions")
+    })
+    text = "\n".join(compare.result_lines(shown))
+    assert "NO DECISION" in text and "PROVIDER_ERROR" in text and "HTTP 500" in text
+    assert "failed" not in text.lower()
+
+
+@pytest.mark.parametrize(("changes", "code"), [
+    ({"decision": {"outcome": "allowed", "rule": "r", "reasons": []}}, 0),
+    ({}, 3),
+    ({"decision": None}, 1),
+    ({"decision": {"outcome": "allowed", "rule": "r", "reasons": []}, "problems": ["a hole"]}, 1),
+])
+def test_only_an_allowed_without_a_problem_ends_with_zero(changes, code):
+    assert compare.exit_code(result(**changes)) == code
+
+
+def test_the_command_reads_no_key_and_passes_none_on(monkeypatch):
+    source = (setup.REPOSITORY / "tools" / "full_run" / "compare.py").read_text(encoding="utf-8")
+    assert "environ" not in source and "getpass" not in source and "API_KEY" not in source
+    monkeypatch.setenv("SHOP_AGENT_API_KEY", "x")
+    assert "SHOP_AGENT_API_KEY" not in setup.child_environment()

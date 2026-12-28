@@ -258,6 +258,19 @@ def without_one_answer_text(source: Path, path: Path) -> Path:
     return _changed(source, path, change)
 
 
+def keep_cases(source: Path, path: Path, chosen: list[str]) -> Path:
+    document = json.loads(source.read_text(encoding="utf-8"))
+    known = [case["external_case_id"] for case in document["cases"]]
+    if len(set(chosen)) != len(chosen):
+        raise FullRunError("A case id is given twice.")
+    unknown = [name for name in chosen if name not in known]
+    if unknown:
+        raise FullRunError(f"Unknown cases: {', '.join(unknown)}. Known cases: {', '.join(known)}.")
+    document["cases"] = [case for case in document["cases"] if case["external_case_id"] in chosen]
+    path.write_text(json.dumps(document, indent=2), encoding="utf-8")
+    return path
+
+
 def add_tenant(session: Session) -> str:
     owner = User(display_name="Full run owner")
     session.add(owner)
@@ -333,7 +346,7 @@ class Api:
         except OSError:
             return False
 
-    def register(self, number: str, parent: str | None, requested_metrics: tuple[str, ...] = ()) -> str:
+    def register(self, number: str, parent: str | None, requested_metrics: tuple[str, ...] = (), **fields: Any) -> str:
         source = hashlib.sha256(f"shop agent registration {number}".encode()).hexdigest()
         status, answer = self.call("POST", "/api/v1/agents/versions", {
             "agent_id": AGENT_ID, "version": number, "agent_type": "agentic_rag", "code_hash": source,
@@ -341,6 +354,7 @@ class Api:
             "config": {"policy": "shop-rules-1"}, "artifacts": {"tool_schema": "sha256:shop-tools-1"},
             **({} if parent is None else {"parent_version_id": parent}),
             **({"requested_metrics": list(requested_metrics)} if requested_metrics else {}),
+            **fields,
         })
         if status != 201:
             raise FullRunError(f"The registration answered {status}: {answer}")
