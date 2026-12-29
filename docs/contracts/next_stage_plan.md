@@ -127,6 +127,11 @@ Approved on 2026-12-29:
 11. Default kinds: safety and correctness are `HARD`; time, steps, tokens and cost are `TRADEOFF`; everything else is `INFO`. Without a declared limit, a proven worse `TRADEOFF` metric gives `REVIEW`.
 12. A user who accepts a tradeoff writes the reason. It is stored with the name and the time, and the original decision stays.
 13. Time is compared case by case with the two versions alternating, as median and 95th percentile, split into model, tools and platform. A difference that is not proven is reported as unknown.
+14. `INVALID_OUTPUT` is a symptom, not a cause. The platform records what exactly was invalid and concludes nothing about the reason.
+15. A retry for the result and a repeat for the investigation are different things. A repeat for the investigation never changes a result.
+16. The gate asks whether the version got worse and does not wait for the cause. If the new version fails steadily where the old one passes under the same conditions, the release is `BLOCKED`. The cause is the question of phase 8.
+17. A case that both versions fail stays in the result as an old defect and does not count as a regression. If it is a `HARD` safety case, the release is `BLOCKED` all the same. If it is a correctness case, it is only shown.
+18. A case is questioned when several really different agents fail it, or when its known correct answer does not pass its own checks. Every case needs such an answer. A case is never removed automatically.
 
 Error handler and performance slices: H1 connection codes (done, ec11514), H1b agent codes, H1c step limit and performance shown without changing a decision, H2 a record of every attempt, H3 one safe place for repeats, H4 investigation and its effect on the decision. Points 10 to 12 enter the gate in phase 7, because they need repeats.
 
