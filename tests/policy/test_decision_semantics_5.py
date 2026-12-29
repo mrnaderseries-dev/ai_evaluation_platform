@@ -9,6 +9,7 @@ import pytest
 from ai_eval_platform.policy.engine import (
     AffectedRun,
     PolicyRules,
+    ProfileEvidence,
     RunEvidence,
     RunEvidenceVersion,
     decision_semantics_version_for,
@@ -115,13 +116,16 @@ def test_5_0_0_is_supported_deployable_and_checked_against_its_catalog():
         assert V5 in versions
 
 
-def test_the_catalog_holds_every_rule_of_2_0_0_to_4_0_0_unchanged_and_two_new_ones():
+def test_the_catalog_holds_every_rule_of_2_0_0_to_4_0_0_unchanged_and_four_new_ones():
     entries = {entry.rule_id: entry for entry in catalog_for_version(V5)}
     earlier = {}
     for version in ("2.0.0", "3.0.0", "4.0.0"):
         earlier.update({entry.rule_id: entry for entry in catalog_for_version(version)})
     new = set(entries) - set(earlier)
-    assert new == {PolicyRuleId.RUN_EVIDENCE_INCOMPLETE, PolicyRuleId.RUN_COMPLETENESS_UNKNOWN}
+    assert new == {
+        PolicyRuleId.RUN_EVIDENCE_INCOMPLETE, PolicyRuleId.RUN_COMPLETENESS_UNKNOWN,
+        PolicyRuleId.PROFILE_CAPABILITY_UNKNOWN, PolicyRuleId.PROFILE_CHECK_REMOVED,
+    }
     assert {rule: entries[rule] for rule in earlier} == earlier
     assert entries[PolicyRuleId.RUN_EVIDENCE_INCOMPLETE].outcome is PolicyOutcome.INCONCLUSIVE
     assert entries[PolicyRuleId.RUN_COMPLETENESS_UNKNOWN].outcome is PolicyOutcome.REVIEW
@@ -129,7 +133,7 @@ def test_the_catalog_holds_every_rule_of_2_0_0_to_4_0_0_unchanged_and_two_new_on
 
 @BASES
 def test_complete_runs_are_allowed(rules):
-    result = decided(rules(), evidence())
+    result = decided(rules(), evidence().model_copy(update={"profiles": ProfileEvidence()}))
     assert (result.outcome, result.decision_semantics_version) == (PolicyOutcome.ALLOWED, V5)
 
 
@@ -177,8 +181,8 @@ def test_a_failure_in_a_run_with_a_hole_still_counts():
     worse = evaluate_release_policy(built, 0.99, 1.0, rules=rules)
     assert (worse.outcome, worse.rule_id) == (PolicyOutcome.BLOCKED, PolicyRuleId.PASS_RATE_REGRESSION)
     same = evaluate_release_policy(built, 0.99, 0.99, rules=rules)
-    assert (same.outcome, same.rule_id) == (PolicyOutcome.REVIEW, PolicyRuleId.CANDIDATE_CASE_FAILURES)
-    assert finding(same, PolicyRuleId.RUN_EVIDENCE_INCOMPLETE).status is PolicyFindingStatus.MATCHED
+    assert (same.outcome, same.rule_id) == (PolicyOutcome.INCONCLUSIVE, PolicyRuleId.RUN_EVIDENCE_INCOMPLETE)
+    assert finding(same, PolicyRuleId.CANDIDATE_CASE_FAILURES).status is PolicyFindingStatus.MATCHED
 
 
 def test_a_pass_with_a_hole_is_not_a_resolved_case():

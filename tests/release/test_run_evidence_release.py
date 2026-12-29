@@ -12,6 +12,8 @@ from ai_eval_platform.policy.engine import PolicyRules
 from ai_eval_platform.release.matrix import CompletionBarrierError
 from ai_eval_platform.release.run_evidence import assemble_run_evidence
 from ai_eval_platform.release.service import ReleaseEvaluationService
+from ai_eval_platform.schemas.agent_profile import AgentProfile
+from ai_eval_platform.storage.agent_profiles import AgentProfileRepository
 from ai_eval_platform.storage.models import EvaluationResult, Event, PersistedEvidenceBundle, PersistedPlanExecution, Run
 
 from tests.release.conftest import BASELINE_VERSION, CANDIDATE_VERSION, build_plan
@@ -73,8 +75,19 @@ def mark(factory, version, value, number=1):
         return run_id
 
 
+def store_profiles(factory):
+    names = ("tools", "retrieval", "planning", "memory", "multi_turn", "multi_agent")
+    with factory() as session:
+        for version in (BASELINE_VERSION, CANDIDATE_VERSION):
+            AgentProfileRepository(session).create(version, AgentProfile(
+                profile_version="1", visibility_level="V2", capabilities=dict.fromkeys(names, "NO"),
+            ))
+
+
 def test_complete_runs_are_allowed(session_factory):
-    decision, details = decided(session_factory, *executed(session_factory, Reporting()))
+    service, execution_id = executed(session_factory, Reporting())
+    store_profiles(session_factory)
+    decision, details = decided(session_factory, service, execution_id)
     assert (decision.outcome, decision.decision_semantics_version) == ("allowed", "5.0.0")
     assert details["run_evidence"]["affected"] == []
     assert not any("incomplete" in line.lower() for line in details["limitations"])
@@ -163,6 +176,7 @@ def test_every_metric_says_which_events_it_reads():
 
 def test_metrics_that_rest_on_claimed_events_are_named_and_change_nothing(session_factory, second_factory):
     service, execution_id = executed(session_factory, Reporting())
+    store_profiles(session_factory)
     decision, details = decided(session_factory, service, execution_id)
     claimed = {item["metric_name"]: item for item in details["run_evidence"]["claimed_metrics"]}
     assert set(claimed) == {"citation", "groundedness", "retrieval"}
@@ -171,6 +185,7 @@ def test_metrics_that_rest_on_claimed_events_are_named_and_change_nothing(sessio
     assert all(name in line for name in claimed) and "exact_match" not in line
 
     service, execution_id = executed(second_factory, Reporting())
+    store_profiles(second_factory)
     with second_factory() as session:
         session.execute(update(Event).values(evidence_basis="OBSERVED"))
     observed, details = decided(second_factory, service, execution_id)

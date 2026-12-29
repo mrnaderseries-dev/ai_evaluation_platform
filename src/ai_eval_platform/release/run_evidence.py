@@ -10,12 +10,15 @@ from sqlalchemy.orm import Session
 from ai_eval_platform.evaluation.domain import EvaluationStatus, measurement_status
 from ai_eval_platform.evaluation.metric_semantics import EVENTS_READ_BY_METRIC
 from ai_eval_platform.evaluation.service import CaseVerdict, case_verdict
+from ai_eval_platform.planning.capability_profile import profile_capability_gaps
 from ai_eval_platform.planning.domain import EvaluationPlan
 from ai_eval_platform.policy.engine import RunEvidence, describe_affected_runs
 from ai_eval_platform.schemas.events.common import EvidenceBasis
 from ai_eval_platform.storage.completeness import Completeness, assess_completeness
 from ai_eval_platform.storage.models import AgentVersion, EvaluationCase, Event, Run
 from ai_eval_platform.storage.repositories import EvaluationResultRepository, EvaluationRunRepository
+
+from .profile_comparison import candidate_profile, compare_profiles, profile_limitations
 
 CONTEXT_KEY = "run_evidence"
 DETAILS_KEY = "run_evidence"
@@ -122,12 +125,14 @@ def assemble_run_evidence(
     affected.sort(
         key=lambda item: (item["role"] != CANDIDATE, item["dataset_version_id"] or "", item["case_id"] or "", item["run_id"])
     )
+    profile = candidate_profile(session, plan)
     return {
         "version": EVIDENCE_VERSION,
         "versions": versions,
         "affected": affected,
         "claimed_metrics": _claimed_metrics(session, measured),
-        "capability_gaps": [dict(item) for item in plan.metadata.get("capability_gaps") or ()],
+        "capability_gaps": [] if profile is None else profile_capability_gaps(profile),
+        "profile_comparison": compare_profiles(session, plan),
     }
 
 
@@ -143,7 +148,19 @@ def _claimed_metrics(session: Session, measured: Mapping[str, set[str]]) -> list
 
 
 def policy_run_evidence(report: Mapping[str, Any]) -> RunEvidence:
-    return RunEvidence.model_validate({"versions": report["versions"], "affected": report["affected"]})
+    comparison = report["profile_comparison"]
+    return RunEvidence.model_validate(
+        {
+            "versions": report["versions"],
+            "affected": report["affected"],
+            "profiles": None
+            if comparison["candidate"] is None
+            else {
+                "unknown_capabilities": comparison["unknown_capabilities"],
+                "removed_checks": comparison["removed_checks"] or [],
+            },
+        }
+    )
 
 
 def limitations(report: Mapping[str, Any]) -> list[str]:
@@ -173,6 +190,7 @@ def limitations(report: Mapping[str, Any]) -> list[str]:
             + "."
         )
     lines.extend(str(item["message"]) for item in report["capability_gaps"])
+    lines.extend(profile_limitations(report["profile_comparison"]))
     return lines
 
 

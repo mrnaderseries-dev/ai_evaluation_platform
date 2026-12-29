@@ -48,13 +48,6 @@ class CapabilityProfileStrategy:
         return ()
 
     def baseline_requirements(self, agent: AgentDescriptor) -> tuple[EvaluationRequirement, ...]:
-        states = _states(self._stored.profile)
-        selected = _ANSWER
-        if states["tools"] is CapabilityState.YES:
-            effects = {tool.effect for tool in self._stored.profile.tools}
-            selected += _TOOL_READS if effects == {ToolEffect.READ} else _TOOL_WRITES
-        if states["retrieval"] is CapabilityState.YES:
-            selected += _RETRIEVAL
         return tuple(
             EvaluationRequirement(
                 requirement_id=f"{agent.agent_type}.{requirement_type}",
@@ -64,22 +57,45 @@ class CapabilityProfileStrategy:
                 required_capabilities=capabilities,
                 required_metrics=metrics,
             )
-            for requirement_type, capabilities, metrics in selected
+            for requirement_type, capabilities, metrics in selected_checks(self._stored.profile)
         )
 
     def capability_gaps(self) -> list[dict[str, Any]]:
-        gaps = []
-        for name, state in _states(self._stored.profile).items():
-            if state is CapabilityState.UNKNOWN:
-                code = UNKNOWN_CODE
-                message = f"The agent profile says UNKNOWN for '{name}', so it is not known whether a check is missing."
-            elif state is CapabilityState.YES and name in NOT_MEASURED:
-                code = NOT_MEASURED_CODE
-                message = f"The agent profile declares '{name}', but no evaluator measures it."
-            else:
-                continue
-            gaps.append({"capability": name, "state": state.value, "code": f"{code}.{name}", "message": message})
-        return gaps
+        return profile_capability_gaps(self._stored.profile)
+
+
+def profile_capability_gaps(profile: AgentProfile) -> list[dict[str, Any]]:
+    gaps = []
+    for name, state in _states(profile).items():
+        if state is CapabilityState.UNKNOWN:
+            code = UNKNOWN_CODE
+            message = f"The agent profile says UNKNOWN for '{name}', so it is not known whether a check is missing."
+        elif state is CapabilityState.YES and name in NOT_MEASURED:
+            code = NOT_MEASURED_CODE
+            message = f"The agent profile declares '{name}', but no evaluator measures it."
+        else:
+            continue
+        gaps.append({"capability": name, "state": state.value, "code": f"{code}.{name}", "message": message})
+    return gaps
+
+
+def selected_checks(profile: AgentProfile) -> tuple[tuple[str, frozenset[str], tuple[str, ...]], ...]:
+    states = _states(profile)
+    selected = _ANSWER
+    if states["tools"] is CapabilityState.YES:
+        effects = {tool.effect for tool in profile.tools}
+        selected += _TOOL_READS if effects == {ToolEffect.READ} else _TOOL_WRITES
+    if states["retrieval"] is CapabilityState.YES:
+        selected += _RETRIEVAL
+    return selected
+
+
+def measured_capabilities_unknown(profile: AgentProfile) -> tuple[str, ...]:
+    return tuple(
+        name
+        for name, state in _states(profile).items()
+        if state is CapabilityState.UNKNOWN and name not in NOT_MEASURED
+    )
 
 
 def _states(profile: AgentProfile) -> dict[str, CapabilityState]:
@@ -93,4 +109,7 @@ __all__ = [
     "GAPS_KEY",
     "PROFILE_KEY",
     "CapabilityProfileStrategy",
+    "measured_capabilities_unknown",
+    "profile_capability_gaps",
+    "selected_checks",
 ]

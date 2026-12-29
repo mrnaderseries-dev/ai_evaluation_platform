@@ -17,7 +17,7 @@ pytestmark = requires_postgres
 def test_a_profile_plan_reaches_a_decision_and_records_its_gaps(sessions):
     prepared(sessions, retrieval="UNKNOWN", memory="YES")
     decision, _result, _start = decided(sessions)
-    assert (decision.outcome, decision.decision_semantics_version) == ("allowed", "5.0.0")
+    assert (decision.outcome, decision.decision_semantics_version) == ("review", "5.0.0")
     assert {item["metric_name"] for item in decision.details["run_evidence"]["claimed_metrics"]} == {"expected_actions"}
     assert {row.code for row in _gaps(sessions, "NOT_OBSERVABLE")} == {
         "CAPABILITY_UNKNOWN.retrieval", "CAPABILITY_NOT_MEASURED.memory",

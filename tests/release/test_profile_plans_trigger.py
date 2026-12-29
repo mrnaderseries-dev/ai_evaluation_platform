@@ -92,7 +92,7 @@ def decided(factory):
 def test_a_type_without_a_strategy_reaches_a_decision_through_its_profile(session_factory):
     prepared(session_factory, retrieval="UNKNOWN", memory="YES")
     decision, _result, start = decided(session_factory)
-    assert (decision.outcome, decision.rule_id) == ("allowed", "all_requirements_satisfied")
+    assert (decision.outcome, decision.rule_id) == ("review", "profile_capability_unknown")
     lines = decision.details["limitations"]
     assert any("expected_actions" in line and "reported about itself" in line for line in lines)
     assert any("retrieval" in line and "UNKNOWN" in line for line in lines)
@@ -150,7 +150,7 @@ def polled(factory):
 def test_the_change_trigger_plans_from_the_profile_too(session_factory):
     prepared(session_factory, retrieval="UNKNOWN")
     outcome = polled(session_factory)
-    assert (outcome.action, outcome.decision_outcome) == (ACTION_EVALUATED, "allowed"), outcome.reason
+    assert (outcome.action, outcome.decision_outcome) == (ACTION_EVALUATED, "review"), outcome.reason
     assert [row.code for row in _gaps(session_factory, "NOT_OBSERVABLE")] == ["CAPABILITY_UNKNOWN.retrieval"]
 
 

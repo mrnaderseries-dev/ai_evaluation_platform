@@ -64,6 +64,8 @@ class PolicyRuleId(StrEnum):
     DATASET_NOT_FULLY_CLASSIFIED = "dataset_not_fully_classified"
     RUN_EVIDENCE_INCOMPLETE = "run_evidence_incomplete"
     RUN_COMPLETENESS_UNKNOWN = "run_completeness_unknown"
+    PROFILE_CAPABILITY_UNKNOWN = "profile_capability_unknown"
+    PROFILE_CHECK_REMOVED = "profile_check_removed"
 
 
 class PolicyFindingStatus(StrEnum):
@@ -229,6 +231,8 @@ _RUN_EVIDENCE_ENTRIES = tuple(
         + (
             _entry(PolicyRuleId.RUN_EVIDENCE_INCOMPLETE, PolicyRuleCategory.EVIDENCE_INTEGRITY, PolicyOutcome.INCONCLUSIVE, 55),
             _entry(PolicyRuleId.RUN_COMPLETENESS_UNKNOWN, PolicyRuleCategory.HUMAN_REVIEW, PolicyOutcome.REVIEW, 195),
+            _entry(PolicyRuleId.PROFILE_CAPABILITY_UNKNOWN, PolicyRuleCategory.HUMAN_REVIEW, PolicyOutcome.REVIEW, 196),
+            _entry(PolicyRuleId.PROFILE_CHECK_REMOVED, PolicyRuleCategory.HUMAN_REVIEW, PolicyOutcome.REVIEW, 197),
         ),
         key=lambda e: e.priority,
     )

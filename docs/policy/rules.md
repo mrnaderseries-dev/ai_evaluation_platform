@@ -37,13 +37,16 @@ Tests: `tests/policy/test_policy_environment_variables.py`, `tests/release/test_
 
 5.0.0 is selected only by `PolicyRules.run_evidence = "enforced"`. An absent value is omitted from the serialised rules, so every earlier content hash is unchanged. It works on top of the ungated ruleset, the statistical gate, or the gate with case outcomes.
 
-- Its catalog holds every rule of 2.0.0, 3.0.0 and 4.0.0 with the same outcome, category and priority, plus `run_evidence_incomplete` and `run_completeness_unknown`. The per-rule entries below therefore do not repeat 5.0.0.
+- Its catalog holds every rule of 2.0.0, 3.0.0 and 4.0.0 with the same outcome, category and priority, plus `run_evidence_incomplete`, `run_completeness_unknown`, `profile_capability_unknown` and `profile_check_removed`. The per-rule entries below therefore do not repeat 5.0.0.
 - A rule that the configured base does not use is `not_evaluated`: `pass_rate_regression` and `statistical_metric_regression` with a gate, `candidate_case_failures` with case outcomes, the gate rules without a gate, the case rules without case outcomes.
 - Pass rates stay as measured. A failure in an incomplete run counts, and the decision shows for each version how many passes were measured and how many count. With case outcomes, a PASS from an incomplete run is not a resolved case.
-- The marks are stored in the evidence bundle and compared again when the decision is made. A changed mark stops the decision (`run_evidence.unchanged`).
-- The decision details hold `run_evidence` (versions, affected runs, claimed metrics, capability gaps) and `limitations` in words. Both numbers are shown when the shares of incomplete runs differ; no threshold applies.
+- Less evidence never gives a softer outcome. The order inside 5.0.0 is BLOCKED, INCONCLUSIVE, REVIEW, ALLOWED, for every rule. The shared precedence of the older versions, where REVIEW comes before INCONCLUSIVE, is unchanged.
+- The profile rules hold for every agent type. A candidate without a stored profile counts as UNKNOWN for `tools` and `retrieval`. A missing baseline profile is only shown. A plan made from a profile uses exactly that profile of the candidate; if it is gone or changed there is no decision (`run_evidence.planned_profile`). Otherwise the newest profile counts. The baseline always uses its newest profile.
+- `run_evidence.profile_comparison` shows the changed capabilities, tools, tool effects and limits. Its status is `COMPARED`, `UNKNOWN` (a version has no stored profile) or `NO_BASELINE_VERSION`.
+- The marks and the profile comparison are stored in the evidence bundle and compared again when the decision is made. A changed mark, or a new newest profile, stops the decision (`run_evidence.unchanged`).
+- The decision details hold `run_evidence` (versions, affected runs, claimed metrics, capability gaps, profile comparison) and `limitations` in words. Both numbers are shown when the shares of incomplete runs differ; no threshold applies.
 - A metric is listed as claimed when at least one measured run has no event that somebody other than the agent observed, of the types the metric reads (`evaluation/metric_semantics.py`). This never changes the outcome.
-- Tests: `tests/policy/test_decision_semantics_5.py`, `tests/release/test_run_evidence_release.py`.
+- Tests: `tests/policy/test_decision_semantics_5.py`, `tests/policy/test_run_rules_combinations.py`, `tests/release/test_run_evidence_release.py`, `tests/release/test_profile_comparison_release.py`.
 
 ## Decision semantics 4.0.0 selector
 
@@ -783,3 +786,47 @@ Until Phase 4 no reviewer exists: every case has `review_status = NOT_REQUIRED` 
 - Known limitations: An agent that never reports its last number always ends here.
 
 - Related tests: tests/policy/test_decision_semantics_5.py
+
+## `profile_capability_unknown`
+
+- Introduced in: 5.0.0
+
+- Purpose: The stored profile of the candidate says UNKNOWN for `tools` or `retrieval`, or the candidate has no stored profile. Named tools count as `tools: YES`.
+
+- Prevents: Allowing a release without a human when a check may be missing.
+
+- Outcome in 1.0.0: —
+
+- Outcome in 2.0.0: —
+
+- Outcome in 3.0.0: —
+
+- Outcome in 4.0.0: —
+
+- Outcome in 5.0.0: review (category `human_review`, priority 196)
+
+- Known limitations: UNKNOWN for `planning`, `memory`, `multi_turn` or `multi_agent` is only a limitation.
+
+- Related tests: tests/policy/test_run_rules_combinations.py, tests/release/test_profile_comparison_release.py
+
+## `profile_check_removed`
+
+- Introduced in: 5.0.0
+
+- Purpose: A check that the baseline profile selects is no longer selected by the candidate profile. The decision names the check.
+
+- Prevents: A version that removes its own check through its profile and is allowed without a human.
+
+- Outcome in 1.0.0: —
+
+- Outcome in 2.0.0: —
+
+- Outcome in 3.0.0: —
+
+- Outcome in 4.0.0: —
+
+- Outcome in 5.0.0: review (category `human_review`, priority 197)
+
+- Known limitations: Without a stored profile for both versions the comparison is unknown and the rule does not match. A `tool_usage` check that is replaced by `expected_actions` counts as removed.
+
+- Related tests: tests/policy/test_run_rules_combinations.py, tests/release/test_profile_comparison_release.py

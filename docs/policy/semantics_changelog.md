@@ -100,3 +100,19 @@ Rules not listed keep their 2.0.0 outcome, category and priority in 3.0.0.
 - Every other rule keeps its outcome, category and priority. Rules, content hashes and decisions of 2.0.0, 3.0.0 and 4.0.0 are unchanged.
 - 5.0.0 was added to the supported, deployable and catalog-checked sets. Six exact-set assertions were extended, and three tests that used `5.0.0` as an example of an unknown version now use `6.0.0`.
 - Tests: `tests/policy/test_decision_semantics_5.py`, `tests/release/test_run_evidence_release.py`.
+
+### 5.0.0 amended in place (2026-12-29)
+
+5.0.0 is off by default and had not been used for a real release, so it was amended in place.
+
+| Rule | Before | Now | Reason |
+|---|---|---|---|
+| Any INCONCLUSIVE rule together with any REVIEW rule | review | inconclusive | Less evidence never gives a softer outcome. BLOCKED stays BLOCKED. |
+| `profile_capability_unknown` | — | review | UNKNOWN for `tools` or `retrieval`, or no stored profile of the candidate, can hide a missing check (priority 196). |
+| `profile_check_removed` | — | review | The candidate profile no longer selects a check of the baseline profile (priority 197). |
+
+- 5.0.0 has one own outcome order: BLOCKED, INCONCLUSIVE, REVIEW, ALLOWED. The shared outcome precedence of 2.0.0, 3.0.0 and 4.0.0 is unchanged.
+- The evidence holds `profile_comparison`. A 5.0.0 evidence bundle stored before this change and not yet decided is refused (`run_evidence.unchanged`) and needs a new execution.
+- Plans, rules, content hashes and decisions of 2.0.0, 3.0.0 and 4.0.0 are unchanged.
+- Four tests expected the old behaviour and were updated: the exact list of new rules, two that expected `allowed` with `retrieval` UNKNOWN, and `test_a_failure_in_a_run_with_a_hole_still_counts`, which expected `review`. Three tests about something else now store a profile. The same expectation changed in one PostgreSQL test.
+- Tests: `tests/policy/test_run_rules_combinations.py`, `tests/release/test_profile_comparison_release.py`.

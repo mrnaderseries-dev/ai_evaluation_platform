@@ -876,11 +876,29 @@ class RunEvidenceVersion(BaseModel):
     counted_passes: int = Field(ge=0, strict=True)
 
 
+class RemovedCheck(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    check: str = Field(min_length=1)
+    metrics: tuple[str, ...] = ()
+
+
+PROFILE_CHECK_CAPABILITIES = ("tools", "retrieval")
+
+
+class ProfileEvidence(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    unknown_capabilities: tuple[Literal["tools", "retrieval"], ...] = ()
+    removed_checks: tuple[RemovedCheck, ...] = ()
+
+
 class RunEvidence(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     versions: tuple[RunEvidenceVersion, ...] = ()
     affected: tuple[AffectedRun, ...] = ()
+    profiles: ProfileEvidence | None = None
 
     @model_validator(mode="after")
     def _counts_match_the_named_runs(self) -> "RunEvidence":
@@ -1140,6 +1158,14 @@ def _undecided_release_critical_metrics(gate: StatisticalGateRules, release_crit
         if semantics is not None and semantics.is_score:
             undecided.append(name)
     return undecided
+
+
+RUN_EVIDENCE_OUTCOME_ORDER = (
+    PolicyOutcome.BLOCKED,
+    PolicyOutcome.INCONCLUSIVE,
+    PolicyOutcome.REVIEW,
+    PolicyOutcome.ALLOWED,
+)
 
 
 def evaluate_release_policy(
@@ -1867,6 +1893,47 @@ def evaluate_release_policy(
             ("run_completeness_unknown",),
         )
 
+    profiles = subject.run_evidence.profiles if subject.run_evidence is not None else None
+
+    def _check_profile_capability_unknown():
+        names = PROFILE_CHECK_CAPABILITIES if profiles is None else profiles.unknown_capabilities
+        source = "The candidate has no stored profile, which means" if profiles is None else "The candidate profile says"
+        observed = {"unknown_capabilities": len(names)}
+        expected = {"unknown_capabilities": 0}
+        if not names:
+            return _not_matched(PolicyRuleId.PROFILE_CAPABILITY_UNKNOWN, observed, expected)
+        return _matched(
+            PolicyRuleId.PROFILE_CAPABILITY_UNKNOWN,
+            (f"{source} UNKNOWN for {', '.join(names)}, so a check may be missing. A human must confirm this is acceptable.",),
+            tuple(f"agent_profile.capability:{name}" for name in names),
+            {"unknown_capability_names": list(names)},
+            observed,
+            expected,
+            ("profile_capability_unknown",),
+        )
+
+    def _check_profile_check_removed():
+        if profiles is None:
+            return _not_evaluated(PolicyRuleId.PROFILE_CHECK_REMOVED, "precondition_unmet:profile_evidence_missing")
+        removed = profiles.removed_checks
+        observed = {"removed_checks": len(removed)}
+        expected = {"removed_checks": 0}
+        if not removed:
+            return _not_matched(PolicyRuleId.PROFILE_CHECK_REMOVED, observed, expected)
+        return _matched(
+            PolicyRuleId.PROFILE_CHECK_REMOVED,
+            (
+                "The candidate profile no longer selects checks that the baseline profile selects: "
+                + ", ".join(f"{item.check} ({', '.join(item.metrics)})" for item in removed)
+                + ". A human must confirm this is acceptable.",
+            ),
+            tuple(f"agent_profile.check:{item.check}" for item in removed),
+            {"removed_check_details": [item.model_dump(mode="json") for item in removed]},
+            observed,
+            expected,
+            ("profile_check_removed",),
+        )
+
     def _case_view():
         declared = {risk: 0 for risk in CASE_RISK_LEVELS}
         for item in subject.dataset_classification:
@@ -2071,6 +2138,8 @@ def evaluate_release_policy(
 
         checkers[PolicyRuleId.RUN_EVIDENCE_INCOMPLETE] = _check_run_evidence_incomplete
         checkers[PolicyRuleId.RUN_COMPLETENESS_UNKNOWN] = _check_run_completeness_unknown
+        checkers[PolicyRuleId.PROFILE_CAPABILITY_UNKNOWN] = _check_profile_capability_unknown
+        checkers[PolicyRuleId.PROFILE_CHECK_REMOVED] = _check_profile_check_removed
         if gated:
             for rule_id in (PolicyRuleId.PASS_RATE_REGRESSION, PolicyRuleId.STATISTICAL_METRIC_REGRESSION):
                 checkers[rule_id] = _unused(rule_id, "statistical_gate_configured")
@@ -2133,7 +2202,12 @@ def evaluate_release_policy(
     findings = [findings_by_id[entry.rule_id] for entry in entries]
 
     matched_findings = [f for f in findings if f.status is PolicyFindingStatus.MATCHED]
-    primary = min(matched_findings, key=lambda f: (outcome_precedence(f.outcome), entry_by_id[f.rule_id].priority))
+
+    def _rank(finding):
+        level = RUN_EVIDENCE_OUTCOME_ORDER.index(finding.outcome) if run_semantics else outcome_precedence(finding.outcome)
+        return level, entry_by_id[finding.rule_id].priority
+
+    primary = min(matched_findings, key=_rank)
 
     return PolicyEvaluation(
         outcome=primary.outcome,
@@ -2207,6 +2281,9 @@ def ensure_policy_version(session, rules: PolicyRules = DEFAULT_RULES):
 
 __all__ = [
     "AffectedRun",
+    "PROFILE_CHECK_CAPABILITIES",
+    "ProfileEvidence",
+    "RemovedCheck",
     "RunEvidence",
     "RunEvidenceVersion",
     "describe_affected_runs",
