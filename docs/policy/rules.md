@@ -2,7 +2,7 @@
 
 Every `PolicyRuleId` has one entry below. Outcomes are shown per decision semantics version; a dash means the rule does not exist in that version. Precedence is `blocked > review > inconclusive > allowed`, with ties among the winning outcome broken by the catalog priority field.
 
-Catalog check at deployment: the deployer (`deployment/deployer.py`, `_require_current_semantics`) refuses a decision whose semantics version is not deployable (`DEPLOYABLE_DECISION_SEMANTICS_VERSIONS`: 2.0.0, 3.0.0 or 4.0.0), that records no rule id or an unknown rule, or whose recorded outcome or category differs from that version's catalog. This applies to 2.0.0, 3.0.0 and 4.0.0 alike; 1.0.0 and unknown versions are refused. The release route (`GET /api/v1/executions/{execution_id}`, status field) checks an `allowed` decision against its version's catalog for 3.0.0 and 4.0.0 (`CATALOG_CHECKED_DECISION_SEMANTICS_VERSIONS`), reports 2.0.0 decisions as before, and reports `failed` for 1.0.0 and unknown versions; the deployer remains the enforcing check for 2.0.0 (owner decision D4, slice 7). 4.0.0 was added to both sets in slice 4 (owner decision 8). Tests: `tests/deployment/test_deployment_semantics.py`, `tests/deployment/test_deployment_semantics_3.py`, `tests/deployment/test_deployment_semantics_4.py`, `tests/api/test_release_route_semantics_3.py`, `tests/api/test_release_route_semantics_4.py`.
+Catalog check at deployment: the deployer (`deployment/deployer.py`, `_require_current_semantics`) refuses a decision whose semantics version is not deployable (`DEPLOYABLE_DECISION_SEMANTICS_VERSIONS`: 2.0.0, 3.0.0, 4.0.0 or 5.0.0), that records no rule id or an unknown rule, or whose recorded outcome or category differs from that version's catalog. This applies to 2.0.0 to 5.0.0 alike; 1.0.0 and unknown versions are refused. The release route (`GET /api/v1/executions/{execution_id}`, status field) checks an `allowed` decision against its version's catalog for 3.0.0, 4.0.0 and 5.0.0 (`CATALOG_CHECKED_DECISION_SEMANTICS_VERSIONS`), reports 2.0.0 decisions as before, and reports `failed` for 1.0.0 and unknown versions; the deployer remains the enforcing check for 2.0.0 (owner decision D4, slice 7). 4.0.0 was added to both sets in slice 4 (owner decision 8). Tests: `tests/deployment/test_deployment_semantics.py`, `tests/deployment/test_deployment_semantics_3.py`, `tests/deployment/test_deployment_semantics_4.py`, `tests/api/test_release_route_semantics_3.py`, `tests/api/test_release_route_semantics_4.py`.
 
 ## Environment configuration
 
@@ -15,6 +15,7 @@ Catalog check at deployment: the deployer (`deployment/deployer.py`, `_require_c
 | `AI_EVAL_POLICY_CASE_OUTCOMES` | `case_outcomes` (selects 4.0.0) | JSON object of `CaseOutcomeRules`: exactly `min_resolved_coverage_high`, `min_resolved_coverage_medium` and `min_resolved_coverage_low` | yes, and `AI_EVAL_POLICY_STATISTICAL_GATE` |
 | `AI_EVAL_POLICY_REVIEW_ON_CANDIDATE_CASE_FAILURE` | `review_on_candidate_case_failure` | exactly `true` or `false` | yes |
 | `AI_EVAL_POLICY_UNGATED_METRICS` | `ungated_metrics` | comma-separated registered score metrics, no empty entry, no repeat | yes |
+| `AI_EVAL_POLICY_RUN_EVIDENCE` | `run_evidence` (selects 5.0.0) | exactly `enforced` | yes |
 | `AI_EVAL_POLICY_VERSION` | `policy_version` | non-empty string | — |
 
 Rules for the last two variables:
@@ -31,6 +32,18 @@ A complete gated policy can therefore be configured from the environment alone, 
 - `AI_EVAL_POLICY_STATISTICAL_GATE` gating `exact_match` and listing the same three metrics in `statistically_ungated_metrics`.
 
 Tests: `tests/policy/test_policy_environment_variables.py`, `tests/release/test_policy_environment_gated_release.py`.
+
+## Decision semantics 5.0.0
+
+5.0.0 is selected only by `PolicyRules.run_evidence = "enforced"`. An absent value is omitted from the serialised rules, so every earlier content hash is unchanged. It works on top of the ungated ruleset, the statistical gate, or the gate with case outcomes.
+
+- Its catalog holds every rule of 2.0.0, 3.0.0 and 4.0.0 with the same outcome, category and priority, plus `run_evidence_incomplete` and `run_completeness_unknown`. The per-rule entries below therefore do not repeat 5.0.0.
+- A rule that the configured base does not use is `not_evaluated`: `pass_rate_regression` and `statistical_metric_regression` with a gate, `candidate_case_failures` with case outcomes, the gate rules without a gate, the case rules without case outcomes.
+- Pass rates stay as measured. A failure in an incomplete run counts, and the decision shows for each version how many passes were measured and how many count. With case outcomes, a PASS from an incomplete run is not a resolved case.
+- The marks are stored in the evidence bundle and compared again when the decision is made. A changed mark stops the decision (`run_evidence.unchanged`).
+- The decision details hold `run_evidence` (versions, affected runs, claimed metrics, capability gaps) and `limitations` in words. Both numbers are shown when the shares of incomplete runs differ; no threshold applies.
+- A metric is listed as claimed when at least one measured run has no event that somebody other than the agent observed, of the types the metric reads (`evaluation/metric_semantics.py`). This never changes the outcome.
+- Tests: `tests/policy/test_decision_semantics_5.py`, `tests/release/test_run_evidence_release.py`.
 
 ## Decision semantics 4.0.0 selector
 
@@ -726,3 +739,47 @@ Until Phase 4 no reviewer exists: every case has `review_status = NOT_REQUIRED` 
 - Known limitations: With `max_unpaired_fraction` 0.0, any missing measurement already makes a gated metric UNMEASURABLE, so minima below 1.0 only matter for ungated metrics (owner review R5). The numeric minima are decided at demo time.
 
 - Related tests: tests/policy/test_decision_semantics_4_engine.py
+
+## `run_evidence_incomplete`
+
+- Introduced in: 5.0.0
+
+- Purpose: A run of the candidate or the baseline is INCOMPLETE or CONTRADICTORY, or the subject holds no run evidence for a version.
+
+- Prevents: Allowing a release on a run with a hole, where a forbidden step could be missing.
+
+- Outcome in 1.0.0: —
+
+- Outcome in 2.0.0: —
+
+- Outcome in 3.0.0: —
+
+- Outcome in 4.0.0: —
+
+- Outcome in 5.0.0: inconclusive (category `evidence_integrity`, priority 55)
+
+- Known limitations: A higher-precedence outcome can be the primary reason. The affected cases are in the decision details in any case.
+
+- Related tests: tests/policy/test_decision_semantics_5.py
+
+## `run_completeness_unknown`
+
+- Introduced in: 5.0.0
+
+- Purpose: Nothing proves that a run is complete: its mark is UNKNOWN, or it has none.
+
+- Prevents: Allowing a release without a human when completeness cannot be shown.
+
+- Outcome in 1.0.0: —
+
+- Outcome in 2.0.0: —
+
+- Outcome in 3.0.0: —
+
+- Outcome in 4.0.0: —
+
+- Outcome in 5.0.0: review (category `human_review`, priority 195)
+
+- Known limitations: An agent that never reports its last number always ends here.
+
+- Related tests: tests/policy/test_decision_semantics_5.py

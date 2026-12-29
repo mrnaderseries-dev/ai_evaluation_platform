@@ -51,7 +51,12 @@ from ai_eval_platform.planning.domain import (
 )
 from ai_eval_platform.planning.planner import EvaluationPlanner, PlanRequest
 from ai_eval_platform.planning.requested_metrics import agent_settings, stored_metrics
-from ai_eval_platform.planning.strategies import AgenticRAGStrategy, StrategyRegistry
+from ai_eval_platform.planning.strategies import (
+    AgenticRAGStrategy,
+    StrategyRegistry,
+    UnsupportedAgentTypeError,
+    no_strategy_and_no_profile,
+)
 from ai_eval_platform.policy.engine import (
     DEFAULT_RULES,
     PolicyRules,
@@ -67,6 +72,7 @@ from ai_eval_platform.release.service import (
     DEFAULT_LEASE_TTL,
     ReleaseEvaluationService,
 )
+from ai_eval_platform.storage.agent_profiles import AgentProfileRepository
 from ai_eval_platform.storage.coverage_gaps import (
     STAGE_TRIGGER,
     record_evaluation_refusal,
@@ -307,6 +313,7 @@ class ApiTriggerService:
                 agent_version_id
             )
             target_snapshot = _snapshot(target, artifacts)
+            profile = AgentProfileRepository(session).latest(agent_version_id)
 
             try:
                 requested = stored_metrics(target.config)
@@ -398,19 +405,26 @@ class ApiTriggerService:
                 RefusalCode.NO_CHANGE_DETECTED,
             )
 
-        plan = self._planner.plan(
-            PlanRequest(
-                agent=AgentDescriptor(
-                    agent_id=agent_id,
-                    agent_type=agent_type,
-                    capabilities=declared_capabilities,
-                    requested_metrics=requested,
-                ),
-                changes=changes,
-                datasets=datasets,
-                policy_version=self._rules.policy_version,
+        try:
+            plan = self._planner.plan(
+                PlanRequest(
+                    agent=AgentDescriptor(
+                        agent_id=agent_id,
+                        agent_type=agent_type,
+                        capabilities=declared_capabilities,
+                        requested_metrics=requested,
+                    ),
+                    changes=changes,
+                    datasets=datasets,
+                    policy_version=self._rules.policy_version,
+                    profile=profile,
+                )
             )
-        )
+        except UnsupportedAgentTypeError:
+            raise TriggerNotReady(
+                no_strategy_and_no_profile(agent_type, agent_version_id),
+                RefusalCode.PROFILE_MISSING,
+            ) from None
 
         plan.metadata.setdefault("from_version", from_version_id)
         plan.metadata.setdefault("to_version", to_version_id)

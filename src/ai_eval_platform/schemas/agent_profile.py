@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from dataclasses import dataclass
 from enum import Enum
 from typing import Annotated
 
@@ -154,6 +155,12 @@ class AgentProfile(_Strict):
         return self
 
 
+@dataclass(frozen=True)
+class StoredAgentProfile:
+    profile: AgentProfile
+    content_hash: str
+
+
 __all__ = [
     "AgentProfile",
     "Capabilities",
@@ -161,6 +168,7 @@ __all__ = [
     "FixedRunSettings",
     "ProfileLimits",
     "RequiredTool",
+    "StoredAgentProfile",
     "ToolEffect",
     "ToolProfile",
     "VisibilityLevel",

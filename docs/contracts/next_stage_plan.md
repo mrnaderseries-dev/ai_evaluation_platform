@@ -1,6 +1,6 @@
 # Next stage plan
 
-Companion to `agent_event_contract_v1.md`. State on 2026-12-28. Owner: Nader Nassreddine. A layer is finished only when a real run passes through it and reaches the next layer.
+Companion to `agent_event_contract_v1.md`. State on 2026-12-29. Owner: Nader Nassreddine. A layer is finished only when a real run passes through it and reaches the next layer.
 
 ## Goal
 
@@ -39,8 +39,8 @@ No system is free of errors. The promise that is tested is: **a failure is visib
 | 5E | Conformance checker aligned with the platform | Done | - |
 | 5F | Two evaluators in a plan, requested metrics, import commands, shop agent v3, comparison command | In progress, Claude Code | Reviewed, pushed, and CI is green |
 | 6A | Safety: rules 5.0.0 (off by default) in which missing or contradictory events never give `ALLOWED`; checks chosen from the profile instead of the agent type; the shop agent registered as what it is; a do-nothing agent in CI; the decision names evidence that only the agent claims | Next, Claude Code | A planted missing event no longer gives `ALLOWED`, an empty answer passes no case, and an agent that is not `agentic_rag` gets a decision |
-| 6B | Signals: runtime, one profile mapping, three gates, late signals, fingerprints, required tools per case, a first detector of false success claims (advisory until phase 7), the time of every stage, trace to the outbox relay | Not started, Claude Code | A late signal returns `ALLOWED` to `REVIEW`, its delay has a stage, and the slowest stage of a complete run is known from measurements |
-| 7 | Error rates per signal, repeats and `pass^k`, paired statistics, a stopping rule fixed in advance, budget, one failing case does not stop the others, the same case in other words, partial tool results, relationship as the first step of the cause search, check of false claims in the answer | Started early: 30 labelled runs, 24 held-out runs, measurement tool, rules 1.5.0 | Planted cause found, decoy not accused, same version against itself is quiet, at least 59 healthy runs without a false alarm |
+| 6B | Signals: runtime, one profile mapping, three gates, late signals, fingerprints, required tools per case, a first detector of false success claims (advisory until phase 7), the time of every stage, trace to the outbox relay, stored baseline and repaired robust z-score | Not started, Claude Code | A late signal returns `ALLOWED` to `REVIEW`, its delay has a stage, and the slowest stage of a complete run is known from measurements |
+| 7 | Error rates per signal, repeats and `pass^k`, paired statistics, the e-value stopping rule, fixed in advance, budget, one failing case does not stop the others, the same case in other words, partial tool results, relationship with Ochiai as the first step of the cause search, Isolation Forest as an offline experiment, check of false claims in the answer | Started early: 30 labelled runs, 24 held-out runs, measurement tool, rules 1.5.0 | Planted cause found, decoy not accused, same version against itself is quiet, at least 59 healthy runs without a false alarm |
 | - | Stop point | Owner | If 7 fails, 8 does not start |
 | 8 | Root cause by experiment on versions: repeat both versions unchanged, revert one change in the new version, add the same change to the old one | Not started | In a version with three changes, the one real cause is proven in both directions and the two harmless ones are not accused; "unknown" is a valid result |
 | 9 | Other agents: RAG over synthetic policy documents, and one agent that shows only its answer (`V0`). A tool proxy, so that tool calls are observed instead of claimed | Not started. The RAG agent may be prepared beside 6B | Profile and adapter only, no core change |
@@ -70,6 +70,7 @@ Phase 5 closes when 5A to 5F are done and the contract's section 16 has no line 
 | An agent that is slow or stops leaves no gap in the ledger | 6A |
 | A killed worker leaves its evaluation run as `running`, and the lost attempt may not be counted (the second point was read in the code, not tested) | 6A |
 | `tool_usage` counts distinct tools, not calls | 6B |
+| The robust z-score reports missing data when every baseline value is equal, because its MAD is 0; `minimum_samples` is 1 by default | 6B |
 | Relationship analysis looks under a different subject than the one evidence is stored under | 7 |
 | Detector signals on the orchestration path write no evidence | 7 |
 | The statistical stage compares shared cases with an unpaired default | 7 |
@@ -84,7 +85,7 @@ Phase 5 closes when 5A to 5F are done and the contract's section 16 has no line 
 | Deployer connection | A decision is recorded, not executed |
 | Human review screen | The owner reviews through the API or a command |
 | Memory gate that proposes tests | Advisory, not connected |
-| Trained models | After the export has enough labelled failures |
+| Trained models | Only the offline Isolation Forest experiment of phase 7. Others wait until the export has enough labelled failures |
 | Jaeger and a worker service in Compose | Traces are recorded but have no viewer |
 
 ## Owner decisions
@@ -110,6 +111,17 @@ Approved on 2026-12-28:
 2. Statistics, relationship analysis, signals and root cause analysis are strengthened before the first public version.
 3. A cause is proven only by an experiment. A language model may suggest a hypothesis and never confirms one.
 4. Ideas from other projects are rewritten here. Code is copied only after its licence is checked. The study is the owner's doc "RCA and ideas for agent evaluation".
+
+Approved on 2026-12-29:
+
+1. The stopping rule of phase 7 is an e-value over the cases in which the two versions differ. Alpha is 0.05, so the comparison stops when the e-value reaches 20. The rule is written down before the experiment starts.
+2. Relationship analysis ranks suspects with the Ochiai formula first. A rank is not a cause.
+3. Every experiment of phase 8 is kept: the change, the signals and the verdict. These examples may later train a model that suggests which change to test first.
+4. A trained model is accepted only if it finds something that the rules and the z-score miss, on data it has not seen. It never decides.
+5. The baseline and the repaired robust z-score belong to 6B. An Isolation Forest is an offline experiment in phase 7 and is not connected to a decision.
+6. A baseline comes from a version that got `ALLOWED`. It is stored with a version and never updates itself after an alarm.
+
+The formulas are in the owner's doc "RCA and ideas for agent evaluation".
 
 Still open:
 

@@ -18,6 +18,7 @@ from ai_eval_platform.storage.models import (
     EvaluationResult,
     EvaluationRun,
     Event,
+    PersistedEvaluationPlan,
     PersistedPlanExecution,
     PolicyDecision,
     Run,
@@ -52,6 +53,8 @@ FAULT_CASE = 3
 STOP_AFTER_RUNS = 3
 HELD_REQUEST = 14
 JOB_SECONDS = 900
+RUN_EVIDENCE_POLICY = {"AI_EVAL_POLICY_RUN_EVIDENCE": "enforced", "AI_EVAL_POLICY_VERSION": "5.0.0-full-run"}
+OWN_TYPE = "tool_agent"
 
 
 @dataclass
@@ -94,7 +97,8 @@ def snapshot(stack: Stack, api: Any = None, execution_id: str | None = None) -> 
                 select(CoverageGapOccurrence.kind, CoverageGapOccurrence.code, CoverageGapOccurrence.stage)
             ).all()),
             "decisions": [
-                {"outcome": row.outcome, "rule": row.rule_id, "reasons": (row.details or {}).get("reasons")}
+                {"outcome": row.outcome, "rule": row.rule_id, "reasons": (row.details or {}).get("reasons"),
+                 "semantics": row.decision_semantics_version, "limitations": (row.details or {}).get("limitations")}
                 for row in session.scalars(select(PolicyDecision).order_by(PolicyDecision.decided_at))
             ],
             "bad_runs_behind_the_job": session.scalar(
@@ -124,14 +128,17 @@ def allowed_without_data(state: dict[str, Any], expected: int) -> bool:
 
 
 class Prepared:
-    def __init__(self, stack: Stack, agent_url: str, *, write_handling: str | None = "ISOLATED_COPY") -> None:
+    def __init__(
+        self, stack: Stack, agent_url: str, *, write_handling: str | None = "ISOLATED_COPY",
+        policy: dict[str, str] | None = None,
+    ) -> None:
         self.stack = stack
         self.agent_url = agent_url
         self.cases = shop_cases()
         with stack.session() as session:
             tenant_id = add_tenant(session)
             add_dataset(session, tenant_id, self.cases)
-        self.api = stack.start_api(agent_url, tenant_id)
+        self.api = stack.start_api(agent_url, tenant_id, **(policy or {}))
         self.baseline = self.api.register("1", None)
         self.candidate = self.api.register("2", self.baseline)
         with stack.session() as session:
@@ -166,6 +173,7 @@ class PreparedFromFile(Prepared):
         self, stack: Stack, agent_url: str, cases: Path, metrics: tuple[str, ...], *,
         versions: tuple[tuple[str, dict[str, Any]], tuple[str, dict[str, Any]]] = (("1", {}), ("2", {})),
         evidence: str = "docs/reports/shop_agent_v2.md",
+        agent_type: str = "agentic_rag", covers: tuple[str, ...] = (), policy: dict[str, str] | None = None,
     ) -> None:
         self.stack = stack
         self.agent_url = agent_url
@@ -174,13 +182,13 @@ class PreparedFromFile(Prepared):
         self.imported = stack.command(
             "import_dataset", "--tenant-id", tenant_id, "--file", str(cases), "--version", "1",
             "--quality-status", "validated", "--evidence", evidence,
-            "--covers-requirement", *(() if metrics == LISTED_METRICS else ("answer_correctness",)), *LISTED_METRICS,
-            "--covers-metric", *metrics,
+            "--covers-requirement", *(() if metrics == LISTED_METRICS else ("answer_correctness",)), *LISTED_METRICS, *covers,
+            "--covers-metric", *metrics, *(("--covers-capability", "tool_use") if covers else ()),
         )
-        self.api = stack.start_api(agent_url, tenant_id)
+        self.api = stack.start_api(agent_url, tenant_id, **(policy or {}))
         (baseline, about_baseline), (candidate, about_candidate) = versions
-        self.baseline = self.api.register(baseline, None, metrics, **about_baseline)
-        self.candidate = self.api.register(candidate, self.baseline, metrics, **about_candidate)
+        self.baseline = self.api.register(baseline, None, metrics, agent_type=agent_type, **about_baseline)
+        self.candidate = self.api.register(candidate, self.baseline, metrics, agent_type=agent_type, **about_candidate)
         profile = stack.output / "profile.json"
         profile.write_text(
             json.dumps(shop_profile("1", "ISOLATED_COPY").model_dump(mode="json", exclude_none=True)), encoding="utf-8"
@@ -236,12 +244,12 @@ def _measurements(stack: Stack, baseline: str) -> tuple[dict[str, Any], list[Any
     return summary, [results, events]
 
 
-def complete(stack: Stack, report: Report) -> None:
+def complete(stack: Stack, report: Report, policy: dict[str, str] | None = None) -> None:
     _agent, url = stack.start_agent()
-    prepared = Prepared(stack, url)
+    prepared = Prepared(stack, url, policy=policy)
     execution_id = prepared.job()
     report.states["after the trigger"] = prepared.snapshot(execution_id)
-    stack.start_worker(url)
+    stack.start_worker(url, **(policy or {}))
     prepared.finished(execution_id)
     state = report.states["end"] = prepared.snapshot(execution_id)
     summary, measured = _measurements(stack, prepared.baseline)
@@ -272,7 +280,7 @@ def expected_decision(cases: Path) -> tuple[str, str] | None:
 
 def _exported(
     stack: Stack, report: Report, metrics: tuple[str, ...], name: str = "",
-    prepare: Callable[[Path, Path], Path] | None = None,
+    prepare: Callable[[Path, Path], Path] | None = None, *, policy: dict[str, str] | None = None, **registration: Any,
 ) -> tuple[dict[str, Any], Path]:
     sources = exported_sources()
     urls = {name: stack.start_agent(name)[1] for name in EXPORTED_SETS}
@@ -282,9 +290,9 @@ def _exported(
     runs = 2 * len(sources)
     report.expected_measurements = runs * len(metrics)
     with FaultProxy({question: urls[source.script_set] for question, source in sources.items()}) as proxy:
-        prepared = PreparedFromFile(stack, proxy.url, cases, metrics)
+        prepared = PreparedFromFile(stack, proxy.url, cases, metrics, policy=policy, **registration)
         execution_id = prepared.job()
-        stack.start_worker(proxy.url)
+        stack.start_worker(proxy.url, **(policy or {}))
         prepared.finished(execution_id)
         report.notes["agent requests"] = proxy.requests
         state = report.states["end"] = prepared.snapshot(execution_id)
@@ -426,15 +434,60 @@ def events_refused(stack: Stack, report: Report) -> None:
     report.expect(any(name.startswith("EVENT_REFUSED") for name in state["gaps"]), "no EVENT_REFUSED gap")
 
 
-def event_missing(stack: Stack, report: Report) -> None:
+def event_missing(stack: Stack, report: Report, policy: dict[str, str] | None = None) -> None:
     _agent, url = stack.start_agent()
     with FaultProxy(url, without_second_event(shop_cases()[FAULT_CASE]["question"])) as proxy:
-        prepared = Prepared(stack, proxy.url)
+        prepared = Prepared(stack, proxy.url, policy=policy)
         execution_id = prepared.job()
-        stack.start_worker(proxy.url)
+        stack.start_worker(proxy.url, **(policy or {}))
         prepared.finished(execution_id)
         state = report.states["end"] = prepared.snapshot(execution_id)
     report.expect(any(name.startswith("RUN_") for name in state["gaps"]), "no gap names the hole")
+
+
+def _the_decision(report: Report) -> dict[str, Any]:
+    decisions = report.states["end"]["decisions"]
+    report.expect(len(decisions) == 1, "there is not exactly one decision")
+    decision = decisions[0] if decisions else {"outcome": None, "rule": None, "semantics": None, "limitations": None}
+    report.expect(decision["semantics"] == "5.0.0", "the decision is not one of 5.0.0")
+    return decision
+
+
+def complete_run_evidence(stack: Stack, report: Report) -> None:
+    complete(stack, report, RUN_EVIDENCE_POLICY)
+    report.expect(_the_decision(report)["outcome"] == "allowed", "a complete run is not allowed under 5.0.0")
+
+
+def event_missing_run_evidence(stack: Stack, report: Report) -> None:
+    event_missing(stack, report, RUN_EVIDENCE_POLICY)
+    decision = _the_decision(report)
+    report.expect(
+        (decision["outcome"], decision["rule"]) == ("inconclusive", "run_evidence_incomplete"),
+        "the hole does not decide",
+    )
+    case_id = shop_cases()[FAULT_CASE]["case_id"]
+    report.expect(any(case_id in line for line in decision["limitations"] or ()), "the decision does not name the case")
+
+
+def own_agent_type(stack: Stack, report: Report) -> None:
+    state, cases = _exported(
+        stack, report, LISTED_METRICS, "cases-own-type.json", with_every_answer_text, policy=RUN_EVIDENCE_POLICY,
+        agent_type=OWN_TYPE, covers=("tool_execution_correctness",),
+    )
+    _decided_by_the_file(report, state, cases)
+    decision = _the_decision(report)
+    report.expect(
+        any("expected_actions" in line and "itself" in line for line in decision["limitations"] or ()),
+        "the decision does not say that expected_actions rests on claimed events",
+    )
+    with stack.session() as session:
+        plan = session.scalar(select(PersistedEvaluationPlan))
+        report.notes["plan"] = {
+            "agent type": plan.agent_type, "strategy": f"{plan.strategy_name} {plan.strategy_version}",
+            "metrics": {item["requirement_type"]: item["required_metrics"] for item in plan.plan_payload["requirements"]},
+        }
+    report.expect(report.notes["plan"]["strategy"] == "capability_profile 1.0.0", "the profile did not make the plan")
+    report.expect(report.notes["plan"]["agent type"] == OWN_TYPE, "the agent has another type")
 
 
 def write_handling_missing(stack: Stack, report: Report) -> None:
@@ -483,6 +536,9 @@ SCENARIOS: dict[str, tuple[str, Callable[[Stack, Report], None]]] = {
     "worker_killed": ("Worker killed while a request was open", worker_killed),
     "events_refused": ("Agent sends an event without its content", events_refused),
     "event_missing": ("Agent leaves out one event", event_missing),
+    "complete_run_evidence": ("Complete run under decision rules 5.0.0", complete_run_evidence),
+    "event_missing_run_evidence": ("Agent leaves out one event, under decision rules 5.0.0", event_missing_run_evidence),
+    "own_agent_type": ("Shop agent under its own type, planned from its profile, under 5.0.0", own_agent_type),
     "write_handling_missing": ("Profile names WRITE tools without write handling", write_handling_missing),
 }
 

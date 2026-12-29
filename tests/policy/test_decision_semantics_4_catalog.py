@@ -106,14 +106,14 @@ def test_earlier_catalogs_are_byte_identical(version):
 
 
 def test_4_0_0_is_supported_and_deployable_and_1_0_0_is_not_deployable():
-    assert SUPPORTED_DECISION_SEMANTICS_VERSIONS == frozenset({"1.0.0", "2.0.0", "3.0.0", "4.0.0"})
-    assert DEPLOYABLE_DECISION_SEMANTICS_VERSIONS == frozenset({"2.0.0", "3.0.0", "4.0.0"})
+    assert SUPPORTED_DECISION_SEMANTICS_VERSIONS == frozenset({"1.0.0", "2.0.0", "3.0.0", "4.0.0", "5.0.0"})
+    assert DEPLOYABLE_DECISION_SEMANTICS_VERSIONS == frozenset({"2.0.0", "3.0.0", "4.0.0", "5.0.0"})
     assert V4 in DEPLOYABLE_DECISION_SEMANTICS_VERSIONS
     assert "1.0.0" not in DEPLOYABLE_DECISION_SEMANTICS_VERSIONS
 
 
 def test_an_unknown_version_is_still_refused():
-    for version in ("4.0.1", "5.0.0", ""):
+    for version in ("4.0.1", "6.0.0", ""):
         with pytest.raises(ValueError):
             catalog_for_version(version)
 

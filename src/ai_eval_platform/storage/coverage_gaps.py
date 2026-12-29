@@ -464,6 +464,41 @@ class RefusedEventLedger:
             _log_failure(error)
 
 
+def record_capability_gaps(
+    session_factory: Callable[[], Any], plan: Any, *, tenant_id: str | None
+) -> None:
+    gaps = plan.metadata.get("capability_gaps") or ()
+
+    if not gaps:
+        return
+
+    try:
+        with session_factory() as session:
+            _limit_transaction(session)
+            _version, adapter_version = _profile_versions(
+                session, plan.to_agent_version_id
+            )
+            CoverageGapRepository(session).record(
+                [
+                    GapOccurrence(
+                        kind=GapKind.NOT_OBSERVABLE,
+                        code=gap["code"],
+                        stage=STAGE_TRIGGER,
+                        source_key=plan.plan_id,
+                        tenant_id=tenant_id,
+                        agent_version_id=plan.to_agent_version_id,
+                        profile_version=plan.metadata["agent_profile"][
+                            "profile_version"
+                        ],
+                        adapter_version=adapter_version,
+                    )
+                    for gap in gaps
+                ]
+            )
+    except Exception as error:
+        _log_failure(error)
+
+
 def record_evaluation_refusal(
     session_factory: Callable[[], Any],
     error: BaseException,

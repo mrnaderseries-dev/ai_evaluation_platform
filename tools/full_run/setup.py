@@ -417,13 +417,13 @@ class Stack:
             raise FullRunError("The shop agent did not report its address; see agent.log.")
         return process, url
 
-    def start_api(self, agent_url: str, tenant_id: str) -> Api:
+    def start_api(self, agent_url: str, tenant_id: str, **settings: str) -> Api:
         port = free_port()
         process = self.processes.start(
             "api", [sys.executable, "-m", "ai_eval_platform.entrypoints.api"], cwd=self.output,
             env=child_environment(
                 DATABASE_URL=self._url, API_HOST="127.0.0.1", API_PORT=str(port), EVAL_API_KEY=self._key,
-                EVAL_API_KEY_TENANT=tenant_id, AI_EVAL_AGENT_URL=agent_url,
+                EVAL_API_KEY_TENANT=tenant_id, AI_EVAL_AGENT_URL=agent_url, **settings,
             ),
         )
         api = Api(port, self._key, tenant_id)

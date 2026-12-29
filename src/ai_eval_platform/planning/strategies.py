@@ -57,6 +57,14 @@ class UnsupportedAgentTypeError(LookupError):
     """Raised when no strategy is registered for an agent type."""
 
 
+def no_strategy_and_no_profile(agent_type: str, agent_version_id: str) -> str:
+    return (
+        f"Agent type '{agent_type}' has no planning strategy and agent version "
+        f"'{agent_version_id}' has no stored profile, so nothing says which "
+        "checks it needs. Store a profile for this version and trigger again."
+    )
+
+
 class InvalidStrategyError(ValueError):
     """Raised when a strategy violates the registry contract."""
 

@@ -87,3 +87,16 @@ Rules not listed keep their 2.0.0 outcome, category and priority in 3.0.0.
 - Unset or blank changes nothing: every existing ruleset and content hash is byte-identical.
 - A malformed value refuses to start, and there is no fallback to 2.0.0 or 3.0.0.
 - No rule, outcome, category or priority changed. Test: `tests/policy/test_policy_case_outcomes_environment.py`.
+
+## 5.0.0 (run evidence)
+
+5.0.0 is selected only by `PolicyRules.run_evidence` (`AI_EVAL_POLICY_RUN_EVIDENCE=enforced`). It adds two rules to whatever base the ruleset configures.
+
+| Rule | 2.0.0 to 4.0.0 | 5.0.0 | Reason |
+|---|---|---|---|
+| `run_evidence_incomplete` | — | inconclusive | A run with a hole or a contradiction does not count as passed (priority 55). |
+| `run_completeness_unknown` | — | review | Nothing proves that the run is complete (priority 195). |
+
+- Every other rule keeps its outcome, category and priority. Rules, content hashes and decisions of 2.0.0, 3.0.0 and 4.0.0 are unchanged.
+- 5.0.0 was added to the supported, deployable and catalog-checked sets. Six exact-set assertions were extended, and three tests that used `5.0.0` as an example of an unknown version now use `6.0.0`.
+- Tests: `tests/policy/test_decision_semantics_5.py`, `tests/release/test_run_evidence_release.py`.

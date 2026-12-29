@@ -5,13 +5,12 @@ from __future__ import annotations
 from ai_eval_platform.evaluation.metric_semantics import CASE_OUTCOME_EVIDENCE_METRICS
 from ai_eval_platform.planning.domain import EvaluationPlan
 from ai_eval_platform.policy.engine import PolicyRules, decision_semantics_version_for
-from ai_eval_platform.policy.rule_catalog import CASE_OUTCOME_DECISION_SEMANTICS_VERSION
 
 
 def case_outcome_metric_refusal(plan: EvaluationPlan, rules: PolicyRules) -> str | None:
-    semantics_version = decision_semantics_version_for(rules)
-    if semantics_version == CASE_OUTCOME_DECISION_SEMANTICS_VERSION:
+    if rules.case_outcomes is not None:
         return None
+    semantics_version = decision_semantics_version_for(rules)
     declared = sorted(
         {metric for requirement in plan.requirements for metric in requirement.required_metrics}
         & CASE_OUTCOME_EVIDENCE_METRICS

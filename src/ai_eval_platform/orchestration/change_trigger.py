@@ -71,9 +71,12 @@ from ai_eval_platform.planning.requested_metrics import agent_settings, stored_m
 from ai_eval_platform.planning.strategies import (
     AgenticRAGStrategy,
     StrategyRegistry,
+    UnsupportedAgentTypeError,
+    no_strategy_and_no_profile,
 )
 from ai_eval_platform.policy.engine import DEFAULT_RULES, PolicyRules
 from ai_eval_platform.release.domain import plan_content_hash
+from ai_eval_platform.storage.agent_profiles import AgentProfileRepository
 from ai_eval_platform.storage.models import Agent, AgentVersion
 from ai_eval_platform.storage.repositories import (
     AgentVersionArtifactRepository,
@@ -362,19 +365,33 @@ class ChangeTrigger:
                 reason=f"The stored metric list is not usable: {error}.",
             )
 
-        plan = self._planner.plan(
-            PlanRequest(
-                agent=AgentDescriptor(
-                    agent_id=agent_id,
-                    agent_type=identity.agent_type,
-                    capabilities=frozenset(identity.capabilities),
-                    requested_metrics=requested,
-                ),
-                changes=changes,
-                datasets=self._resolve_datasets(),
-                policy_version=self._policy_version,
+        with self._session_factory() as session:
+            profile = AgentProfileRepository(session).latest(after.agent_version_id)
+
+        try:
+            plan = self._planner.plan(
+                PlanRequest(
+                    agent=AgentDescriptor(
+                        agent_id=agent_id,
+                        agent_type=identity.agent_type,
+                        capabilities=frozenset(identity.capabilities),
+                        requested_metrics=requested,
+                    ),
+                    changes=changes,
+                    datasets=self._resolve_datasets(),
+                    policy_version=self._policy_version,
+                    profile=profile,
+                )
             )
-        )
+        except UnsupportedAgentTypeError:
+            return self._outcome(
+                before,
+                after,
+                ACTION_REFUSED,
+                reason=no_strategy_and_no_profile(
+                    identity.agent_type, after.agent_version_id
+                ),
+            )
 
         if plan.status != "ready":
             # Persisted as evidence of the refusal, never executed: a blocked

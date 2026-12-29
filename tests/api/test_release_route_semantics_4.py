@@ -51,7 +51,7 @@ def _decision(outcome, version, rule_id="all_requirements_satisfied"):
 
 
 def test_the_supported_set_includes_4_0_0():
-    assert SUPPORTED_DECISION_SEMANTICS_VERSIONS == frozenset({"1.0.0", "2.0.0", "3.0.0", "4.0.0"})
+    assert SUPPORTED_DECISION_SEMANTICS_VERSIONS == frozenset({"1.0.0", "2.0.0", "3.0.0", "4.0.0", "5.0.0"})
 
 
 def test_a_catalog_consistent_4_0_0_allowed_decision_is_reported_allowed():
@@ -74,7 +74,7 @@ def test_3_0_0_is_still_catalog_checked_and_2_0_0_is_unchanged():
     assert execution_status(_Execution(), PolicyDecision(outcome="allowed", decision_semantics_version="2.0.0")) == "allowed"
 
 
-@pytest.mark.parametrize("version", ["1.0.0", "4.0.1", "5.0.0", "9.9.9", None])
+@pytest.mark.parametrize("version", ["1.0.0", "4.0.1", "6.0.0", "9.9.9", None])
 def test_other_versions_are_still_failed(version):
     assert execution_status(_Execution(), _decision("allowed", version)) == "failed"
 

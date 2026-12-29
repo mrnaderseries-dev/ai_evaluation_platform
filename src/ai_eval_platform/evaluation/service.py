@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from enum import Enum
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -58,6 +60,29 @@ class _RunSummary:
     metrics: dict[str, Any]
 
 
+class CaseVerdict(Enum):
+    PASSED = "passed"
+    FAILED = "failed"
+    UNMEASURED = "unmeasured"
+    NO_VERDICT = "no_verdict"
+
+
+def case_verdict(results: Sequence[EvaluationResult]) -> CaseVerdict:
+    eligible = [
+        result
+        for result in results
+        if measurement_status(result.metrics) is EvaluationStatus.SUCCESS
+    ]
+
+    if any(result.passed is False for result in eligible):
+        return CaseVerdict.FAILED
+    if len(eligible) != len(results):
+        return CaseVerdict.UNMEASURED
+    if any(result.passed is True for result in eligible):
+        return CaseVerdict.PASSED
+    return CaseVerdict.NO_VERDICT
+
+
 def _summarize(
     results: Sequence[EvaluationResult],
 ) -> _RunSummary:
@@ -69,26 +94,11 @@ def _summarize(
             [],
         ).append(result)
 
-    passed_cases = 0
-    failed_cases = 0
-    unmeasured_cases = 0
-    no_verdict_cases = 0
-
-    for group in entities.values():
-        eligible = [
-            result
-            for result in group
-            if measurement_status(result.metrics) is EvaluationStatus.SUCCESS
-        ]
-
-        if any(result.passed is False for result in eligible):
-            failed_cases += 1
-        elif len(eligible) != len(group):
-            unmeasured_cases += 1
-        elif any(result.passed is True for result in eligible):
-            passed_cases += 1
-        else:
-            no_verdict_cases += 1
+    verdicts = Counter(case_verdict(group) for group in entities.values())
+    passed_cases = verdicts[CaseVerdict.PASSED]
+    failed_cases = verdicts[CaseVerdict.FAILED]
+    unmeasured_cases = verdicts[CaseVerdict.UNMEASURED]
+    no_verdict_cases = verdicts[CaseVerdict.NO_VERDICT]
 
     status_counts = {"success": 0, "unavailable": 0, "error": 0}
     metric_summaries: dict[str, dict[str, Any]] = {}

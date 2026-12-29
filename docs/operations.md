@@ -105,12 +105,13 @@ worker, a Kafka consumer, the outbox relay or the change trigger.
 
 ## Release decisions, the judge registry and the demo
 
-A release decision is recorded under one of three decision semantics versions. All policy variables are unset by default, which gives 2.0.0.
+A release decision is recorded under one of four decision semantics versions. All policy variables are unset by default, which gives 2.0.0.
 - **2.0.0** is the default ruleset.
 - **3.0.0** adds a paired statistical gate (`AI_EVAL_POLICY_STATISTICAL_GATE`).
 - **4.0.0** adds per-case outcomes by risk level on top of the gate (`AI_EVAL_POLICY_CASE_OUTCOMES`). It needs the gate and an explicit `AI_EVAL_POLICY_VERSION`.
+- **5.0.0** adds the run evidence rules to any of the three (`AI_EVAL_POLICY_RUN_EVIDENCE=enforced`). It needs an explicit `AI_EVAL_POLICY_VERSION`. A run with a hole or a contradiction makes the release `INCONCLUSIVE`, a run whose completeness nobody can prove makes it `REVIEW`. The decision lists the cases, both shares and its limitations (`GET /api/v1/decisions/{id}`: `run_evidence`, `limitations`).
 
-The deployer authorizes only a catalog-consistent `allowed` decision of 2.0.0, 3.0.0 or 4.0.0. Rules and variables: [`docs/policy/rules.md`](policy/rules.md); version history: [`docs/policy/semantics_changelog.md`](policy/semantics_changelog.md); case outcomes: [`docs/cases/case_outcomes.md`](cases/case_outcomes.md).
+The deployer authorizes only a catalog-consistent `allowed` decision of 2.0.0, 3.0.0, 4.0.0 or 5.0.0. Rules and variables: [`docs/policy/rules.md`](policy/rules.md); version history: [`docs/policy/semantics_changelog.md`](policy/semantics_changelog.md); case outcomes: [`docs/cases/case_outcomes.md`](cases/case_outcomes.md).
 
 Under 4.0.0, an LLM judge counts only if the judge validation registry holds a current VALIDATED record for its manifest, metric, risk level and tenant. External label sets are refused, so they can never validate a judge. Rules: [`docs/evaluation/judge_validation_registry.md`](evaluation/judge_validation_registry.md). Operator CLI: `python -m tools.registry.cli`.
 
@@ -246,6 +247,21 @@ package. One-off development scratchpad files are excluded from the wheel.
 | `ai-eval-platform-store-profile` | stores one agent profile version of one tenant from a JSON file; never overwrites |
 
 Exit codes: 0 clean shutdown, 2 invalid configuration, 1 runtime failure.
+
+## Agent types and profiles
+
+- **A type with a planning strategy** (today only `agentic_rag`) is planned by that strategy. Its profile does not change the plan.
+- **Any other type** is planned from the newest stored profile of the evaluated version (`ai-eval-platform-store-profile`). The dataset must declare cover for the selected requirement types.
+- **Without a strategy and without a profile** the trigger answers 409 with the code `PROFILE_MISSING` in the ledger.
+
+| Profile | Requirement type | Metrics | Dataset capability |
+|---|---|---|---|
+| Always | `answer_correctness` | `exact_match`, or the listed metrics | None |
+| A tool that writes, or tools without a name | `tool_execution_correctness` | `expected_actions` | `tool_use` |
+| Only tools that read | `tool_selection` | `tool_usage` | `tool_use` |
+| `retrieval: YES` | `retrieval_recall`, `groundedness` | `retrieval`; `groundedness`, `citation` | `retrieval`, `grounding` |
+
+`UNKNOWN`, and `YES` for `planning`, `memory`, `multi_turn` or `multi_agent`, give a gap in the plan and in the ledger (`NOT_OBSERVABLE`). It does not stop the evaluation.
 
 ## Metrics of an agent version
 

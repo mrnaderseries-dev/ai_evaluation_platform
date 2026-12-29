@@ -83,6 +83,7 @@ from ai_eval_platform.policy.statistical_gate import (
 from ai_eval_platform.policy.rule_catalog import (
     CASE_OUTCOME_DECISION_SEMANTICS_VERSION,
     DECISION_SEMANTICS_VERSION,
+    RUN_EVIDENCE_DECISION_SEMANTICS_VERSION,
     STATISTICAL_DECISION_SEMANTICS_VERSION,
     PolicyFinding,
     PolicyFindingStatus,
@@ -232,6 +233,8 @@ class PolicyRules(BaseModel):
 
     case_outcomes: CaseOutcomeRules | None = None
 
+    run_evidence: Literal["enforced"] | None = None
+
     @model_validator(mode="after")
     def _sanity(self) -> "PolicyRules":
         if self.case_outcomes is not None:
@@ -252,6 +255,12 @@ class PolicyRules(BaseModel):
             raise ValueError(
                 "policy_version: a ruleset with a statistical_gate must not reuse an "
                 "ungated default version (" + ", ".join(sorted(UNGATED_DEFAULT_POLICY_VERSIONS)) + ")"
+            )
+
+        if self.run_evidence is not None and self.policy_version in UNGATED_DEFAULT_POLICY_VERSIONS:
+            raise ValueError(
+                "policy_version: a ruleset with run_evidence must not reuse a "
+                "default version (" + ", ".join(sorted(UNGATED_DEFAULT_POLICY_VERSIONS)) + ")"
             )
 
         if self.require_completed_execution is not True:
@@ -314,6 +323,8 @@ class PolicyRules(BaseModel):
             data.pop("statistical_gate", None)
         if self.case_outcomes is None and isinstance(data, dict):
             data.pop("case_outcomes", None)
+        if self.run_evidence is None and isinstance(data, dict):
+            data.pop("run_evidence", None)
         return data
 
 
@@ -322,6 +333,8 @@ ENV_POLICY_VERSION = "AI_EVAL_POLICY_VERSION"
 ENV_REVIEW_ON_CANDIDATE_CASE_FAILURE = "AI_EVAL_POLICY_REVIEW_ON_CANDIDATE_CASE_FAILURE"
 ENV_UNGATED_METRICS = "AI_EVAL_POLICY_UNGATED_METRICS"
 ENV_CASE_OUTCOMES = "AI_EVAL_POLICY_CASE_OUTCOMES"
+ENV_RUN_EVIDENCE = "AI_EVAL_POLICY_RUN_EVIDENCE"
+RUN_EVIDENCE_ENFORCED = "enforced"
 
 #: Version a thresholded ruleset is recorded under when the deployment does not
 #: name one. It is deliberately *not* the unthresholded default version: the
@@ -447,6 +460,14 @@ def parse_case_outcomes(raw: str | None) -> CaseOutcomeRules | None:
         raise ValueError(f"{ENV_CASE_OUTCOMES} is not a valid case outcome policy ({_validation_locations(exc)})") from None
 
 
+def parse_run_evidence(raw: str | None) -> str | None:
+    if raw is None or not raw.strip():
+        return None
+    if raw.strip() != RUN_EVIDENCE_ENFORCED:
+        raise ValueError(f"{ENV_RUN_EVIDENCE} accepts only '{RUN_EVIDENCE_ENFORCED}'")
+    return RUN_EVIDENCE_ENFORCED
+
+
 def _policy_rules_from_variables(variables: tuple[str, ...], **fields: Any) -> PolicyRules:
     try:
         return PolicyRules(**fields)
@@ -490,6 +511,27 @@ def rules_from_environment(
     review = parse_review_on_candidate_case_failure(source.get(ENV_REVIEW_ON_CANDIDATE_CASE_FAILURE))
     ungated = parse_ungated_metrics(source.get(ENV_UNGATED_METRICS))
     case_outcomes = parse_case_outcomes(source.get(ENV_CASE_OUTCOMES))
+    run_evidence = parse_run_evidence(source.get(ENV_RUN_EVIDENCE))
+
+    if run_evidence is not None:
+        if case_outcomes is not None and gate is None:
+            raise ValueError(f"{ENV_CASE_OUTCOMES} is set, so {ENV_STATISTICAL_GATE} must be set.")
+        if not explicit_version or explicit_version in UNGATED_DEFAULT_POLICY_VERSIONS:
+            raise ValueError(
+                f"{ENV_RUN_EVIDENCE} is set, so {ENV_POLICY_VERSION} must name the policy version explicitly "
+                "and must not reuse a default version (" + ", ".join(sorted(UNGATED_DEFAULT_POLICY_VERSIONS)) + ")."
+            )
+        configured = {
+            ENV_METRIC_THRESHOLDS: ("metric_thresholds", thresholds or None),
+            ENV_STATISTICAL_GATE: ("statistical_gate", gate),
+            ENV_CASE_OUTCOMES: ("case_outcomes", case_outcomes),
+            ENV_REVIEW_ON_CANDIDATE_CASE_FAILURE: ("review_on_candidate_case_failure", review),
+            ENV_UNGATED_METRICS: ("ungated_metrics", ungated),
+            ENV_RUN_EVIDENCE: ("run_evidence", run_evidence),
+            ENV_POLICY_VERSION: ("policy_version", explicit_version),
+        }
+        present = {name: item for name, item in configured.items() if item[1] is not None}
+        return _policy_rules_from_variables(tuple(present), **dict(present.values()))
 
     if case_outcomes is not None:
         if gate is None:
@@ -807,6 +849,67 @@ class DatasetClassificationCounts(BaseModel):
         return self.declared_high + self.declared_medium + self.declared_low
 
 
+class AffectedRun(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    role: Literal["candidate", "baseline"]
+    agent_version_id: str = Field(min_length=1)
+    version: str = Field(min_length=1)
+    dataset_version_id: str | None = None
+    case_id: str | None = None
+    external_case_id: str | None = None
+    run_id: str = Field(min_length=1)
+    completeness: Literal["INCOMPLETE", "CONTRADICTORY", "UNKNOWN"]
+    causes: tuple[str, ...] = ()
+
+
+class RunEvidenceVersion(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    role: Literal["candidate", "baseline"]
+    agent_version_id: str = Field(min_length=1)
+    version: str = Field(min_length=1)
+    total_runs: int = Field(ge=0, strict=True)
+    incomplete_runs: int = Field(ge=0, strict=True)
+    unknown_runs: int = Field(ge=0, strict=True)
+    measured_passes: int = Field(ge=0, strict=True)
+    counted_passes: int = Field(ge=0, strict=True)
+
+
+class RunEvidence(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    versions: tuple[RunEvidenceVersion, ...] = ()
+    affected: tuple[AffectedRun, ...] = ()
+
+    @model_validator(mode="after")
+    def _counts_match_the_named_runs(self) -> "RunEvidence":
+        roles = [item.role for item in self.versions]
+        if len(set(roles)) != len(roles) or {item.role for item in self.affected} - set(roles):
+            raise ValueError("run evidence must describe each version once and every affected run's version")
+        for item in self.versions:
+            own = [run.completeness for run in self.affected if run.role == item.role]
+            if (own.count("UNKNOWN"), len(own) - own.count("UNKNOWN")) != (item.unknown_runs, item.incomplete_runs):
+                raise ValueError("run evidence counts do not match the affected runs")
+            if len(own) > item.total_runs or item.counted_passes > item.measured_passes:
+                raise ValueError("run evidence counts exceed the runs they describe")
+        return self
+
+
+NAMED_RUNS_LIMIT = 10
+
+
+def describe_affected_runs(runs: tuple[AffectedRun, ...]) -> str:
+    named = [
+        f"{run.external_case_id or run.case_id or run.run_id} ({run.role} {run.version}, {run.completeness}"
+        + (f": {', '.join(run.causes)}" if run.causes else "")
+        + ")"
+        for run in runs[:NAMED_RUNS_LIMIT]
+    ]
+    rest = len(runs) - len(named)
+    return "; ".join(named) + (f"; and {rest} more" if rest else "")
+
+
 class PolicySubject(BaseModel):
     """The validated facts a decision is made from.
 
@@ -879,6 +982,8 @@ class PolicySubject(BaseModel):
     case_outcomes: tuple[CaseOutcomeRecord, ...] = ()
     dataset_classification: tuple[DatasetClassificationCounts, ...] = ()
 
+    run_evidence: RunEvidence | None = None
+
     @model_serializer(mode="wrap")
     def _omit_absent_statistical_gate(self, handler):
         data = handler(self)
@@ -889,6 +994,8 @@ class PolicySubject(BaseModel):
                 data.pop("case_outcomes", None)
             if not self.dataset_classification:
                 data.pop("dataset_classification", None)
+            if self.run_evidence is None:
+                data.pop("run_evidence", None)
         return data
 
     @model_validator(mode="after")
@@ -981,6 +1088,8 @@ def rules_content_hash(rules: PolicyRules) -> str:
 
 
 def decision_semantics_version_for(rules: PolicyRules) -> str:
+    if rules.run_evidence is not None:
+        return RUN_EVIDENCE_DECISION_SEMANTICS_VERSION
     if rules.case_outcomes is not None:
         return CASE_OUTCOME_DECISION_SEMANTICS_VERSION
     if rules.statistical_gate is None:
@@ -1042,8 +1151,11 @@ def evaluate_release_policy(
     rule_evaluation_order: tuple[PolicyRuleId, ...] | None = None,
 ) -> PolicyEvaluation:
     semantics_version = decision_semantics_version_for(rules)
-    case_semantics = semantics_version == CASE_OUTCOME_DECISION_SEMANTICS_VERSION
-    gated = case_semantics or semantics_version == STATISTICAL_DECISION_SEMANTICS_VERSION
+    case_semantics = rules.case_outcomes is not None
+    gated = rules.statistical_gate is not None
+    run_semantics = rules.run_evidence is not None
+    if not run_semantics and subject.run_evidence is not None:
+        raise ValueError("run evidence was supplied but the pinned rules configure no run_evidence")
     if not case_semantics and (subject.case_outcomes or subject.dataset_classification):
         raise ValueError(
             "case outcome evidence was supplied but the pinned rules configure no case_outcomes"
@@ -1683,6 +1795,78 @@ def evaluate_release_policy(
             return _matched(PolicyRuleId.STATISTICAL_GATE_CONFIGURATION_INVALID, reasons, missing, metrics, observed, expected)
         return _not_matched(PolicyRuleId.STATISTICAL_GATE_CONFIGURATION_INVALID, observed, expected, metrics)
 
+    affected_runs = subject.run_evidence.affected if subject.run_evidence is not None else ()
+    runs_with_holes = tuple(run for run in affected_runs if run.completeness != "UNKNOWN")
+    unknown_runs = tuple(run for run in affected_runs if run.completeness == "UNKNOWN")
+    uncounted_cases = {
+        (run.dataset_version_id, run.case_id) for run in runs_with_holes if run.role == "candidate"
+    }
+
+    def _run_evidence_missing():
+        described = {item.role: item for item in subject.run_evidence.versions} if subject.run_evidence is not None else {}
+        candidate = described.get("candidate")
+        baseline = described.get("baseline")
+        missing = []
+        if (
+            candidate is None
+            or candidate.agent_version_id != subject.candidate_version_id
+            or candidate.total_runs != subject.total_cases
+        ):
+            missing.append("candidate")
+        if subject.baseline_declared and (
+            baseline is None or baseline.agent_version_id != subject.baseline_version_id or baseline.total_runs == 0
+        ):
+            missing.append("baseline")
+        return missing
+
+    def _run_payload(runs):
+        return {
+            "versions": [item.model_dump(mode="json") for item in subject.run_evidence.versions] if subject.run_evidence is not None else [],
+            "affected_runs": [run.model_dump(mode="json") for run in runs],
+        }
+
+    def _check_run_evidence_incomplete():
+        undescribed = _run_evidence_missing()
+        observed = {"runs_with_holes": len(runs_with_holes), "versions_without_run_evidence": len(undescribed)}
+        expected = {"runs_with_holes": 0, "versions_without_run_evidence": 0}
+        if not runs_with_holes and not undescribed:
+            return _not_matched(PolicyRuleId.RUN_EVIDENCE_INCOMPLETE, observed, expected)
+        reasons = tuple(f"The {role} version has no usable evidence about the completeness of its runs." for role in undescribed)
+        if runs_with_holes:
+            reasons += (
+                f"{len(runs_with_holes)} run(s) have missing or contradictory evidence, so they do not count as passed: "
+                + describe_affected_runs(runs_with_holes)
+                + ".",
+            )
+        return _matched(
+            PolicyRuleId.RUN_EVIDENCE_INCOMPLETE,
+            reasons,
+            tuple(f"run_evidence:{role}" for role in undescribed) + tuple(f"run.complete:{run.run_id}" for run in runs_with_holes),
+            _run_payload(runs_with_holes),
+            observed,
+            expected,
+            (("run_evidence_missing",) if undescribed else ()) + (("run_incomplete",) if runs_with_holes else ()),
+        )
+
+    def _check_run_completeness_unknown():
+        observed = {"unknown_runs": len(unknown_runs)}
+        expected = {"unknown_runs": 0}
+        if not unknown_runs:
+            return _not_matched(PolicyRuleId.RUN_COMPLETENESS_UNKNOWN, observed, expected)
+        return _matched(
+            PolicyRuleId.RUN_COMPLETENESS_UNKNOWN,
+            (
+                f"Nothing proves that {len(unknown_runs)} run(s) are complete. A human must confirm this is acceptable: "
+                + describe_affected_runs(unknown_runs)
+                + ".",
+            ),
+            tuple(f"run.completeness:{run.run_id}" for run in unknown_runs),
+            _run_payload(unknown_runs),
+            observed,
+            expected,
+            ("run_completeness_unknown",),
+        )
+
     def _case_view():
         declared = {risk: 0 for risk in CASE_RISK_LEVELS}
         for item in subject.dataset_classification:
@@ -1694,7 +1878,11 @@ def evaluate_release_policy(
             tally = {value: sum(1 for item in records if item.outcome == value) for value in CASE_OUTCOME_VALUES}
             view[risk] = {
                 "declared": declared[risk],
-                "resolved": tally["PASS"] + tally["FAIL"],
+                "resolved": tally["PASS"] + tally["FAIL"] - sum(
+                    1
+                    for item in records
+                    if item.outcome == "PASS" and (item.dataset_version_id, item.case_id) in uncounted_cases
+                ),
                 "missing": declared[risk] - len(records),
                 **tally,
             }
@@ -1877,6 +2065,20 @@ def evaluate_release_policy(
                 PolicyRuleId.CASE_RISK_COVERAGE_INSUFFICIENT: _check_case_risk_coverage,
             }
         )
+    if run_semantics:
+        def _unused(rule_id, code):
+            return lambda: _not_evaluated(rule_id, f"precondition_unmet:{code}")
+
+        checkers[PolicyRuleId.RUN_EVIDENCE_INCOMPLETE] = _check_run_evidence_incomplete
+        checkers[PolicyRuleId.RUN_COMPLETENESS_UNKNOWN] = _check_run_completeness_unknown
+        if gated:
+            for rule_id in (PolicyRuleId.PASS_RATE_REGRESSION, PolicyRuleId.STATISTICAL_METRIC_REGRESSION):
+                checkers[rule_id] = _unused(rule_id, "statistical_gate_configured")
+        if case_semantics:
+            checkers[PolicyRuleId.CANDIDATE_CASE_FAILURES] = _unused(PolicyRuleId.CANDIDATE_CASE_FAILURES, "case_outcomes_configured")
+        for rule_id in entry_by_id:
+            if rule_id not in checkers and rule_id is not PolicyRuleId.ALL_REQUIREMENTS_SATISFIED:
+                checkers[rule_id] = _unused(rule_id, "not_configured")
     checkers = {rule_id: checker for rule_id, checker in checkers.items() if rule_id in entry_by_id}
     if set(checkers) | {PolicyRuleId.ALL_REQUIREMENTS_SATISFIED} != set(entry_by_id):
         raise ValueError(f"the checkers do not cover the {semantics_version} catalog")
@@ -1919,6 +2121,13 @@ def evaluate_release_policy(
             ("Execution completed, required evidence is present and version-consistent, no regression against the baseline was detected, and every configured metric threshold was met.",),
             (),
             {"candidate_pass_rate": candidate_pass_rate, "baseline_pass_rate": baseline_pass_rate, "total_cases": subject.total_cases, "candidate_evidence_count": subject.candidate_evidence_count, "baseline_evidence_count": subject.baseline_evidence_count, "metric_thresholds": observed_thresholds},
+        )
+    if run_semantics and not has_other_matched:
+        all_finding = all_finding.model_copy(
+            update={
+                "reasons": all_finding.reasons + ("Every run of both versions is complete." if subject.baseline_declared else "Every run is complete.",),
+                "metrics": {**all_finding.metrics, **_run_payload(())},
+            }
         )
     findings_by_id[all_rule] = all_finding
     findings = [findings_by_id[entry.rule_id] for entry in entries]
@@ -1997,6 +2206,10 @@ def ensure_policy_version(session, rules: PolicyRules = DEFAULT_RULES):
 
 
 __all__ = [
+    "AffectedRun",
+    "RunEvidence",
+    "RunEvidenceVersion",
+    "describe_affected_runs",
     "CASE_OUTCOME_VALUES",
     "CASE_RISK_LEVELS",
     "GATEABLE_LLM_JUDGE_METRICS",

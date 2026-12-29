@@ -33,6 +33,8 @@ from dataclasses import dataclass
 from math import isfinite
 from typing import Literal
 
+from ai_eval_platform.schemas.events.common import EventType
+
 Direction = Literal["higher_is_better", "lower_is_better"]
 
 #: Which persisted column carries the number a threshold should compare against.
@@ -334,7 +336,26 @@ def threshold_bounds_rejection(metric_name: str, threshold: float) -> str | None
 CASE_OUTCOME_EVIDENCE_METRICS: frozenset[str] = frozenset({"claim_support"})
 
 
+_NO_EVENTS: frozenset[str] = frozenset()
+_TOOL_EVENTS = frozenset({EventType.TOOL_CALLED.value, EventType.TOOL_COMPLETED.value})
+_CONTEXT_EVENTS = frozenset({EventType.CONTEXT_ASSEMBLED.value})
+
+EVENTS_READ_BY_METRIC: dict[str, frozenset[str]] = {
+    "answer_text": _NO_EVENTS,
+    "citation": _CONTEXT_EVENTS,
+    "claim_support": _CONTEXT_EVENTS,
+    "exact_match": _NO_EVENTS,
+    "expected_actions": _TOOL_EVENTS,
+    "groundedness": _CONTEXT_EVENTS,
+    "latency": _NO_EVENTS,
+    "retrieval": _CONTEXT_EVENTS,
+    "semantic_similarity": _NO_EVENTS,
+    "tool_usage": _TOOL_EVENTS,
+}
+
+
 __all__ = [
+    "EVENTS_READ_BY_METRIC",
     "CASE_OUTCOME_EVIDENCE_METRICS",
     "METRIC_SCALES",
     "Scale",

@@ -69,6 +69,7 @@ from ai_eval_platform.policy.engine import (
 )
 from ai_eval_platform.storage.coverage_gaps import (
     STAGE_EXECUTION,
+    record_capability_gaps,
     record_evaluation_refusal,
 )
 from ai_eval_platform.storage.models import (
@@ -110,6 +111,12 @@ from .case_outcome_evidence import (
 )
 from .judge_labels import UNVALIDATED_JUDGE_DETAILS_KEY, unvalidated_judge_metrics
 from .plan_admission import case_outcome_metric_refusal
+from .run_evidence import (
+    CONTEXT_KEY as RUN_EVIDENCE_CONTEXT_KEY,
+    assemble_run_evidence,
+    policy_run_evidence,
+    run_evidence_details,
+)
 from .evidence_manifest import (
     build_component_evidence_manifest,
     validate_manifest,
@@ -363,6 +370,16 @@ class ReleaseEvaluationService:
         plan: EvaluationPlan,
         *,
         tenant_id: str | None = None,
+    ) -> PersistedEvaluationPlan:
+        row = self._persist_plan(plan, tenant_id=tenant_id)
+        record_capability_gaps(self._session_factory, plan, tenant_id=tenant_id)
+        return row
+
+    def _persist_plan(
+        self,
+        plan: EvaluationPlan,
+        *,
+        tenant_id: str | None,
     ) -> PersistedEvaluationPlan:
         payload = plan.model_dump(mode="json")
         digest = plan_content_hash(payload)
@@ -2077,8 +2094,17 @@ class ReleaseEvaluationService:
             )
 
             case_outcome_assembly = None
+            snapshot_rules = self._snapshot_pinned_rules(session, matrix_row)
+            run_evidence = (
+                assemble_run_evidence(
+                    session, plan=plan, evaluation_run_ids=evaluation_run_ids
+                )
+                if snapshot_rules is not None
+                and snapshot_rules.run_evidence is not None
+                else None
+            )
             case_outcome_rules = self._case_outcome_rules_for_snapshot(
-                self._snapshot_pinned_rules(session, matrix_row)
+                snapshot_rules
             )
             if case_outcome_rules is not None:
                 try:
@@ -2134,6 +2160,9 @@ class ReleaseEvaluationService:
                 case_outcome_assembly.context_payload()
             )
             context[CASE_OUTCOME_CONTEXT_HASH_KEY] = case_outcome_assembly.digest
+
+        if run_evidence is not None:
+            context[RUN_EVIDENCE_CONTEXT_KEY] = run_evidence
 
         if component_manifest is not None:
             # Cumulative, per-component evidence: every expected component's
@@ -2418,6 +2447,30 @@ class ReleaseEvaluationService:
                     execution_id=snapshot.execution_id,
                 )
 
+            run_evidence = None
+            stored_run_evidence = dict(snapshot.context or {}).get(
+                RUN_EVIDENCE_CONTEXT_KEY
+            )
+            if pinned_rules.run_evidence is not None:
+                plan_row = PersistedEvaluationPlanRepository(session).get_required(
+                    snapshot.plan_id
+                )
+                run_evidence = assemble_run_evidence(
+                    session,
+                    plan=EvaluationPlan.model_validate(dict(plan_row.plan_payload)),
+                    evaluation_run_ids=tuple(execution.evaluation_run_ids or ()),
+                )
+                if run_evidence != stored_run_evidence:
+                    raise CompletionBarrierError(
+                        ("run_evidence.unchanged",),
+                        execution_id=snapshot.execution_id,
+                    )
+            elif stored_run_evidence is not None:
+                raise CompletionBarrierError(
+                    ("run_evidence.unexpected_evidence",),
+                    execution_id=snapshot.execution_id,
+                )
+
             candidate_version_id = snapshot.candidate_version_id
             baseline_version_id = snapshot.baseline_version_id
 
@@ -2664,6 +2717,11 @@ class ReleaseEvaluationService:
                     if verified_case_outcomes is not None
                     else {}
                 ),
+                run_evidence=(
+                    policy_run_evidence(run_evidence)
+                    if run_evidence is not None
+                    else None
+                ),
             )
 
             evaluation = evaluate_release_policy(
@@ -2799,6 +2857,11 @@ class ReleaseEvaluationService:
                             )
                         }
                         if verified_case_outcomes is not None
+                        else {}
+                    ),
+                    **(
+                        run_evidence_details(run_evidence)
+                        if run_evidence is not None
                         else {}
                     ),
                     "decision_semantics_version": evaluation.decision_semantics_version,

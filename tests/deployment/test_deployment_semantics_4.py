@@ -32,8 +32,8 @@ def _refused(session_factory, decision_id, match):
     assert target.applied == []
 
 
-def test_the_deployable_set_is_2_0_0_3_0_0_and_4_0_0():
-    assert DEPLOYABLE_DECISION_SEMANTICS_VERSIONS == frozenset({"2.0.0", "3.0.0", "4.0.0"})
+def test_the_deployable_set_is_2_0_0_to_5_0_0():
+    assert DEPLOYABLE_DECISION_SEMANTICS_VERSIONS == frozenset({"2.0.0", "3.0.0", "4.0.0", "5.0.0"})
 
 
 def test_a_catalog_consistent_4_0_0_allowed_decision_is_deployable(session_factory, allowed_decision):
@@ -89,7 +89,7 @@ def test_an_earlier_decision_naming_a_4_0_0_rule_is_refused(session_factory, all
     _refused(session_factory, allowed_decision.decision_id, "unknown rule")
 
 
-@pytest.mark.parametrize("version", ["1.0.0", "4.0.1", "5.0.0", "9.9.9", ""])
+@pytest.mark.parametrize("version", ["1.0.0", "4.0.1", "6.0.0", "9.9.9", ""])
 def test_other_versions_are_still_refused(session_factory, allowed_decision, version):
     _mutate(session_factory, allowed_decision.decision_id, version)
 

@@ -141,8 +141,8 @@ def _finding(evaluation, rule_id):
 def test_version_constants_and_selection():
     assert STATISTICAL_DECISION_SEMANTICS_VERSION == "3.0.0"
     assert DECISION_SEMANTICS_VERSION == "2.0.0"
-    assert SUPPORTED_DECISION_SEMANTICS_VERSIONS == frozenset({"1.0.0", "2.0.0", "3.0.0", "4.0.0"})
-    assert DEPLOYABLE_DECISION_SEMANTICS_VERSIONS == frozenset({"2.0.0", "3.0.0", "4.0.0"})
+    assert SUPPORTED_DECISION_SEMANTICS_VERSIONS == frozenset({"1.0.0", "2.0.0", "3.0.0", "4.0.0", "5.0.0"})
+    assert DEPLOYABLE_DECISION_SEMANTICS_VERSIONS == frozenset({"2.0.0", "3.0.0", "4.0.0", "5.0.0"})
     assert decision_semantics_version_for(PolicyRules()) == "2.0.0"
     assert decision_semantics_version_for(_rules()) == "3.0.0"
 

@@ -320,6 +320,8 @@ def _decision_response(
             "block_on_statistical_regression"
         ),
         unvalidated_judge_metrics=_unvalidated_judge_metrics(details),
+        limitations=details.get("limitations"),
+        run_evidence=details.get("run_evidence"),
     )
 
 

@@ -7,6 +7,7 @@ from typing import Any
 from .dataset_matcher import DatasetMatcher, is_quality_eligible
 from ai_eval_platform.evaluation.metrics import Measurability, missing_semantics
 
+from .capability_profile import GAPS_KEY, PROFILE_KEY, CapabilityProfileStrategy
 from .domain import (
     AgentDescriptor,
     ChangeDescription,
@@ -29,6 +30,7 @@ from .strategies import StrategyRegistry
 # it is running (``ReleaseEvaluationService._pin_policy_version``). Deriving the
 # default from the ruleset itself means a policy change cannot leave plans
 # pinned to a version nobody executes.
+from ai_eval_platform.schemas.agent_profile import StoredAgentProfile
 from ai_eval_platform.policy.engine import DEFAULT_RULES as _DEFAULT_POLICY_RULES
 
 DEFAULT_POLICY_VERSION = _DEFAULT_POLICY_RULES.policy_version
@@ -147,6 +149,7 @@ class PlanRequest:
     # routing imposed a restriction but no supplied version satisfied it.
     allowed_dataset_version_ids: Sequence[str] | None = None
     policy_version: str = DEFAULT_POLICY_VERSION
+    profile: StoredAgentProfile | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "datasets", tuple(self.datasets))
@@ -361,6 +364,7 @@ def _plan_id(
     requirements: Sequence[EvaluationRequirement],
     matches: Sequence[Any],
     gaps: Sequence[Any],
+    profile_identity: Mapping[str, str] | None,
 ) -> str:
      
     
@@ -410,6 +414,9 @@ def _plan_id(
         ],
     }
 
+    if profile_identity is not None:
+        payload[PROFILE_KEY] = dict(profile_identity)
+
     digest = hashlib.sha256(
         _canonical_json(payload).encode("utf-8")
     ).hexdigest()
@@ -434,7 +441,7 @@ class EvaluationPlanner:
 
     def plan(self, request: PlanRequest) -> EvaluationPlan:
       
-        strategy = self._registry.get(request.agent.agent_type)
+        strategy = self._strategy_for(request)
 
         requirements = with_requested_metrics(
             self._collect_requirements(request, strategy),
@@ -459,11 +466,21 @@ class EvaluationPlanner:
             requirements=requirements,
             matches=matches,
             gaps=gaps,
+            profile_strategy=(
+                strategy if isinstance(strategy, CapabilityProfileStrategy) else None
+            ),
         )
 
         validate_plan(plan)
 
         return plan
+
+    def _strategy_for(self, request: PlanRequest) -> Any:
+        if request.profile is not None and not self._registry.supports(
+            request.agent.agent_type
+        ):
+            return CapabilityProfileStrategy(request.profile)
+        return self._registry.get(request.agent.agent_type)
 
     def _collect_requirements(
         self,
@@ -498,6 +515,7 @@ class EvaluationPlanner:
         requirements: Sequence[EvaluationRequirement],
         matches: Sequence[Any],
         gaps: Sequence[Any],
+        profile_strategy: CapabilityProfileStrategy | None = None,
     ) -> EvaluationPlan:
         """Assemble the plan and its explanations."""
         selected_dataset_version_ids = tuple(
@@ -508,6 +526,11 @@ class EvaluationPlanner:
             *request.changes.limitations,
             *request_limitations(request.agent.requested_metrics),
         ]
+
+        capability_gaps = (
+            [] if profile_strategy is None else profile_strategy.capability_gaps()
+        )
+        limitations.extend(gap["message"] for gap in capability_gaps)
 
         for gap in gaps:
             limitations.append(
@@ -577,6 +600,10 @@ class EvaluationPlanner:
             ),
         }
 
+        if profile_strategy is not None:
+            metadata[GAPS_KEY] = capability_gaps
+            metadata[PROFILE_KEY] = profile_strategy.identity
+
         return EvaluationPlan(
             plan_id=_plan_id(
                 request,
@@ -585,6 +612,7 @@ class EvaluationPlanner:
                 requirements,
                 matches,
                 gaps,
+                None if profile_strategy is None else profile_strategy.identity,
             ),
             agent_id=request.agent.agent_id,
             agent_type=request.agent.agent_type,

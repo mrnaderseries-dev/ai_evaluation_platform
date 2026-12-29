@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from ai_eval_platform.evaluation.manifest import content_hash
 from ai_eval_platform.schemas.agent_profile import (
     AgentProfile,
+    StoredAgentProfile,
     ToolEffect,
     WriteHandling,
 )
@@ -103,6 +104,22 @@ class AgentProfileRepository:
             agent_version_id, profile_version, tenant_id=tenant_id, unowned=unowned
         )
         return None if row is None else AgentProfile.model_validate(row.content)
+
+    def latest(self, agent_version_id: str) -> StoredAgentProfile | None:
+        row = self.session.execute(
+            self._newest(
+                agent_version_id,
+                AgentProfileRecord.content,
+                AgentProfileRecord.content_hash,
+            )
+        ).first()
+        return (
+            None
+            if row is None
+            else StoredAgentProfile(
+                profile=AgentProfile.model_validate(row[0]), content_hash=row[1]
+            )
+        )
 
     def latest_version(self, agent_version_id: str) -> str | None:
         return self.session.scalar(

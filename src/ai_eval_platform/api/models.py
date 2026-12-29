@@ -241,6 +241,8 @@ class DecisionResponse(BaseModel):
     comparison_regressions: list[dict[str, Any]] = []
     block_on_statistical_regression: bool | None = None
     unvalidated_judge_metrics: list[dict[str, Any]] | None = None
+    limitations: list[str] | None = None
+    run_evidence: dict[str, Any] | None = None
 
 
 class OutboxBacklogResponse(BaseModel):
