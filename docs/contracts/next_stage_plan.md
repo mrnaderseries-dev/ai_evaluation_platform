@@ -120,6 +120,15 @@ Approved on 2026-12-29:
 4. A trained model is accepted only if it finds something that the rules and the z-score miss, on data it has not seen. It never decides.
 5. The baseline and the repaired robust z-score belong to 6B. An Isolation Forest is an offline experiment in phase 7 and is not connected to a decision.
 6. A baseline comes from a version that got `ALLOWED`. It is stored with a version and never updates itself after an alarm.
+7. Error handler. A code says what happened, never who is guilty. Connection failures (`AgentFailureCode`) and failures of the agent itself (`claimed_stop_code`) are separate. What the agent says about itself is `CLAIMED`: without support in the events the responsibility is `UNKNOWN`, and support never improves an outcome.
+8. Repeating a call belongs to one place and happens only when it is safe. Every attempt is kept, and a later success never hides the first failure. A wrong or empty answer, a step limit and the four claimed codes are never repeated automatically.
+9. The step limit is set by the user in the profile, before the experiment. It may be set per case. Both versions use the same limit, or the decision shows the difference. The platform may suggest a limit from the baseline and never sets it. After a changed limit the whole comparison runs again.
+10. Quality and performance are separate and are never added into one score. Before the experiment the user gives each metric one kind: `HARD`, `TRADEOFF` or `INFO`. A worse `HARD` metric is `BLOCKED`. A worse `TRADEOFF` metric is accepted up to the change that the user declared; beyond it the decision is `REVIEW` with a table of what was gained and lost, and beyond a declared absolute maximum it is `BLOCKED`. `INFO` changes nothing.
+11. Default kinds: safety and correctness are `HARD`; time, steps, tokens and cost are `TRADEOFF`; everything else is `INFO`. Without a declared limit, a proven worse `TRADEOFF` metric gives `REVIEW`.
+12. A user who accepts a tradeoff writes the reason. It is stored with the name and the time, and the original decision stays.
+13. Time is compared case by case with the two versions alternating, as median and 95th percentile, split into model, tools and platform. A difference that is not proven is reported as unknown.
+
+Error handler and performance slices: H1 connection codes (done, ec11514), H1b agent codes, H1c step limit and performance shown without changing a decision, H2 a record of every attempt, H3 one safe place for repeats, H4 investigation and its effect on the decision. Points 10 to 12 enter the gate in phase 7, because they need repeats.
 
 The formulas are in the owner's doc "RCA and ideas for agent evaluation".
 
