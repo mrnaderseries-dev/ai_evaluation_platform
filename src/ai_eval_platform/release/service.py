@@ -111,6 +111,7 @@ from .case_outcome_evidence import (
 )
 from .judge_labels import UNVALIDATED_JUDGE_DETAILS_KEY, unvalidated_judge_metrics
 from .plan_admission import case_outcome_metric_refusal
+from .failed_attempt import failed_attempt_of
 from .run_evidence import (
     CONTEXT_KEY as RUN_EVIDENCE_CONTEXT_KEY,
     assemble_run_evidence,
@@ -940,10 +941,14 @@ class ReleaseEvaluationService:
                 )
             )
         except Exception as exc:
-            self._mark_execution_failed(execution_id, plan_id, exc)
-            raise ReleaseExecutionError(
+            failure = ReleaseExecutionError(
                 f"Resumed execution '{execution_id}' failed again: {exc}"
-            ) from exc
+            )
+            failure.__cause__ = exc
+            self._mark_execution_failed(
+                execution_id, plan_id, exc, job_error=failure
+            )
+            raise failure
 
         self._complete_execution(
             execution_id=execution_id,
@@ -1339,8 +1344,13 @@ class ReleaseEvaluationService:
         execution_id: str,
         plan_id: str,
         error: BaseException,
+        *,
+        job_error: BaseException | None = None,
     ) -> None:
         """Best-effort failure record. Never masks the original error."""
+        attempt = failed_attempt_of(execution_id)
+        counted = False
+
         try:
             recorded = False
 
@@ -1369,6 +1379,14 @@ class ReleaseEvaluationService:
                         execution.lease_owner = None
                         execution.lease_expires_at = None
 
+                        if attempt is not None:
+                            attempt.count(
+                                execution,
+                                job_error or error,
+                                repeat_step_limit=False,
+                            )
+                            counted = True
+
                         plan_row = PersistedEvaluationPlanRepository(session).get(
                             plan_id
                         )
@@ -1384,6 +1402,9 @@ class ReleaseEvaluationService:
                             owner=execution.lease_owner,
                             component="release",
                         )
+
+            if counted:
+                attempt.committed = True
 
             if recorded:
                 self._forget_lease_token(execution_id)
