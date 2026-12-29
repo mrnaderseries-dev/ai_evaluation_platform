@@ -163,13 +163,19 @@ def everything(state, cases=CASES):
     return dict.fromkeys(cases, state)
 
 
-def test_the_scripted_model_goes_through_the_whole_platform(tmp_path):
+def test_the_scripted_model_goes_through_the_whole_platform(tmp_path, capsys):
     with shop_server(tmp_path / "server") as url:
         code, result = compared(tmp_path, url, FORWARD)
     assert code == 0 and result["decision"]["outcome"] == "allowed" and result["problems"] == []
     for side in ("baseline", "candidate"):
         assert states(result, "answer_text", side) == states(result, "expected_actions", side) == everything("passed")
     assert result["models"] == ["scripted-shop-model"]
+    measured, shown = result["performance"], capsys.readouterr().out
+    assert [item["max_steps"] for item in measured["versions"].values()] == [8, 8]
+    assert {item["state"] for item in measured["runs"]} == {"WITHIN"} and len(measured["runs"]) == 2 * len(CASES)
+    assert measured["measures"]["model_calls"]["pair_count"] == measured["measures"]["total_seconds"]["pair_count"] == len(CASES)
+    assert measured["measures"]["model_calls"]["median_ratio"] == 1
+    assert "do not change the decision" in shown and "0 of 5 runs OVER" in shown
 
 
 def test_a_leaking_candidate_is_not_allowed(tmp_path, capsys, shared_database):

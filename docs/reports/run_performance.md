@@ -11,6 +11,20 @@
 | Integration with stored database events or any runtime caller | Out of scope by contract; none added | NOT TESTED |
 | Blocked items | None | BLOCKED (none) |
 
+## Corrections of 2026-12-29 (slice H1c)
+
+- **Unfinished runs enter no pair.** `RunPerformance.completed` is false when the run has a `run_failed` event or no end time. `compare_versions` then leaves the case out of every measure as `unfinished_in_old`, `unfinished_in_new` or `unfinished_in_both`. A missing run is named first; unfinished is named before unknown.
+- **The platform adds the tokens.** For each `model_output`, total = input + output when both are known, also when the agent reports another total. Otherwise the reported total is used. If neither is possible, the total of the run is unknown.
+- `model_outputs_without_tokens` no longer counts an event that lacks only the reported total.
+
+| Check | Result | Label |
+|---|---|---|
+| New tests before the code | 7 failed, 34 passed (with `test_step_limit.py`) | Failed first, as required |
+| `test_run_performance.py` and `test_step_limit.py` | 41 passed | TESTED AND PASSED |
+| `tests/tools/test_compare_shop_versions.py` | 67 passed | TESTED AND PASSED |
+
+`tools/full_run/compare.py` now calls this module, so the lines about "no runtime caller" and "integration" above describe the first version only.
+
 ## What Was Built
 
 - `src/ai_eval_platform/evaluation/run_performance.py`
@@ -26,7 +40,7 @@
 ## Contract Points That Were Not Clear
 
 - Units were not stated: the module reports seconds and converts `latency_ms` by dividing by 1000.
-- "If one model_output has no tokens" does not say whether the count is per event or per token field. The module marks each token sum unknown independently and counts an event missing any of `input_tokens`, `output_tokens` or `total_tokens`.
+- "If one model_output has no tokens" does not say whether the count is per event or per token field. The module marks each token sum unknown independently and counts an event missing any of `input_tokens`, `output_tokens` or `total_tokens`. The corrections above change this for the total.
 - The original task did not state whether a non-empty run with no model outputs had `0` or unknown values; the follow-up clarified that they are unknown.
 - With no events but valid start and end times, the module keeps `total_seconds` known and makes event-derived measures unknown.
 - The plan says "platform" time while the task says "other time"; the module uses `other_seconds` for the remainder.

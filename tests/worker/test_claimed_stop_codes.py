@@ -1,4 +1,4 @@
-"""The real worker never asks again after a claimed stop code; every other failure is repeated as before."""
+"""The real worker never asks again after a claimed stop code or a step limit; every other failure is repeated as before."""
 
 from __future__ import annotations
 
@@ -81,11 +81,12 @@ def test_a_claimed_code_is_asked_once_even_when_the_next_answer_would_be_right(s
     assert (done.steps, done.results, done.bundles) == (6, 0, 0)
 
 
-def test_step_limit_is_still_repeated(session_factory, seeded):
-    done = work(session_factory, {"stop_reason": "STEP_LIMIT"})
+def test_a_step_limit_is_asked_once_even_when_the_next_answer_would_be_right(session_factory, seeded):
+    done = work(session_factory, {"stop_reason": "STEP_LIMIT"}, {"content": "4"})
 
-    assert (done.asked, done.job) == (3, ("failed", 3, 3))
-    assert done.finals == [("STEP_LIMIT", None)] * 3
+    assert (done.asked, done.job, done.runs) == (1, ("failed", 1, 3), ["failed"])
+    assert done.finals == [("STEP_LIMIT", None)]
+    assert (done.steps, done.results, done.bundles) == (6, 0, 0)
 
 
 def test_an_unknown_code_is_repeated_as_invalid_output_with_one_gap_for_each_run(session_factory, seeded):

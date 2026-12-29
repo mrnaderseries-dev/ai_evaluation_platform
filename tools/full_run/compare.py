@@ -15,13 +15,19 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 from sqlalchemy import select
 
+from ai_eval_platform.evaluation.run_performance import compare_versions, measure_run
+from ai_eval_platform.evaluation.step_limit import StepState, check_steps
 from ai_eval_platform.policy.engine import MIN_RELEASE_CASES
+from ai_eval_platform.storage.agent_profiles import AgentProfileRepository
 from ai_eval_platform.storage.models import (
     EvaluationCase,
     EvaluationResult,
@@ -45,6 +51,7 @@ DATABASE = "comparison"
 EVIDENCE = "docs/reports/shop_agent_v3.md"
 SIDES = ("baseline", "candidate")
 STEP_LIMIT = "STEP_LIMIT"
+PERFORMANCE_NOTE = "These numbers do not change the decision, and one run per case does not show whether a difference is real."
 STOP_TEXTS = {
     "REQUEST_LIMIT_USED_UP": "The --max-requests limit of the shop agent server is used up. It sent no further request. "
                              "Restarting the server gives a new limit, but not a new daily quota at the provider.",
@@ -178,6 +185,36 @@ def _decision(row: Any) -> dict[str, Any]:
     return decision
 
 
+def performance(
+    rows: Sequence[Mapping[str, Any]], runs: Mapping[str, Any], events: Mapping[str, Sequence[Any]],
+    limits: Mapping[str, int | None],
+) -> dict[str, Any]:
+    measured: dict[str, dict[str, Any]] = {side: {} for side in SIDES}
+    versions = {side: {"version": None, "max_steps": limits[side], "runs": 0, "states": Counter()} for side in SIDES}
+    checked = []
+    for row in rows:
+        side, case, run_id = row["side"], row["case"], row["run_id"]
+        about = versions[side]
+        about["version"] = row["version"]
+        if run_id is None:
+            measured[side][case] = None
+            continue
+        run, stored = runs[run_id], events.get(run_id, ())
+        measured[side][case] = measure_run(stored, started_at=run.started_at, ended_at=run.completed_at)
+        steps = check_steps(stored, limits[side])
+        about["runs"] += 1
+        about["states"][steps.state.value] += 1
+        checked.append({"case": case, "side": side, "run_id": run_id, **asdict(steps)})
+    return {
+        "note": PERFORMANCE_NOTE,
+        "measures": {name: asdict(item) for name, item in compare_versions(measured["baseline"], measured["candidate"]).items()},
+        "versions": versions, "different_limits": limits["baseline"] != limits["candidate"], "runs": checked,
+        "unfinished_runs": sum(
+            1 for side in SIDES for run in measured[side].values() if run is not None and not run.completed
+        ),
+    }
+
+
 def collect(prepared: PreparedFromFile, execution_id: str, names: dict[str, str]) -> dict[str, Any]:
     state = prepared.snapshot(execution_id)
     sides = {prepared.baseline: "baseline", prepared.candidate: "candidate"}
@@ -194,7 +231,9 @@ def collect(prepared: PreparedFromFile, execution_id: str, names: dict[str, str]
         asked: dict[tuple[str, str], str] = {}
         stops: dict[str, str] = {}
         models, requests = set(), 0
+        taken: dict[str, list[Event]] = {}
         for event in session.scalars(select(Event)):
+            taken.setdefault(event.run_id, []).append(event)
             if event.event_type == "run_started":
                 asked[sides[runs[event.run_id].agent_version_id], cases[event.payload["evaluation_case_id"]]] = event.run_id
             elif event.event_type == "run_failed":
@@ -212,6 +251,12 @@ def collect(prepared: PreparedFromFile, execution_id: str, names: dict[str, str]
                     "stop": stops.get(run_id) if run_id else None,
                     "metrics": {name: _metric(results.get((run_id, name))) for name in LISTED_METRICS},
                 })
+        profiles = AgentProfileRepository(session)
+        limits = {
+            side: stored.profile.limits.max_steps if (stored := profiles.latest(version_id)) else None
+            for version_id, side in sides.items()
+        }
+        measured = performance(rows, runs, taken, limits)
     stopped = None
     if not decisions:
         failed = next((row for row in rows if row["stop"]), None)
@@ -227,6 +272,7 @@ def collect(prepared: PreparedFromFile, execution_id: str, names: dict[str, str]
     return {
         "decision": decisions[-1] if decisions else None, "stopped": stopped, "problems": problems, "rows": rows,
         "models": sorted(models), "provider_requests_of_stored_answers": requests, "gaps": state["gaps"],
+        "performance": measured,
     }
 
 
@@ -285,6 +331,57 @@ def _run_evidence_lines(evidence: Any) -> list[str]:
     return lines
 
 
+def _number(value: float | None) -> str:
+    if value is None:
+        return "unknown"
+    if 0 < value < 0.001:
+        return "<0.001"
+    return f"{value:.3f}".rstrip("0").rstrip(".")
+
+
+def _performance_lines(measured: dict[str, Any]) -> list[str]:
+    measures = measured["measures"]
+    lines = ["", "PERFORMANCE: old is the baseline, new is the candidate", f"  {measured['note']}"]
+    if count := measured["unfinished_runs"]:
+        who, cases, whose = ("1 run", "Its case is", "its") if count == 1 else (f"{count} runs", "Their cases are", "their")
+        lines.append(
+            f"  {who} did not finish. {cases} left out of the medians, ratios and pairs; {whose} steps are still counted below."
+        )
+    lines.append(f"  {'measure':<15} {'median old':>12} {'median new':>12} {'median ratio':>13} {'pairs':>6}")
+    for name, item in measures.items():
+        lines.append(
+            f"  {name:<15} {_number(item['old_median']):>12} {_number(item['new_median']):>12} "
+            f"{_number(item['median_ratio']):>13} {item['pair_count']:>6}"
+        )
+    for name, item in measures.items():
+        if item["old_p95"] is not None and item["new_p95"] is not None:
+            lines.append(f"  {name}: 95th percentile old {_number(item['old_p95'])}, new {_number(item['new_p95'])}")
+    for name, item in measures.items():
+        if item["zero_old_cases"]:
+            count = len(item["zero_old_cases"])
+            lines.append(f"  {name}: the ratio leaves out {count} pair{'s' if count > 1 else ''} with an old value of 0")
+    left_out: dict[tuple[tuple[str, str], ...], list[str]] = {}
+    for name, item in measures.items():
+        left_out.setdefault(tuple((case["reason"], case["case_id"]) for case in item["excluded"]), []).append(name)
+    for excluded, names in left_out.items():
+        if excluded:
+            lines.append(f"  cases left out of {', '.join(names)}:")
+            for reason in sorted({reason for reason, _case in excluded}):
+                lines.append(f"    {reason}: {', '.join(case for found, case in excluded if found == reason)}")
+    lines.append("  steps, one for each model_output event:")
+    for side, about in measured["versions"].items():
+        over = [item["case"] for item in measured["runs"] if item["side"] == side and item["state"] == StepState.OVER]
+        limit = "no limit" if about["max_steps"] is None else f"limit {about['max_steps']}"
+        unknown = about["states"].get(StepState.UNKNOWN.value, 0)
+        lines.append(
+            f"    {side} {about['version']}: {limit}, {len(over)} of {about['runs']} runs OVER"
+            + (f" ({', '.join(over)})" if over else "") + (f", {unknown} UNKNOWN" if unknown else "")
+        )
+    if measured["different_limits"]:
+        lines.append("    The two versions have different step limits.")
+    return lines
+
+
 def result_lines(result: dict[str, Any]) -> list[str]:
     decision, stopped = result["decision"], result["stopped"]
     lines = [""]
@@ -308,6 +405,8 @@ def result_lines(result: dict[str, Any]) -> list[str]:
             for limitation in limitations:
                 lines += [f"    - {line}" for line in _shown(str(limitation))]
     lines += [f"PROBLEM: {problem}" for problem in result["problems"]]
+    if result.get("performance"):
+        lines += _performance_lines(result["performance"])
 
     lines += ["", f"  {'case':<34} {'version':<20} " + " ".join(f"{name:<17}" for name in LISTED_METRICS)]
     for row in result["rows"]:

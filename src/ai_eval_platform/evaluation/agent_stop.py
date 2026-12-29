@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
@@ -30,18 +30,30 @@ class AgentStop:
     responsibility: Responsibility
 
 
-def claimed_stop_code_of(error: BaseException | None) -> ClaimedStopCode | None:
+def _causes(error: BaseException | None) -> Iterator[BaseException]:
     seen: set[int] = set()
 
     while error is not None and id(error) not in seen:
-        code = getattr(error, "claimed_stop_code", None)
-
-        if isinstance(code, ClaimedStopCode):
-            return code
+        yield error
         seen.add(id(error))
         error = error.__cause__
 
+
+def claimed_stop_code_of(error: BaseException | None) -> ClaimedStopCode | None:
+    for cause in _causes(error):
+        code = getattr(cause, "claimed_stop_code", None)
+
+        if isinstance(code, ClaimedStopCode):
+            return code
+
     return None
+
+
+def never_repeated(error: BaseException | None) -> bool:
+    return claimed_stop_code_of(error) is not None or any(
+        getattr(cause, "stop_reason", None) is StopReason.STEP_LIMIT
+        for cause in _causes(error)
+    )
 
 
 def _type(event: Any) -> Any:
@@ -166,4 +178,5 @@ __all__ = [
     "Responsibility",
     "agent_stop",
     "claimed_stop_code_of",
+    "never_repeated",
 ]
