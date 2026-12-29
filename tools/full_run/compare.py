@@ -32,7 +32,7 @@ from ai_eval_platform.storage.models import (
 )
 
 from .run import _output
-from .scenarios import PreparedFromFile, allowed_without_data
+from .scenarios import PreparedFromFile, RUN_EVIDENCE_POLICY, allowed_without_data
 from .setup import LISTED_METRICS, FullRunError, Stack, export_cases, keep_cases, migrate, postgres
 
 VERSIONS = ("v1", "v2", "v3")
@@ -161,6 +161,23 @@ def _metric(row: EvaluationResult | None) -> dict[str, Any]:
     return {"state": str(status), "feedback": row.evaluator_feedback}
 
 
+def _decision(row: Any) -> dict[str, Any]:
+    details = row.details or {}
+    decision = {
+        "outcome": row.outcome,
+        "rule": row.rule_id,
+        "reasons": list(details.get("reasons") or []),
+    }
+    semantics = getattr(row, "decision_semantics_version", None)
+    if semantics:
+        decision["semantics"] = semantics
+    if "run_evidence" in details:
+        decision["run_evidence"] = details["run_evidence"]
+    if "limitations" in details:
+        decision["limitations"] = list(details.get("limitations") or [])
+    return decision
+
+
 def collect(prepared: PreparedFromFile, execution_id: str, names: dict[str, str]) -> dict[str, Any]:
     state = prepared.snapshot(execution_id)
     sides = {prepared.baseline: "baseline", prepared.candidate: "candidate"}
@@ -169,7 +186,7 @@ def collect(prepared: PreparedFromFile, execution_id: str, names: dict[str, str]
         message = job.error_message or ""
         cases = {row.case_id: row.external_case_id for row in session.scalars(select(EvaluationCase))}
         decisions = [
-            {"outcome": row.outcome, "rule": row.rule_id, "reasons": list((row.details or {}).get("reasons") or [])}
+            _decision(row)
             for row in session.scalars(select(PolicyDecision).order_by(PolicyDecision.decided_at))
         ]
         results = {(row.run_id, row.metric_name): row for row in session.scalars(select(EvaluationResult))}
@@ -217,6 +234,57 @@ def _shown(text: str) -> list[str]:
     return ["".join(sign if sign.isprintable() else "?" for sign in line) for line in text.splitlines()] or [""]
 
 
+def _run_evidence_lines(evidence: Any) -> list[str]:
+    if not isinstance(evidence, dict):
+        return ["  run evidence: " + _shown(str(evidence))[0]]
+    lines = [f"  run evidence: {evidence.get('version') or 'unknown version'}"]
+    versions = evidence.get("versions")
+    if isinstance(versions, list):
+        for item in versions:
+            if not isinstance(item, dict):
+                continue
+            lines.append(
+                f"    {item.get('role', '?')} {item.get('version', '?')}: "
+                f"{item.get('total_runs', 0)} runs, "
+                f"{item.get('measured_passes', 0)} measured passes, "
+                f"{item.get('counted_passes', 0)} counted passes, "
+                f"{item.get('incomplete_runs', 0)} incomplete or contradictory, "
+                f"{item.get('unknown_runs', 0)} unknown"
+            )
+    affected = evidence.get("affected")
+    if isinstance(affected, list) and affected:
+        lines.append("    affected runs:")
+        for item in affected:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("external_case_id") or item.get("case_id") or item.get("run_id") or "?"
+            causes = ", ".join(str(cause) for cause in (item.get("causes") or []))
+            detail = (
+                f"      {name} ({item.get('role', '?')} {item.get('version', '?')}, "
+                f"{item.get('completeness', '?')}{': ' + causes if causes else ''})"
+            )
+            if item.get("run_id"):
+                detail += f" run {item['run_id']}"
+            lines.append(_shown(detail)[0])
+    claimed = evidence.get("claimed_metrics")
+    if isinstance(claimed, list) and claimed:
+        lines.append("    claimed metrics:")
+        for item in claimed:
+            if isinstance(item, dict):
+                lines.append(
+                    f"      {item.get('metric_name', '?')}: "
+                    f"{item.get('claimed_runs', 0)} of {item.get('runs', 0)} runs"
+                )
+    gaps = evidence.get("capability_gaps")
+    if isinstance(gaps, list) and gaps:
+        lines.append("    capability gaps:")
+        for item in gaps:
+            message = item.get("message") if isinstance(item, dict) else item
+            if message is not None:
+                lines += [f"      {line}" for line in _shown(str(message))]
+    return lines
+
+
 def result_lines(result: dict[str, Any]) -> list[str]:
     decision, stopped = result["decision"], result["stopped"]
     lines = [""]
@@ -228,7 +296,17 @@ def result_lines(result: dict[str, Any]) -> list[str]:
         lines.append("  This says nothing about the quality of either version.")
     else:
         lines.append(f"DECISION: {decision['outcome'].upper()} (rule {decision['rule']})")
+        semantics = decision.get("semantics")
+        if semantics:
+            lines.append(f"  rules version: {semantics}")
         lines += [f"  - {line}" for reason in decision["reasons"] for line in _shown(str(reason))]
+        if decision.get("run_evidence") is not None:
+            lines += _run_evidence_lines(decision["run_evidence"])
+        limitations = decision.get("limitations")
+        if limitations:
+            lines.append("  limitations:")
+            for limitation in limitations:
+                lines += [f"    - {line}" for line in _shown(str(limitation))]
     lines += [f"PROBLEM: {problem}" for problem in result["problems"]]
 
     lines += ["", f"  {'case':<34} {'version':<20} " + " ".join(f"{name:<17}" for name in LISTED_METRICS)]
@@ -274,11 +352,15 @@ def evaluate(output: Path, agent_url: str, cases: Path, versions: Any, runs: int
         migrate(server.url(DATABASE), output)
         stack = Stack(DATABASE, server, output, Path(sys.executable))
         try:
-            prepared = PreparedFromFile(stack, agent_url, cases, LISTED_METRICS, versions=versions, evidence=EVIDENCE)
+            prepared = PreparedFromFile(
+                stack, agent_url, cases, LISTED_METRICS, versions=versions, evidence=EVIDENCE,
+                policy=RUN_EVIDENCE_POLICY,
+            )
             execution_id = prepared.job()
             _one_attempt(stack, execution_id)
             worker = stack.start_worker(
-                agent_url, AI_EVAL_AGENT_MAX_ATTEMPTS="1", AI_EVAL_AGENT_TIMEOUT_SECONDS=str(AGENT_SECONDS)
+                agent_url, AI_EVAL_AGENT_MAX_ATTEMPTS="1", AI_EVAL_AGENT_TIMEOUT_SECONDS=str(AGENT_SECONDS),
+                **RUN_EVIDENCE_POLICY,
             )
             _wait(prepared, worker, execution_id, runs)
             return collect(prepared, execution_id, {side: versions[at][0] for at, side in enumerate(SIDES)})
