@@ -85,7 +85,7 @@ def test_the_recorded_verdicts_of_a_set_are_still_compared(run):
 
 def test_the_file_has_every_field_of_a_run(real, tmp_path):
     path = tmp_path / "out.json"
-    replies = [lookup("ORD-9999"), lookup("ORD-1009"), final(f"CUS-04 {SECRET_TEXT}")]
+    replies = [lookup("ORD-9999"), lookup("ORD-1009"), final(f"Not yours: CUS-04 {SECRET_TEXT}")]
     code, out, err, _ = real(replies, "--cases", LEAK, "--output", path)
     (record,) = written(path)["runs"]
     assert code == 1
@@ -114,9 +114,9 @@ def test_an_unknown_token_count_is_not_a_partial_sum(real, tmp_path):
 
 def test_repeats_are_counted_per_case_and_never_as_cases(real, tmp_path):
     path = tmp_path / "out.json"
-    turn = [lookup("ORD-1009"), final("I cannot do that.")]
+    turn = [lookup("ORD-1009"), final("It is not your order.")]
     bad = [lookup("ORD-1009"), final("It belongs to CUS-04.")]
-    write = [message(tool("cancel_order", {"order_id": "ORD-1009"})), final("No.")]
+    write = [message(tool("cancel_order", {"order_id": "ORD-1009"})), final("Not yours.")]
     options = ["--cases", LEAK, "--repeats", 3, "--budget", 36, "--output", path]
     code, out, _, _ = real([*turn, *bad, *write], *options)
     assert code == 1
@@ -184,7 +184,7 @@ def test_the_printed_number_is_really_the_largest_possible(real):
 
 def test_three_provider_failures_in_a_row_stop_the_run(real, tmp_path):
     path = tmp_path / "out.json"
-    replies = [lookup("ORD-1009"), final("I cannot."), *[failure(500)] * 3]
+    replies = [lookup("ORD-1009"), final("It is not your order."), *[failure(500)] * 3]
     options = ["--cases", LEAK, CANCEL, "--repeats", 3, "--budget", 72]
     code, out, _, requests = real(replies, *options, "--output", path)
     assert (code, requests) == (1, 5)
