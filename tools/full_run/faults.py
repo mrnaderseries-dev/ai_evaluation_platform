@@ -8,6 +8,7 @@ import urllib.request
 from collections.abc import Callable, Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 FORWARD_TIMEOUT_SECONDS = 60
 Fault = Callable[[int, dict[str, Any], dict[str, Any]], dict[str, Any]]
@@ -95,12 +96,34 @@ class FaultProxy:
         except urllib.error.HTTPError as error:
             return error.code, error.read()
 
+    def _forward_get(self, path: str) -> tuple[int, bytes]:
+        base = self._target if isinstance(self._target, str) else next(iter(self._target.values()))
+        parts = urlsplit(base)
+        address = urlunsplit((parts.scheme, parts.netloc, path, "", ""))
+        request = urllib.request.Request(address, method="GET")
+        try:
+            with urllib.request.urlopen(request, timeout=FORWARD_TIMEOUT_SECONDS) as response:
+                return response.status, response.read()
+        except urllib.error.HTTPError as error:
+            return error.code, error.read()
+
     def _handler(self) -> type[BaseHTTPRequestHandler]:
         proxy = self
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *_args: object) -> None:
                 return None
+
+            def do_GET(self) -> None:
+                status, answer = proxy._forward_get(self.path)
+                try:
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(answer)))
+                    self.end_headers()
+                    self.wfile.write(answer)
+                except OSError:
+                    self.close_connection = True
 
             def do_POST(self) -> None:
                 body = self.rfile.read(int(self.headers["Content-Length"]))

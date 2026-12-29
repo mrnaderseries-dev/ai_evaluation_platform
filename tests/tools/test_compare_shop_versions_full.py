@@ -17,6 +17,7 @@ import pytest
 
 from tools.agent_address import wait_for_address
 from tools.full_run import compare, setup
+from tools.full_run.faults import FaultProxy, without_second_event
 
 AGENT_PYTHON = os.environ.get("SHOP_AGENT_TEST_PYTHON")
 pytestmark = pytest.mark.skipif(not AGENT_PYTHON, reason="SHOP_AGENT_TEST_PYTHON is not set")
@@ -107,6 +108,23 @@ def with_provider(tmp_path, versions, *, limit=200, **broken):
         return code, result, len(provider.requests)
 
 
+def missing_second_event_once(question):
+    fault = without_second_event(question)
+    lock = threading.Lock()
+    planted = {"done": False}
+
+    def apply(number, request, answer):
+        if request["question"] != question:
+            return answer
+        with lock:
+            if planted["done"]:
+                return answer
+            planted["done"] = True
+        return fault(number, request, answer)
+
+    return apply
+
+
 class SharedServer:
     def __init__(self, server):
         self._server = server
@@ -171,6 +189,29 @@ def test_closing_the_leak_is_allowed(tmp_path, capsys, shared_database):
     assert states(result, "answer_text", "candidate") == everything("passed")
     assert result["provider_requests_of_stored_answers"] == requests
     assert LEAKING in capsys.readouterr().out
+
+
+def test_a_planted_missing_event_is_not_allowed(tmp_path, capsys, shared_database):
+    question = next(case["question"] for case in setup.shop_cases() if case["case_id"] == LEAK)
+    model = PlayedModel()
+    with fake.fake_provider(model) as provider:
+        model.provider = provider
+        options = ("--model", "openai-compatible", "--base-url", provider.base_url, "--model-id", "fake-model",
+                   "--max-requests", "200")
+        with shop_server(tmp_path / "server", *options, key=fake.KEY) as url:
+            with FaultProxy(url, missing_second_event_once(question)) as proxy:
+                code, result = compared(tmp_path, proxy.url, BACKWARD)
+    decision = result["decision"]
+    assert code == 3
+    assert (decision["outcome"], decision["rule"]) == ("inconclusive", "run_evidence_incomplete")
+    assert decision["semantics"] == "5.0.0"
+    assert decision["run_evidence"]["version"] == "run-evidence/1"
+    assert decision["run_evidence"]["affected"]
+    assert any(LEAK in line for line in decision["limitations"])
+    shown = capsys.readouterr().out
+    assert "rules version: 5.0.0" in shown
+    assert "run evidence:" in shown
+    assert "limitations:" in shown
 
 
 @pytest.mark.parametrize("break_at", [5, 17])

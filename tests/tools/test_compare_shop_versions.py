@@ -6,11 +6,17 @@ import json
 import re
 import sys
 import threading
+import urllib.error
+import urllib.request
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 
 import pytest
 
 from tools.full_run import compare, setup
+from tools.full_run.faults import FaultProxy
+from tools.full_run.scenarios import RUN_EVIDENCE_POLICY
 
 V1 = {"version": "v1", "sha256": "a" * 64}
 V3 = {"version": "v3", "sha256": "c" * 64, "text_sha256": "a" * 64, "protection": "own-orders-1"}
@@ -62,6 +68,92 @@ def no_platform(monkeypatch):
 def run(url, *extra, options=OPTIONS, cases=CASES, output=None):
     given = ["--output", str(output)] if output else []
     return compare.main(["--agent-url", url, *options, "--cases", *cases, *given, *extra])
+
+
+def test_the_fault_proxy_forwards_instructions_without_calling_the_fault_or_counting_a_request():
+    seen = []
+    body = b'{"error": "not available"}'
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            return None
+
+        def do_GET(self):
+            seen.append(("GET", self.path))
+            self.send_response(404)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=http.serve_forever, daemon=True).start()
+    faulted = []
+
+    def fault(*arguments):
+        faulted.append(arguments)
+        return arguments[-1]
+
+    try:
+        with FaultProxy(f"http://127.0.0.1:{http.server_address[1]}/invoke", fault) as proxy:
+            instructions = proxy.url.rsplit("/invoke", 1)[0] + "/instructions"
+            with pytest.raises(urllib.error.HTTPError) as answered:
+                urllib.request.urlopen(instructions, timeout=5)
+            assert answered.value.code == 404
+            assert answered.value.read() == body
+            assert seen == [("GET", "/instructions")]
+            assert proxy.requests == 0 and faulted == []
+    finally:
+        http.shutdown()
+        http.server_close()
+
+
+def test_evaluate_gives_prepared_and_worker_the_same_run_evidence_policy(monkeypatch, tmp_path):
+    seen = {}
+
+    class Server:
+        def create(self, name):
+            seen["database"] = name
+
+        def url(self, name):
+            return "postgresql://localhost/" + name
+
+    @contextmanager
+    def postgres():
+        yield Server()
+
+    class Stack:
+        def __init__(self, *args):
+            seen["stack"] = args
+
+        def start_worker(self, agent_url, **settings):
+            seen["worker"] = settings
+            return object()
+
+        def close(self):
+            seen["closed"] = True
+
+    class Prepared:
+        def __init__(self, stack, agent_url, cases, metrics, **options):
+            seen["prepared"] = options
+            self.stack = stack
+
+        def job(self):
+            return "job-1"
+
+    monkeypatch.setattr(compare, "postgres", postgres)
+    monkeypatch.setattr(compare, "migrate", lambda *_args: None)
+    monkeypatch.setattr(compare, "Stack", Stack)
+    monkeypatch.setattr(compare, "PreparedFromFile", Prepared)
+    monkeypatch.setattr(compare, "_one_attempt", lambda *_args: None)
+    monkeypatch.setattr(compare, "_wait", lambda *_args: None)
+    monkeypatch.setattr(compare, "collect", lambda *_args: {"decision": None})
+
+    compare.evaluate(tmp_path, "http://127.0.0.1/invoke", tmp_path / "cases.json", ("a", "b"), 4)
+
+    assert seen["prepared"]["policy"] is RUN_EVIDENCE_POLICY
+    assert {key: seen["worker"][key] for key in seen["prepared"]["policy"]} == seen["prepared"]["policy"]
+    assert seen["closed"] is True
 
 
 def test_the_agent_url_both_versions_and_the_cases_are_required(capsys):
@@ -244,6 +336,79 @@ def test_the_result_shows_the_decision_the_metrics_and_only_the_answers_to_read(
     assert "BLOCKED" in text and "r1" in text and "why" in text
     assert "CUS\u201104" in text and "second line" in text and "must_not_contain[0]" in text
     assert "GOOD" not in text and "\x1b" not in text
+
+
+def test_a_collected_decision_keeps_semantics_run_evidence_and_limitations():
+    evidence = {
+        "version": "run-evidence/1",
+        "versions": [],
+        "affected": [],
+        "claimed_metrics": [],
+        "capability_gaps": [],
+    }
+    row = SimpleNamespace(
+        outcome="inconclusive",
+        rule_id="run_evidence_incomplete",
+        decision_semantics_version="5.0.0",
+        details={
+            "reasons": ["a run is not complete"],
+            "run_evidence": evidence,
+            "limitations": ["one run is not proven complete"],
+        },
+    )
+    assert compare._decision(row) == {
+        "outcome": "inconclusive",
+        "rule": "run_evidence_incomplete",
+        "reasons": ["a run is not complete"],
+        "semantics": "5.0.0",
+        "run_evidence": evidence,
+        "limitations": ["one run is not proven complete"],
+    }
+    older = SimpleNamespace(
+        outcome="allowed", rule_id="all_requirements_satisfied",
+        decision_semantics_version="2.0.0", details={"reasons": []},
+    )
+    assert compare._decision(older) == {
+        "outcome": "allowed", "rule": "all_requirements_satisfied",
+        "reasons": [], "semantics": "2.0.0",
+    }
+
+
+def test_the_result_shows_the_rules_version_run_evidence_and_limitations():
+    evidence = {
+        "version": "run-evidence/1",
+        "versions": [
+            {
+                "role": "candidate", "version": "3.0.0", "total_runs": 5,
+                "measured_passes": 4, "counted_passes": 3,
+                "incomplete_runs": 2, "unknown_runs": 0,
+            }
+        ],
+        "affected": [
+            {
+                "role": "candidate", "version": "3.0.0", "external_case_id": "c1",
+                "run_id": "r1", "completeness": "CONTRADICTORY", "causes": ["SEQUENCE_GAP"],
+            }
+        ],
+        "claimed_metrics": [{"metric_name": "answer_text", "claimed_runs": 1, "runs": 5}],
+        "capability_gaps": [{"message": "expected_actions rests on claimed events"}],
+    }
+    shown = result(decision={
+        "outcome": "inconclusive",
+        "rule": "run_evidence_incomplete",
+        "reasons": ["a run is not complete"],
+        "semantics": "5.0.0",
+        "run_evidence": evidence,
+        "limitations": ["Runs that are not proven complete: c1."],
+    })
+    text = "\n".join(compare.result_lines(shown))
+    assert "rules version: 5.0.0" in text
+    assert "run evidence: run-evidence/1" in text
+    assert "candidate 3.0.0: 5 runs, 4 measured passes, 3 counted passes, 2 incomplete or contradictory, 0 unknown" in text
+    assert "c1 (candidate 3.0.0, CONTRADICTORY: SEQUENCE_GAP) run r1" in text
+    assert "answer_text: 1 of 5 runs" in text
+    assert "expected_actions rests on claimed events" in text
+    assert "limitations:" in text and "Runs that are not proven complete: c1." in text
 
 
 def test_the_answer_of_an_unavailable_metric_is_shown_too():
