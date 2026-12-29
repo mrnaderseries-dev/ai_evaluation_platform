@@ -51,17 +51,21 @@ invocation fails instead.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import socket
 import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
+from ai_eval_platform.observability.logging import log_event
 from ai_eval_platform.observability.tracing import current_trace_headers
 from ai_eval_platform.schemas.events.lifecycle_events import StopReason
 
+from ..agent_failure import AgentFailure, classify_agent_failure
 from ..errors import EvaluationConfigurationError, EvaluationExecutionError
 from ..plan_executor import (
     AgentAnswer,
@@ -69,6 +73,8 @@ from ..plan_executor import (
     AgentRunContext,
     AgentToolCall,
 )
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_TIMEOUT_SECONDS = 30.0
 DEFAULT_MAX_ATTEMPTS = 3
@@ -399,6 +405,13 @@ def _stop_reason(document: Mapping[str, Any]) -> StopReason | None:
     )
 
 
+@dataclass
+class _Call:
+    attempts: int = 0
+    http_status: int | None = None
+    cause: Exception | None = None
+
+
 class HttpAgentInvoker:
     """``AgentInvoker`` over one JSON POST per question.
 
@@ -487,8 +500,37 @@ class HttpAgentInvoker:
                 "schema_version": run.schema_version,
             }
 
+        call = _Call()
+
+        try:
+            return self._answer(payload, call)
+        except Exception as error:
+            failure = AgentFailure(
+                code=classify_agent_failure(
+                    call.cause or error, http_status=call.http_status
+                ),
+                http_status=call.http_status,
+                attempts=call.attempts,
+            )
+            setattr(error, "agent_failure", failure)
+            log_event(
+                logger,
+                logging.WARNING,
+                "agent call failed",
+                code=failure.code.value,
+                status=failure.http_status,
+                attempt=failure.attempts,
+                max_attempts=self._max_attempts,
+                error_type=type(error).__name__,
+                component="http_invoker",
+            )
+            raise
+
+    # -- internals ------------------------------------------------------
+
+    def _answer(self, payload: Mapping[str, Any], call: _Call) -> AgentAnswer:
         started = self._clock()
-        document = self._post(payload)
+        document = self._post(payload, call)
         latency_ms = max(0, int(round((self._clock() - started) * 1000)))
 
         return AgentAnswer(
@@ -508,8 +550,6 @@ class HttpAgentInvoker:
             ),
         )
 
-    # -- internals ------------------------------------------------------
-
     def _headers(self) -> dict[str, str]:
         headers = {
             "Content-Type": "application/json",
@@ -526,7 +566,7 @@ class HttpAgentInvoker:
 
         return headers
 
-    def _post(self, payload: Mapping[str, Any]) -> Mapping[str, Any]:
+    def _post(self, payload: Mapping[str, Any], call: _Call) -> Mapping[str, Any]:
         request = urllib.request.Request(
             self._url,
             data=json.dumps(payload).encode("utf-8"),
@@ -538,14 +578,18 @@ class HttpAgentInvoker:
 
         while True:
             attempt += 1
+            call.attempts = attempt
+            call.http_status = None
 
             try:
                 with urllib.request.urlopen(
                     request,
                     timeout=self._timeout,
                 ) as response:
+                    call.http_status = response.status
                     body = response.read()
             except urllib.error.HTTPError as exc:
+                call.http_status = exc.code
                 body = exc.read() if exc.fp is not None else b""
 
                 if (
@@ -564,6 +608,7 @@ class HttpAgentInvoker:
                 reason = exc.reason
 
                 if isinstance(reason, (TimeoutError, socket.timeout)):
+                    call.cause = exc
                     raise EvaluationExecutionError(
                         "Agent endpoint timed out after "
                         f"{self._timeout:g}s; the request was not retried "
@@ -575,12 +620,14 @@ class HttpAgentInvoker:
                     self._sleep(self._delay(attempt))
                     continue
 
+                call.cause = exc
                 raise EvaluationExecutionError(
                     "Agent endpoint is unreachable after "
                     f"{attempt} attempt(s): {type(reason).__name__}.",
                     stop_reason=StopReason.AGENT_ERROR,
                 ) from None
-            except (TimeoutError, socket.timeout):
+            except (TimeoutError, socket.timeout) as exc:
+                call.cause = exc
                 raise EvaluationExecutionError(
                     "Agent endpoint timed out after "
                     f"{self._timeout:g}s; the request was not retried because "

@@ -1542,7 +1542,7 @@ def _error_without_question(
 
     shown = EvaluationExecutionError(cleaned, stop_reason=stop_reason_for(error))
 
-    for name in ("refusal_code", "refused_event", "refused_by_limit"):
+    for name in ("refusal_code", "refused_event", "refused_by_limit", "agent_failure"):
         if hasattr(error, name):
             setattr(shown, name, getattr(error, name))
 
