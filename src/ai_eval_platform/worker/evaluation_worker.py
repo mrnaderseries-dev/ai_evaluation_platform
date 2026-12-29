@@ -32,7 +32,9 @@ A failed attempt is counted and rescheduled with a delay while
 visible. Retry is at-least-once: a crash after the broker-style side effects
 but before the attempt is recorded can repeat work, which the release service
 makes safe by reusing completed runs and refusing to resume an execution that
-already produced an evidence bundle.
+already produced an evidence bundle. A failure that carries a
+``claimed_stop_code`` of the agent is never repeated: the row is ``failed``
+after that attempt.
 """
 
 from __future__ import annotations
@@ -45,6 +47,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Callable
 
+from ai_eval_platform.evaluation.agent_stop import claimed_stop_code_of
 from ai_eval_platform.evaluation.run_lifecycle import close_lost_runs
 from ai_eval_platform.observability.logging import correlation_scope, log_event
 from ai_eval_platform.observability.metrics import (
@@ -453,7 +456,10 @@ class EvaluationWorker:
             row.lease_owner = None
             row.lease_expires_at = None
 
-            if attempts < int(row.max_attempts or 1):
+            if (
+                attempts < int(row.max_attempts or 1)
+                and claimed_stop_code_of(error) is None
+            ):
                 row.status = JOB_STATUS_RETRY_PENDING
                 row.available_at = self._clock() + timedelta(
                     seconds=self._retry_delay_seconds

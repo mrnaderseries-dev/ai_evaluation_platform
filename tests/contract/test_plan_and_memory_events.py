@@ -151,5 +151,15 @@ def test_the_29_earlier_payloads_are_those_recorded_before_this_phase():
         if kind.value not in VALID
     }
     assert len(schemas) == 29
+    failed = schemas["run_failed"]
+    assert failed["properties"].pop("claimed_stop_code") == {
+        "anyOf": [{"$ref": "#/$defs/ClaimedStopCode"}, {"type": "null"}],
+        "default": None,
+    }
+    assert failed["$defs"].pop("ClaimedStopCode") == {
+        "enum": ["CONTEXT_LIMIT", "INVALID_STEPS", "MODEL_UNAVAILABLE", "TOOL_UNAVAILABLE"],
+        "title": "ClaimedStopCode",
+        "type": "string",
+    }
     digest = hashlib.sha256(json.dumps(schemas, sort_keys=True).encode()).hexdigest()
     assert digest == "f274850fccd24febae5485223895b9343c76222710799624438c24ea8ab43401"

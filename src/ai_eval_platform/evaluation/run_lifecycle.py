@@ -25,6 +25,7 @@ from ai_eval_platform.schemas.events.lifecycle_events import (
 from ai_eval_platform.storage.models import Event, Run
 from ai_eval_platform.storage.repositories import EventRepository
 
+from .agent_stop import claimed_stop_code_of
 from .errors import EvaluationExecutionError
 
 PLATFORM_SYSTEM_ID = "ai-eval-platform"
@@ -198,6 +199,9 @@ def fail_open_run(
 
     if error is not None:
         payload["error_type"] = safe_error_type(error)
+    claimed = claimed_stop_code_of(error)
+    if claimed is not None:
+        payload["claimed_stop_code"] = claimed.value
     if report_last_sequence:
         payload["last_sequence"] = {
             WORKER_PRODUCER: sequence,

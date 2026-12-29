@@ -111,6 +111,16 @@ An external agent returns its own steps in the optional `events` list of its ans
 6. A time outside the window of the request is stored as sent and recorded as a gap.
 7. A reader that feeds a metric, a signal or a decision reads every event of the run. A silent limit is a defect.
 
+### 4.3 The agent could not finish
+
+1. An agent that could not finish may send `claimed_stop_code` in its HTTP answer: `CONTEXT_LIMIT`, `INVALID_STEPS`, `MODEL_UNAVAILABLE` or `TOOL_UNAVAILABLE`. It then sends no `stop_reason`. Any other value, or both fields together, is `INVALID_OUTPUT`. An unknown value also leaves one `EVENT_REFUSED` gap. The gap holds the value as its code only if it matches the pattern for codes; otherwise it holds the fixed code `UNKNOWN_CLAIMED_STOP_CODE` without the value.
+2. The run ends with `run_failed`, `stop_reason` `AGENT_ERROR` and the same `claimed_stop_code`. It has no answer, metric or release result. Its reported steps are kept as for `STEP_LIMIT`. If a step is refused, the code stays and one `EVENT_REFUSED` gap is recorded.
+3. The code is `CLAIMED`, also inside an event written by the worker.
+4. `MODEL_UNAVAILABLE` and `TOOL_UNAVAILABLE` are supported only by an `error` event with `component` `model`, or by a failed `tool_completed`. Its `error_type` or `error_code` is `UNAVAILABLE`, `TIMEOUT` or `RATE_LIMITED`, and no later success of the same model or tool follows. Without this support, responsibility is `UNKNOWN`.
+5. `STEP_LIMIT` is still sent as `stop_reason`. `AGENT_REFUSED` is a result, not an error.
+6. `EMPTY_ANSWER` is found by the platform: the run completed and its text is null or blank. An agent does not report it. It changes no score.
+7. A question is never asked again because its answer was empty or wrong.
+
 ## 5. Event types
 
 Core types are the existing enum, the three lifecycle types above, and four new ones:

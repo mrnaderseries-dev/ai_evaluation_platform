@@ -56,6 +56,13 @@ class StopReason(str, Enum):
     WORKER_LOST = "WORKER_LOST"
 
 
+class ClaimedStopCode(str, Enum):
+    CONTEXT_LIMIT = "CONTEXT_LIMIT"
+    INVALID_STEPS = "INVALID_STEPS"
+    MODEL_UNAVAILABLE = "MODEL_UNAVAILABLE"
+    TOOL_UNAVAILABLE = "TOOL_UNAVAILABLE"
+
+
 COMPLETED_STOP_REASONS = frozenset({StopReason.COMPLETED, StopReason.AGENT_REFUSED})
 FAILED_STOP_REASONS = frozenset(StopReason) - COMPLETED_STOP_REASONS
 
@@ -258,6 +265,7 @@ class RunFailedPayload(_FinalPayload):
     error_type: str | None = Field(
         default=None, max_length=128, pattern=ERROR_TYPE_PATTERN
     )
+    claimed_stop_code: ClaimedStopCode | None = None
 
     @model_validator(mode="after")
     def stop_reason_is_a_failure(self) -> "RunFailedPayload":
@@ -266,6 +274,11 @@ class RunFailedPayload(_FinalPayload):
                 "run_failed takes a stop_reason other than COMPLETED and "
                 "AGENT_REFUSED"
             )
+        if (
+            self.claimed_stop_code is not None
+            and self.stop_reason is not StopReason.AGENT_ERROR
+        ):
+            raise contract_error("claimed_stop_code needs stop_reason AGENT_ERROR")
         return self
 
 
@@ -299,6 +312,7 @@ FINAL_EVENT_TYPES = frozenset({EventType.RUN_COMPLETED.value, EventType.RUN_FAIL
 
 
 __all__ = [
+    "ClaimedStopCode",
     "COMPLETED_STOP_REASONS",
     "ERROR_TYPE_PATTERN",
     "FAILED_STOP_REASONS",

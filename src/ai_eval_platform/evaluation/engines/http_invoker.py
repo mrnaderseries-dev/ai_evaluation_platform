@@ -544,6 +544,7 @@ class HttpAgentInvoker:
             ),
             model_calls=_model_calls(document),
             stop_reason=_stop_reason(document),
+            claimed_stop_code=document.get("claimed_stop_code"),
             events=_events(document),
             reported_lists=frozenset(
                 name for name in COUNTED_LISTS if document.get(name) is not None

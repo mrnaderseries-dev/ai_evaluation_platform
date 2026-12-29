@@ -51,7 +51,7 @@ from ai_eval_platform.schemas.events.common import (
     EvidenceBasis,
     TimeBasis,
 )
-from ai_eval_platform.schemas.events.lifecycle_events import StopReason
+from ai_eval_platform.schemas.events.lifecycle_events import ClaimedStopCode, StopReason
 
 from ai_eval_platform.storage.event_identity import EventIdentityConflictError
 from ai_eval_platform.storage.event_limits import EventLimitExceededError
@@ -77,6 +77,7 @@ from ai_eval_platform.storage.repositories import (
     RunRepository,
 )
 
+from .agent_stop import claimed_stop_code_of
 from .domain import EvaluationStatus
 from .refusals import RefusalCode, refused
 from .errors import EvaluationConfigurationError, EvaluationExecutionError
@@ -142,6 +143,8 @@ from .write_handling import write_handling_refusal
 
 logger = logging.getLogger(__name__)
 
+UNKNOWN_CLAIMED_STOP_CODE = "UNKNOWN_CLAIMED_STOP_CODE"
+
 
 @dataclass(frozen=True)
 class AgentToolCall:
@@ -196,6 +199,7 @@ class AgentAnswer:
     citations: tuple[str, ...] = ()
     model_calls: tuple[AgentModelCall, ...] = ()
     stop_reason: StopReason | None = None
+    claimed_stop_code: Any = None
     events: tuple[Any, ...] | None = None
     reported_lists: frozenset[str] = frozenset()
 
@@ -908,6 +912,7 @@ class EvaluationPlanExecutor:
             )
             answered_at = self._clock()
             answered = True
+            _refuse_claimed_stop(answer, run_id)
             _refuse_unusable_stop_reason(answer)
             self._finish_run(
                 plan=plan,
@@ -930,7 +935,10 @@ class EvaluationPlanExecutor:
 
             if (
                 answered
-                and reason is StopReason.STEP_LIMIT
+                and (
+                    reason is StopReason.STEP_LIMIT
+                    or claimed_stop_code_of(error) is not None
+                )
                 and answer.events is not None
             ):
                 self._close_limited_run(
@@ -941,6 +949,7 @@ class EvaluationPlanExecutor:
                     started_at=started_at,
                     answered_at=answered_at,
                     error=error,
+                    stop_reason=reason,
                     session_factory=session_factory,
                     trace_id=trace_id,
                 )
@@ -1278,6 +1287,7 @@ class EvaluationPlanExecutor:
         started_at: datetime,
         answered_at: datetime,
         error: BaseException,
+        stop_reason: StopReason,
         session_factory,
         trace_id: str | None,
     ) -> None:
@@ -1285,7 +1295,8 @@ class EvaluationPlanExecutor:
         Store the reported steps and close the run as failed in one transaction.
 
         When the steps cannot be stored, that transaction is rolled back and the
-        run is closed without them. The stop reason is STEP_LIMIT either way.
+        run is closed without them. The stop reason and the claimed code stay
+        the same either way.
         """
         producer = agent_producer(plan.agent_id)
         refusal: BaseException | None = None
@@ -1314,7 +1325,7 @@ class EvaluationPlanExecutor:
                 fail_open_run(
                     session,
                     run_id,
-                    stop_reason=StopReason.STEP_LIMIT,
+                    stop_reason=stop_reason,
                     ended_at=self._clock(),
                     error=error,
                     system_id=self._system_id,
@@ -1339,7 +1350,7 @@ class EvaluationPlanExecutor:
             run_id=run_id,
             version_id=version_id,
             error=error,
-            stop_reason=StopReason.STEP_LIMIT,
+            stop_reason=stop_reason,
             session_factory=session_factory,
             trace_id=trace_id,
             refusal=refusal,
@@ -1542,11 +1553,68 @@ def _error_without_question(
 
     shown = EvaluationExecutionError(cleaned, stop_reason=stop_reason_for(error))
 
-    for name in ("refusal_code", "refused_event", "refused_by_limit", "agent_failure"):
+    for name in (
+        "refusal_code",
+        "refused_event",
+        "refused_by_limit",
+        "agent_failure",
+        "claimed_stop_code",
+    ):
         if hasattr(error, name):
             setattr(shown, name, getattr(error, name))
 
     return shown
+
+
+def _unknown_claim_gap(value: Any, run_id: str) -> GapOccurrence:
+    def gap(code: str) -> GapOccurrence:
+        return GapOccurrence(
+            kind=GapKind.EVENT_REFUSED,
+            code=code,
+            stage=STAGE_AGENT_OUTPUT,
+            source_key=raw_sha256(f"{run_id}:claimed_stop_code".encode("utf-8")),
+        )
+
+    if isinstance(value, str):
+        try:
+            return gap(value)
+        except ValueError:
+            pass
+
+    return gap(UNKNOWN_CLAIMED_STOP_CODE)
+
+
+def _refuse_claimed_stop(answer: "AgentAnswer", run_id: str) -> None:
+    value = answer.claimed_stop_code
+
+    if value is None:
+        return
+
+    try:
+        code = ClaimedStopCode(value)
+    except ValueError:
+        error = EvaluationExecutionError(
+            "The agent sent a 'claimed_stop_code' that the contract does not "
+            "know.",
+            stop_reason=StopReason.INVALID_OUTPUT,
+        )
+        setattr(error, "refused_event", _unknown_claim_gap(value, run_id))
+        raise error from None
+
+    if answer.stop_reason is not None:
+        raise EvaluationExecutionError(
+            "The agent sent 'claimed_stop_code' and 'stop_reason' together; "
+            "only one of them is accepted.",
+            stop_reason=StopReason.INVALID_OUTPUT,
+        )
+
+    error = EvaluationExecutionError(
+        f"The agent reported that it could not finish ({code.value}); the run "
+        "has no usable result.",
+        stop_reason=StopReason.AGENT_ERROR,
+    )
+    setattr(error, "claimed_stop_code", code)
+    raise error
 
 
 def _refuse_unusable_stop_reason(answer: "AgentAnswer") -> None:
