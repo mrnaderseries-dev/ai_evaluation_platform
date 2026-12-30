@@ -23,6 +23,7 @@ from ai_eval_platform.schemas.events.lifecycle_events import (
     StopReason,
 )
 from ai_eval_platform.storage.agent_call_attempts import close_lost_attempts
+from ai_eval_platform.storage.coverage_gaps import record_failed_call
 from ai_eval_platform.storage.models import Event, Run
 from ai_eval_platform.storage.repositories import EventRepository
 
@@ -278,6 +279,7 @@ def _close_lost_run(session: Any, run_id: str, *, now: datetime) -> bool:
 
     if closed:
         close_lost_attempts(session, run_id, found_at=aware(now))
+        record_failed_call(session, session.get(Run, run_id))
     return closed
 
 

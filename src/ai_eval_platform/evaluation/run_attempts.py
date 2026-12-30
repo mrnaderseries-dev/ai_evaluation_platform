@@ -17,12 +17,15 @@ from ai_eval_platform.storage.agent_call_attempts import (
     open_attempt,
     open_first_attempt_of_run,
 )
-from ai_eval_platform.storage.models import PersistedPlanExecution
+from ai_eval_platform.storage.coverage_gaps import record_failed_call
+from ai_eval_platform.storage.models import PersistedPlanExecution, Run
 
 from .agent_failure import (
     AgentFailureCode,
+    AnswerDetail,
     FailedRequest,
     ReachedAgent,
+    answer_detail_of,
     classify_agent_failure,
 )
 from .agent_stop import claimed_stop_code_of
@@ -37,11 +40,15 @@ _CODES_AFTER_AN_ANSWER = {
 }
 
 
-def _failed_result(failed: FailedRequest) -> AttemptResult:
+def _failed_result(
+    failed: FailedRequest, detail: AnswerDetail | None = None
+) -> AttemptResult:
     return AttemptResult(
         failure_code=failed.code,
         http_status=failed.http_status,
         reached_agent=failed.reached_agent,
+        detail_code=None if detail is None else detail.code,
+        detail_field=None if detail is None else detail.field,
     )
 
 
@@ -78,6 +85,7 @@ class RunAttempts:
         self._run_id = run_id
         self._failed: FailedRequest | None = None
         self._failed_at: datetime | None = None
+        self._had_failure = False
         self._answered_at: datetime | None = None
         self._answer_status: int | None = None
 
@@ -93,6 +101,7 @@ class RunAttempts:
 
     def request_failed(self, failed: FailedRequest) -> None:
         self._failed = failed
+        self._had_failure = True
         self._failed_at = self._clock()
 
     def may_repeat(self) -> bool:
@@ -121,7 +130,7 @@ class RunAttempts:
         self._answer_status = http_status
 
     def close_completed(self, session: Any) -> None:
-        self._close(session, self._answered_result(None), self._answered_at)
+        self._close(session, self._answered_result(), self._answered_at)
 
     def close_failed(
         self,
@@ -137,6 +146,10 @@ class RunAttempts:
             self._close(
                 session, self._result_of(error, stop_reason), self._answered_at or ended_at
             )
+
+    def report_failure(self, session: Any, run: Run) -> None:
+        if self._had_failure:
+            record_failed_call(session, run)
 
     def _store_repeat(self, session: Any) -> bool:
         _hold_execution(session, self._execution_id)
@@ -158,21 +171,27 @@ class RunAttempts:
 
     def _result_of(self, error: BaseException, stop_reason: StopReason) -> AttemptResult:
         if stop_reason is StopReason.STEP_LIMIT or claimed_stop_code_of(error) is not None:
-            return self._answered_result(None)
+            return self._answered_result()
         if self._answered_at is not None:
             return self._answered_result(
-                _CODES_AFTER_AN_ANSWER.get(stop_reason, AgentFailureCode.UNKNOWN.value)
+                _CODES_AFTER_AN_ANSWER.get(stop_reason, AgentFailureCode.UNKNOWN.value),
+                answer_detail_of(error),
             )
-        return _failed_result(_failed_request_of(error))
+        return _failed_result(_failed_request_of(error), answer_detail_of(error))
 
-    def _answered_result(self, failure_code: str | None) -> AttemptResult:
+    def _answered_result(
+        self, failure_code: str | None = None, detail: AnswerDetail | None = None
+    ) -> AttemptResult:
         return AttemptResult(
             failure_code=failure_code,
             http_status=self._answer_status,
             reached_agent=ReachedAgent.YES,
+            detail_code=None if detail is None else detail.code,
+            detail_field=None if detail is None else detail.field,
         )
 
     def _close(self, session: Any, result: AttemptResult, ended_at: datetime) -> None:
+        self._had_failure = self._had_failure or result.failure_code is not None
         close_run_attempts(session, self._run_id, result, ended_at=aware(ended_at))
 
 

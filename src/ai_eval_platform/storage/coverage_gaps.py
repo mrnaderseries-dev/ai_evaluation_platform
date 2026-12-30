@@ -24,6 +24,7 @@ from .agent_profiles import AgentProfileRepository
 from .completeness import Completeness
 from .event_identity import payload_model
 from .models import (
+    AgentCallAttempt,
     AgentVersion,
     CoverageGapOccurrence,
     Event,
@@ -417,6 +418,42 @@ def record_undeclared_tool(session: Session, run: Run, event: Event) -> None:
         )
 
 
+def _failed_call(session: Session, run: Run) -> list[GapOccurrence]:
+    refused = session.scalar(
+        select(CoverageGapOccurrence.gap_id)
+        .where(
+            CoverageGapOccurrence.run_id == run.run_id,
+            CoverageGapOccurrence.kind == GapKind.EVENT_REFUSED.value,
+        )
+        .limit(1)
+    )
+    first_code = session.scalar(
+        select(AgentCallAttempt.failure_code)
+        .where(
+            AgentCallAttempt.run_id == run.run_id,
+            AgentCallAttempt.failure_code.is_not(None),
+        )
+        .order_by(AgentCallAttempt.attempt_number)
+        .limit(1)
+    )
+
+    if refused is not None or first_code is None:
+        return []
+
+    return [
+        GapOccurrence(
+            kind=GapKind.AGENT_CALL_FAILED,
+            code=first_code,
+            stage=STAGE_EXECUTION,
+            source_key=raw_sha256(str(run.run_id).encode("utf-8")),
+        )
+    ]
+
+
+def record_failed_call(session: Session, run: Run) -> None:
+    _record_in_savepoint(session, run, lambda: _failed_call(session, run))
+
+
 def raw_sha256(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
@@ -572,6 +609,7 @@ __all__ = [
     "gaps_of_run",
     "raw_sha256",
     "record_evaluation_refusal",
+    "record_failed_call",
     "record_undeclared_tool",
     "record_with_run",
 ]

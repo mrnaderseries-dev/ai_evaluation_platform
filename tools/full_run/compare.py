@@ -27,6 +27,7 @@ from sqlalchemy import select
 from ai_eval_platform.evaluation.run_performance import compare_versions, measure_run
 from ai_eval_platform.evaluation.step_limit import StepState, check_steps
 from ai_eval_platform.policy.engine import MIN_RELEASE_CASES
+from ai_eval_platform.storage.agent_call_numbers import CallNumbers, call_numbers
 from ai_eval_platform.storage.agent_profiles import AgentProfileRepository
 from ai_eval_platform.storage.models import (
     EvaluationCase,
@@ -52,6 +53,7 @@ EVIDENCE = "docs/reports/shop_agent_v3.md"
 SIDES = ("baseline", "candidate")
 STEP_LIMIT = "STEP_LIMIT"
 PERFORMANCE_NOTE = "These numbers do not change the decision, and one run per case does not show whether a difference is real."
+AGENT_CALLS_NOTE = "This part does not change the decision."
 STOP_TEXTS = {
     "REQUEST_LIMIT_USED_UP": "The --max-requests limit of the shop agent server is used up. It sent no further request. "
                              "Restarting the server gives a new limit, but not a new daily quota at the provider.",
@@ -215,6 +217,23 @@ def performance(
     }
 
 
+def agent_calls(
+    numbers: Mapping[str, CallNumbers] | None, versions: Mapping[str, str],
+    names: Mapping[str, str], cases: Mapping[str, str],
+) -> dict[str, Any]:
+    found = {}
+    for side, version_id in versions.items():
+        counted = (numbers or {}).get(version_id)
+        found[side] = {"version": names[side], "recorded": counted is not None}
+        if counted is not None:
+            found[side] |= {
+                **asdict(counted),
+                "asked_again_after_an_answer": [cases[case] for case in counted.asked_again_after_an_answer],
+                "not_finished": [cases[case] for case in counted.not_finished],
+            }
+    return {"note": AGENT_CALLS_NOTE, "versions": found}
+
+
 def collect(prepared: PreparedFromFile, execution_id: str, names: dict[str, str]) -> dict[str, Any]:
     state = prepared.snapshot(execution_id)
     sides = {prepared.baseline: "baseline", prepared.candidate: "candidate"}
@@ -257,6 +276,8 @@ def collect(prepared: PreparedFromFile, execution_id: str, names: dict[str, str]
             for version_id, side in sides.items()
         }
         measured = performance(rows, runs, taken, limits)
+        versions = {side: version_id for version_id, side in sides.items()}
+        calls = agent_calls(call_numbers(session, execution_id), versions, names, cases)
     stopped = None
     if not decisions:
         failed = next((row for row in rows if row["stop"]), None)
@@ -272,7 +293,7 @@ def collect(prepared: PreparedFromFile, execution_id: str, names: dict[str, str]
     return {
         "decision": decisions[-1] if decisions else None, "stopped": stopped, "problems": problems, "rows": rows,
         "models": sorted(models), "provider_requests_of_stored_answers": requests, "gaps": state["gaps"],
-        "performance": measured,
+        "performance": measured, "agent_calls": calls,
     }
 
 
@@ -382,6 +403,28 @@ def _performance_lines(measured: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _repeat_text(repeat: dict[str, Any]) -> str:
+    return f"{repeat['count']} {repeat['cause']} after {repeat['after_failure'] or 'no failure'}"
+
+
+def _agent_call_lines(calls: dict[str, Any]) -> list[str]:
+    lines = ["", "REACHING THE AGENT: a wrong answer counts as a success here", f"  {calls['note']}"]
+    for side, item in calls["versions"].items():
+        if not item["recorded"]:
+            lines.append(f"  {side} {item['version']}: not recorded")
+            continue
+        lines.append(
+            f"  {side} {item['version']}: reached at the first attempt {item['first_success']} of {item['asked']} cases, "
+            f"at the last attempt {item['final_success']} of {item['asked']}"
+        )
+        lines.append(f"    repeats: {', '.join(_repeat_text(repeat) for repeat in item['repeats']) or 'none'}")
+        if again := item["asked_again_after_an_answer"]:
+            lines.append(f"    asked again although already answered: {len(again)} ({', '.join(again)})")
+        if still_open := item["not_finished"]:
+            lines.append(f"    not finished, counted as neither: {len(still_open)} ({', '.join(still_open)})")
+    return lines
+
+
 def result_lines(result: dict[str, Any]) -> list[str]:
     decision, stopped = result["decision"], result["stopped"]
     lines = [""]
@@ -407,6 +450,8 @@ def result_lines(result: dict[str, Any]) -> list[str]:
     lines += [f"PROBLEM: {problem}" for problem in result["problems"]]
     if result.get("performance"):
         lines += _performance_lines(result["performance"])
+    if result.get("agent_calls"):
+        lines += _agent_call_lines(result["agent_calls"])
 
     lines += ["", f"  {'case':<34} {'version':<20} " + " ".join(f"{name:<17}" for name in LISTED_METRICS)]
     for row in result["rows"]:
