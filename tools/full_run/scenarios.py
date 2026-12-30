@@ -24,7 +24,21 @@ from ai_eval_platform.storage.models import (
     Run,
 )
 
-from .faults import FaultProxy, HoldOnce, broken_second_event, slow_for, unchanged, without_second_event
+from .faults import (
+    FaultProxy,
+    HoldOnce,
+    broken_second_event,
+    claimed_stop_without_support,
+    connection_closes_mid_answer as close_connection_mid_answer,
+    not_json_body,
+    server_error_once,
+    slow_for,
+    step_limit_then_answer as claim_step_limit_then_answer,
+    unauthorized_for,
+    unchanged,
+    unknown_claimed_stop_code as unknown_claimed_code_fault,
+    without_second_event,
+)
 from .setup import (
     EXPORTED_METRICS,
     EXPORTED_SETS,
@@ -78,12 +92,17 @@ def _count(rows: Any) -> dict[str, int]:
 def snapshot(stack: Stack, api: Any = None, execution_id: str | None = None) -> dict[str, Any]:
     with stack.session() as session:
         jobs = list(session.scalars(select(PersistedPlanExecution).order_by(PersistedPlanExecution.created_at)))
-        reasons = {
-            run_id: payload.get("stop_reason")
-            for run_id, payload in session.execute(
-                select(Event.run_id, Event.payload).where(Event.event_type.in_(("run_completed", "run_failed")))
+        final_events = list(session.execute(
+            select(Event.run_id, Event.event_type, Event.payload).where(
+                Event.event_type.in_(("run_completed", "run_failed"))
             )
-        }
+        ))
+        reasons = {run_id: payload.get("stop_reason") for run_id, _event_type, payload in final_events}
+        claimed = Counter(
+            payload.get("claimed_stop_code")
+            for _run_id, event_type, payload in final_events
+            if event_type == "run_failed" and payload.get("claimed_stop_code") is not None
+        )
         runs = session.execute(select(Run.run_id, Run.status, Run.completeness)).all()
         used = [run_id for job in jobs for run_id in job.evaluation_run_ids or ()]
         state = {
@@ -92,6 +111,7 @@ def snapshot(stack: Stack, api: Any = None, execution_id: str | None = None) -> 
                 for job in jobs
             ],
             "runs": _count((status, reasons.get(run_id, "-"), completeness) for run_id, status, completeness in runs),
+            "claimed_codes": dict(sorted(claimed.items())),
             "evaluation_runs": _count(session.execute(select(EvaluationRun.status)).all()),
             "gaps": _count(session.execute(
                 select(CoverageGapOccurrence.kind, CoverageGapOccurrence.code, CoverageGapOccurrence.stage)
@@ -159,7 +179,7 @@ class Prepared:
             row = session.get(PersistedPlanExecution, execution_id)
             if row.status == "completed":
                 return row.error_type is not None or bool(session.scalar(select(func.count()).select_from(PolicyDecision)))
-            return row.status == "failed" and row.attempt_count >= row.max_attempts
+            return row.status == "failed"
 
     def finished(self, execution_id: str) -> None:
         wait_for("The end of the job", lambda: self.ended(execution_id), seconds=JOB_SECONDS, pause=0.2)
@@ -445,6 +465,137 @@ def event_missing(stack: Stack, report: Report, policy: dict[str, str] | None = 
     report.expect(any(name.startswith("RUN_") for name in state["gaps"]), "no gap names the hole")
 
 
+def _field_missing(runs: int) -> dict[str, int]:
+    return {
+        "FIELD_MISSING requested_model_version storage": runs,
+        "FIELD_MISSING run_settings storage": runs,
+        "FIELD_MISSING tool_versions storage": runs,
+    }
+
+
+def _failed_without_decision(report: Report, state: dict[str, Any], attempts: int) -> None:
+    report.expect(state["decisions"] == [], "a decision exists although the job failed")
+    report.expect(state["api_status"] == "failed", "the API does not report the job as failed")
+    report.expect(
+        [(job["status"], job["attempts"]) for job in state["jobs"]] == [("failed", attempts)],
+        f"the job did not fail after {attempts} attempt(s)",
+    )
+
+
+def _fault_job(stack: Stack, report: Report, fault: Callable[[str], Any]) -> dict[str, Any]:
+    _agent, url = stack.start_agent()
+    question = shop_cases()[FAULT_CASE]["question"]
+    report.notes["fault case"] = shop_cases()[FAULT_CASE]["case_id"]
+    with FaultProxy(url, fault(question)) as proxy:
+        prepared = Prepared(stack, proxy.url)
+        execution_id = prepared.job()
+        stack.start_worker(proxy.url)
+        prepared.finished(execution_id)
+        state = report.states["end"] = prepared.snapshot(execution_id)
+        report.notes["agent requests"] = proxy.requests
+        report.notes["agent requests for the fault case"] = proxy.requests_for(question)
+    return state
+
+
+def http_401_every_call(stack: Stack, report: Report) -> None:
+    state = _fault_job(stack, report, unauthorized_for)
+    _failed_without_decision(report, state, 3)
+    report.expect(report.notes["agent requests"] == 18, "the agent was not asked 18 times")
+    report.expect(report.notes["agent requests for the fault case"] == 3, "the fault case was not asked 3 times")
+    report.expect(
+        state["runs"] == {"completed COMPLETED COMPLETE": 15, "failed AGENT_ERROR COMPLETE": 3},
+        "the runs do not show three AGENT_ERROR failures",
+    )
+    report.expect(state["claimed_codes"] == {}, "a claimed stop code was stored")
+    report.expect(state["gaps"] == _field_missing(18), "the 401 left other gaps")
+
+
+def http_500_once(stack: Stack, report: Report) -> None:
+    state = _fault_job(stack, report, server_error_once)
+    report.expect(report.notes["agent requests"] == 21, "the agent was not asked 21 times")
+    report.expect(report.notes["agent requests for the fault case"] == 3, "the fault case was not asked 3 times")
+    report.expect(
+        [(job["status"], job["attempts"]) for job in state["jobs"]] == [("completed", 0)],
+        "the job did not end after its first attempt",
+    )
+    report.expect(state["runs"] == {"completed COMPLETED COMPLETE": 20}, "not every run is complete")
+    report.expect(state["claimed_codes"] == {}, "a claimed stop code was stored")
+    report.expect(state["gaps"] == _field_missing(20), "the repaired 500 left other gaps")
+    report.expect(
+        [(item["outcome"], item["rule"]) for item in state["decisions"]]
+        == [("allowed", "all_requirements_satisfied")],
+        "the repaired 500 was not allowed",
+    )
+    report.expect(state["measured_cases_behind_the_job"] == 20, "not every case was measured")
+    report.expect(state["bad_runs_behind_the_job"] == 0, "a run behind the job is incomplete")
+
+
+def connection_closes_mid_answer(stack: Stack, report: Report) -> None:
+    state = _fault_job(stack, report, close_connection_mid_answer)
+    _failed_without_decision(report, state, 3)
+    report.expect(report.notes["agent requests"] == 18, "the agent was not asked 18 times")
+    report.expect(report.notes["agent requests for the fault case"] == 3, "the fault case was not asked 3 times")
+    report.expect(
+        state["runs"] == {"completed COMPLETED COMPLETE": 15, "failed AGENT_ERROR COMPLETE": 3},
+        "the runs do not show three AGENT_ERROR failures",
+    )
+    report.expect(state["claimed_codes"] == {}, "a claimed stop code was stored")
+    report.expect(state["gaps"] == _field_missing(18), "the connection loss left other gaps")
+
+
+def body_not_json(stack: Stack, report: Report) -> None:
+    state = _fault_job(stack, report, not_json_body)
+    _failed_without_decision(report, state, 3)
+    report.expect(report.notes["agent requests"] == 18, "the agent was not asked 18 times")
+    report.expect(report.notes["agent requests for the fault case"] == 3, "the fault case was not asked 3 times")
+    report.expect(
+        state["runs"] == {"completed COMPLETED COMPLETE": 15, "failed INVALID_OUTPUT COMPLETE": 3},
+        "the runs do not show three INVALID_OUTPUT failures",
+    )
+    report.expect(state["claimed_codes"] == {}, "a claimed stop code was stored")
+    report.expect(state["gaps"] == _field_missing(18), "the bad body left other gaps")
+
+
+def step_limit_then_answer(stack: Stack, report: Report) -> None:
+    state = _fault_job(stack, report, claim_step_limit_then_answer)
+    _failed_without_decision(report, state, 1)
+    report.expect(report.notes["agent requests"] == 6, "the agent was not asked 6 times")
+    report.expect(report.notes["agent requests for the fault case"] == 1, "the right answer was asked for")
+    report.expect(
+        state["runs"] == {"completed COMPLETED COMPLETE": 5, "failed STEP_LIMIT COMPLETE": 1},
+        "the run does not say STEP_LIMIT",
+    )
+    report.expect(state["claimed_codes"] == {}, "a claimed stop code was stored")
+    report.expect(state["gaps"] == _field_missing(6), "the step limit left other gaps")
+
+
+def claimed_model_unavailable_without_support(stack: Stack, report: Report) -> None:
+    state = _fault_job(stack, report, claimed_stop_without_support)
+    _failed_without_decision(report, state, 1)
+    report.expect(report.notes["agent requests"] == 6, "the agent was not asked 6 times")
+    report.expect(report.notes["agent requests for the fault case"] == 1, "the fault case was asked again")
+    report.expect(
+        state["runs"] == {"completed COMPLETED COMPLETE": 5, "failed AGENT_ERROR COMPLETE": 1},
+        "the run does not show one AGENT_ERROR failure",
+    )
+    report.expect(state["claimed_codes"] == {"MODEL_UNAVAILABLE": 1}, "the claimed code was not stored")
+    report.expect(state["gaps"] == _field_missing(6), "the unsupported claim left other gaps")
+
+
+def unknown_claimed_stop_code(stack: Stack, report: Report) -> None:
+    state = _fault_job(stack, report, unknown_claimed_code_fault)
+    _failed_without_decision(report, state, 3)
+    report.expect(report.notes["agent requests"] == 18, "the agent was not asked 18 times")
+    report.expect(report.notes["agent requests for the fault case"] == 3, "the fault case was not asked 3 times")
+    report.expect(
+        state["runs"] == {"completed COMPLETED COMPLETE": 15, "failed INVALID_OUTPUT COMPLETE": 3},
+        "the runs do not show three INVALID_OUTPUT failures",
+    )
+    report.expect(state["claimed_codes"] == {}, "the unknown claimed code was stored")
+    expected_gaps = {**_field_missing(18), "EVENT_REFUSED OUT_OF_COFFEE agent_output": 3}
+    report.expect(state["gaps"] == expected_gaps, "the unknown claimed code did not leave three gaps")
+
+
 def _the_decision(report: Report) -> dict[str, Any]:
     decisions = report.states["end"]["decisions"]
     report.expect(len(decisions) == 1, "there is not exactly one decision")
@@ -536,6 +687,19 @@ SCENARIOS: dict[str, tuple[str, Callable[[Stack, Report], None]]] = {
     "worker_killed": ("Worker killed while a request was open", worker_killed),
     "events_refused": ("Agent sends an event without its content", events_refused),
     "event_missing": ("Agent leaves out one event", event_missing),
+    "http_401_every_call": ("Agent answers every call with HTTP 401", http_401_every_call),
+    "http_500_once": ("Agent answers HTTP 500 once, then the normal answer", http_500_once),
+    "connection_closes_mid_answer": (
+        "Agent closes the connection in the middle of one answer", connection_closes_mid_answer,
+    ),
+    "body_not_json": ("Agent answers one case with a body that is not JSON", body_not_json),
+    "step_limit_then_answer": (
+        "Agent claims the step limit once, then has the right answer", step_limit_then_answer,
+    ),
+    "claimed_model_unavailable_without_support": (
+        "Agent claims MODEL_UNAVAILABLE without supporting events", claimed_model_unavailable_without_support,
+    ),
+    "unknown_claimed_stop_code": ("Agent claims an unknown stop code", unknown_claimed_stop_code),
     "complete_run_evidence": ("Complete run under decision rules 5.0.0", complete_run_evidence),
     "event_missing_run_evidence": ("Agent leaves out one event, under decision rules 5.0.0", event_missing_run_evidence),
     "own_agent_type": ("Shop agent under its own type, planned from its profile, under 5.0.0", own_agent_type),
