@@ -9,6 +9,7 @@ import threading
 import urllib.error
 import urllib.request
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
@@ -428,6 +429,105 @@ def test_a_provider_error_is_never_shown_as_a_failed_answer():
     text = "\n".join(compare.result_lines(shown))
     assert "NO DECISION" in text and "PROVIDER_ERROR" in text and "HTTP 500" in text
     assert "failed" not in text.lower()
+
+
+START = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+
+def played(calls, seconds, *, tokens=10, final="run_completed"):
+    run = SimpleNamespace(started_at=START, completed_at=START + timedelta(seconds=seconds))
+    payload = {"latency_ms": 500, **({"input_tokens": tokens} if tokens is not None else {})}
+    outputs = [SimpleNamespace(event_type="model_output", payload=payload) for _ in range(calls)]
+    return run, [*outputs, SimpleNamespace(event_type=final, payload={})]
+
+
+def performance(old, new, limits=(8, 8), cases=("c1", "c2")):
+    rows, runs, events = [], {}, {}
+    for side, given in zip(compare.SIDES, (old, new)):
+        for case, item in zip(cases, given):
+            run_id = f"{side}-{case}" if item else None
+            rows.append({"case": case, "side": side, "version": side[0], "run_id": run_id})
+            if item:
+                runs[run_id], events[run_id] = item
+    return compare.performance(rows, runs, events, dict(zip(compare.SIDES, limits)))
+
+
+def shown_with(measured):
+    text = "\n".join(compare.result_lines(result(performance=json.loads(json.dumps(measured)))))
+    return {line.split()[0]: line.split() for line in text.splitlines() if line.split()}, text
+
+
+def test_performance_stands_beside_the_decision_and_changes_nothing_in_it():
+    measured = performance([played(2, 4), played(4, 8)], [played(4, 6), played(4, 12)])
+    lines, text = shown_with(measured)
+
+    assert lines["model_calls"] == ["model_calls", "3", "4", "1.5", "2"]
+    assert lines["total_seconds"] == ["total_seconds", "6", "9", "1.5", "2"]
+    assert measured["measures"]["total_seconds"]["old_p95"] is None and "95th" not in text
+    assert "do not change the decision" in text and "one run per case does not show whether a difference is real" in text
+    assert compare.exit_code(result(performance=measured)) == compare.exit_code(result())
+    without = "\n".join(compare.result_lines(result()))
+    assert all(line in text.splitlines() for line in without.splitlines())
+    assert not re.search(r"better|worse|slower|faster|improve|regress", text, re.I)
+
+
+def test_an_unknown_measure_is_unknown_and_the_left_out_cases_have_a_reason():
+    measured = performance([played(1, 1, tokens=None), played(1, 1)], [played(1, 1, tokens=None), None])
+    lines, text = shown_with(measured)
+
+    assert lines["input_tokens"] == ["input_tokens", "unknown", "unknown", "unknown", "0"]
+    assert lines["tool_calls"] == ["tool_calls", "0", "0", "unknown", "1"]
+    assert "unknown_in_both: c1" in text and "missing_in_new: c2" in text
+    assert "tool_calls: the ratio leaves out 1 pair with an old value of 0" in text
+
+
+def test_the_95th_percentile_is_shown_once_it_is_known():
+    cases = [f"c{at:02}" for at in range(20)]
+    measured = performance([played(1, 2)] * 20, [played(1, 3)] * 20, cases=cases)
+    _lines, text = shown_with(measured)
+    assert re.search(r"total_seconds: 95th percentile old 2, new 3$", text, re.M)
+
+
+def test_the_runs_over_the_limit_are_counted_and_different_limits_are_said():
+    measured = performance([played(9, 1), played(8, 1)], [played(3, 1), played(0, 1)], limits=(8, 2))
+    _lines, text = shown_with(measured)
+
+    assert [(item["side"], item["case"], item["steps"], item["max_steps"], item["state"]) for item in measured["runs"]] == [
+        ("baseline", "c1", 9, 8, "OVER"), ("baseline", "c2", 8, 8, "WITHIN"),
+        ("candidate", "c1", 3, 2, "OVER"), ("candidate", "c2", None, 2, "UNKNOWN"),
+    ]
+    assert "baseline b: limit 8, 1 of 2 runs OVER (c1)" in text
+    assert "candidate c: limit 2, 1 of 2 runs OVER (c1), 1 UNKNOWN" in text
+    assert "The two versions have different step limits." in text
+
+
+def test_the_same_limit_is_not_called_different_and_no_limit_is_named():
+    same = shown_with(performance([played(1, 1)], [played(1, 1)], cases=("c1",)))[1]
+    none = shown_with(performance([played(1, 1)], [played(1, 1)], limits=(None, 8), cases=("c1",)))[1]
+    assert "different step limits" not in same
+    assert "baseline b: no limit" in none and "different step limits" in none
+
+
+def test_a_run_that_stopped_is_left_out_of_the_numbers_but_its_steps_are_still_checked():
+    stopped = played(9, 1, final="run_failed")
+    one = performance([played(4, 8), played(4, 8)], [played(4, 8), stopped])
+    lines, text = shown_with(one)
+
+    assert lines["total_seconds"] == ["total_seconds", "8", "8", "1", "1"]
+    assert "unfinished_in_new: c2" in text
+    assert "1 run did not finish. Its case is left out of the medians, ratios and pairs; its steps are still counted below." in text
+    assert "candidate c: limit 8, 1 of 2 runs OVER (c2)" in text
+
+    two = shown_with(performance([stopped], [stopped], cases=("c1",)))[1]
+    assert "2 runs did not finish. Their cases are left out of the medians, ratios and pairs; their steps are still counted below." in two
+    assert "unfinished_in_both: c1" in two
+
+
+def test_the_total_tokens_are_added_from_input_and_output():
+    run, events = played(2, 1)
+    events[0].payload["output_tokens"] = 5
+    lines, _text = shown_with(performance([(run, events)], [(run, events)], cases=("c1",)))
+    assert lines["total_tokens"] == ["total_tokens", "30", "30", "1", "1"]
 
 
 @pytest.mark.parametrize(("changes", "code"), [

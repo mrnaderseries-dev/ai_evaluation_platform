@@ -36,8 +36,8 @@ at-least-once: a crash after the broker-style side effects
 but before the attempt is recorded can repeat work, which the release service
 makes safe by reusing completed runs and refusing to resume an execution that
 already produced an evidence bundle. A failure that carries a
-``claimed_stop_code`` of the agent is never repeated: the row is ``failed``
-after that attempt.
+``claimed_stop_code`` of the agent or the stop reason ``STEP_LIMIT`` is never
+repeated: the row is ``failed`` after that attempt.
 """
 
 from __future__ import annotations
@@ -63,11 +63,7 @@ from ai_eval_platform.observability.metrics import (
 )
 from ai_eval_platform.observability.tracing import span
 from ai_eval_platform.release.domain import LiveLeaseRefusal
-from ai_eval_platform.release.failed_attempt import (
-    FailedAttempt,
-    counting_failed_attempt,
-    stopped_at_step_limit,
-)
+from ai_eval_platform.release.failed_attempt import FailedAttempt, counting_failed_attempt
 from ai_eval_platform.storage.models import utc_now
 from ai_eval_platform.storage.repositories import (
     JOB_STATUS_COMPLETED,
@@ -378,12 +374,6 @@ class EvaluationWorker:
             heartbeat.stop()
 
         if failure is not None and attempt.committed:
-            if (
-                stopped_at_step_limit(failure)
-                and attempt.attempts < attempt.max_attempts
-                and not heartbeat.failed
-            ):
-                return self._record_failure(execution_id, failure, attempt)
             return self._report_failure(failure, attempt)
 
         if heartbeat.failed:
@@ -473,10 +463,7 @@ class EvaluationWorker:
             if row.status == JOB_STATUS_COMPLETED:
                 return JOB_STATUS_COMPLETED
 
-            if attempt.committed:
-                attempt.schedule(row, error, repeat_step_limit=True)
-            else:
-                attempt.count(row, error, repeat_step_limit=True)
+            attempt.count(row, error)
 
         return self._report_failure(error, attempt)
 

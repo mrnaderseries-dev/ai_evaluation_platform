@@ -292,6 +292,30 @@ def render_markdown_report(report: dict[str, Any]) -> str:
                 f"`{run['completeness']['release_limit']}` | `{stop}` | "
                 f"`{run['payload']['answering_model_named']}` | `{run['visibility']['observed']}` |"
             )
+        claimed_runs = [
+            run for run in report["runs"] if "claimed_stop_code" in run["lifecycle"]
+        ]
+        if claimed_runs:
+            lines.extend(
+                [
+                    "",
+                    "### Claimed Stop Codes",
+                    "",
+                    "| Run ID | Code | Supported By Events |",
+                    "|---|---|---|",
+                ]
+            )
+            for run in claimed_runs:
+                supported = run["lifecycle"]["claimed_stop_supported"]
+                support_text = (
+                    "NOT APPLICABLE"
+                    if supported is None
+                    else ("YES" if supported else "NO")
+                )
+                lines.append(
+                    f"| `{run['run_id']}` | `{run['lifecycle']['claimed_stop_code']}` | "
+                    f"{support_text} |"
+                )
     else:
         lines.append("No valid runs found.")
 

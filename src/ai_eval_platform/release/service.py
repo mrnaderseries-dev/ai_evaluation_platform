@@ -1380,11 +1380,7 @@ class ReleaseEvaluationService:
                         execution.lease_expires_at = None
 
                         if attempt is not None:
-                            attempt.count(
-                                execution,
-                                job_error or error,
-                                repeat_step_limit=False,
-                            )
+                            attempt.count(execution, job_error or error)
                             counted = True
 
                         plan_row = PersistedEvaluationPlanRepository(session).get(

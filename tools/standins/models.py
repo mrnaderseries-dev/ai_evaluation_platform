@@ -7,7 +7,27 @@ from dataclasses import dataclass
 from typing import Any, Mapping
 
 
+MAX_ARGUMENT_DEPTH = 100
+
+
+def refuse_deep_arguments(data: Any) -> None:
+    level = [data] if isinstance(data, (Mapping, list, tuple)) else []
+    depth = 0
+    while level:
+        depth += 1
+        if depth > MAX_ARGUMENT_DEPTH:
+            raise ValueError(f"arguments are nested deeper than {MAX_ARGUMENT_DEPTH} levels")
+        following: dict[int, Any] = {}
+        for container in level:
+            values = container.values() if isinstance(container, Mapping) else container
+            for value in values:
+                if isinstance(value, (Mapping, list, tuple)):
+                    following[id(value)] = value
+        level = list(following.values())
+
+
 def canonical_json(data: Mapping[str, Any]) -> str:
+    refuse_deep_arguments(data)
     return json.dumps(
         dict(data),
         sort_keys=True,

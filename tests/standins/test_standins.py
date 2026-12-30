@@ -17,6 +17,7 @@ from tools.standins import (
     ToolCallRefusedError,
     ToolDeclaration,
 )
+from tools.standins.models import canonical_json
 
 
 def _sha256_canonical(arguments: dict[str, Any]) -> str:
@@ -432,6 +433,42 @@ def test_deeply_nested_argument_records_refusal_and_keeps_order() -> None:
     assert records[0].outcome == "REFUSED_INVALID_ARGUMENTS"
     assert records[0].error_code == "TOOL_CALL_INVALID_ARGUMENTS"
     assert records[1].outcome == "STANDIN_RETURNED"
+
+
+def _nested_levels(levels: int, kind: str) -> dict[str, Any]:
+    current: Any = 1
+    for _ in range(levels - 1):
+        if kind == "dict":
+            current = {"next": current}
+        elif kind == "list":
+            current = [current]
+        else:
+            current = (current,)
+    return {"top": current}
+
+
+@pytest.mark.parametrize("kind", ["dict", "list", "tuple"])
+def test_argument_with_exactly_100_levels_is_accepted(kind: str) -> None:
+    arguments = _nested_levels(100, kind)
+    assert canonical_json(arguments) == json.dumps(arguments, sort_keys=True, separators=(",", ":"))
+
+
+@pytest.mark.parametrize("kind", ["dict", "list", "tuple"])
+def test_argument_with_101_levels_is_refused(kind: str) -> None:
+    with pytest.raises(ValueError):
+        canonical_json(_nested_levels(101, kind))
+
+
+def test_wide_but_flat_argument_is_accepted() -> None:
+    arguments = {f"key_{index:05d}": [index, {"value": index}] for index in range(20000)}
+    assert canonical_json(arguments) == json.dumps(arguments, sort_keys=True, separators=(",", ":"))
+
+
+def test_argument_that_contains_itself_twice_is_refused() -> None:
+    loop: list[Any] = []
+    loop.extend([loop, loop])
+    with pytest.raises(ValueError):
+        canonical_json({"loop": loop})
 
 
 def test_non_string_tool_name_records_undeclared_with_hash_and_keeps_order() -> None:

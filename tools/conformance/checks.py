@@ -3,14 +3,17 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import replace
 import json
+from types import SimpleNamespace
 from typing import Any
 
+from ai_eval_platform.evaluation.agent_stop import agent_stop
 from ai_eval_platform.ingestion.event_validator import (
     EventValidator,
     ValidationCode,
     ValidationFailure,
 )
 from ai_eval_platform.schemas.events.common import AIEvent
+from ai_eval_platform.schemas.events.lifecycle_events import ClaimedStopCode
 from ai_eval_platform.schemas.events.plan_memory_events import (
     MemoryReadPayload,
     MemoryWrittenPayload,
@@ -50,6 +53,7 @@ from .models import (
 )
 
 _ENVELOPE_FIELDS = frozenset(AIEvent.model_fields)
+_CLAIMED_STOP_CODES = frozenset(code.value for code in ClaimedStopCode)
 _DIAGNOSTIC_REQUIRED_FIELDS = (
     "event_id",
     "schema_version",
@@ -537,6 +541,26 @@ def _detect_parent_cycle(run_events: list[ParsedEvent]) -> bool:
     return False
 
 
+def _claimed_stop_supported(
+    run_events: list[ParsedEvent],
+    code: str,
+) -> bool | None:
+    stop = agent_stop(
+        SimpleNamespace(
+            event_id=ev.event_id,
+            event_type=ev.event_type,
+            payload=ev.payload,
+            producer_id=ev.producer_id,
+            sequence_number=ev.sequence_number,
+            parent_event_id=ev.parent_event_id,
+            occurred_at=ev.timestamp,
+        )
+        for ev in run_events
+        if ev.platform_accepted
+    )
+    return stop.supported if stop is not None and stop.code == code else None
+
+
 def _check_lifecycle_for_run(
     run_events: list[ParsedEvent],
     profile: AgentProfile,
@@ -552,6 +576,8 @@ def _check_lifecycle_for_run(
     incomplete = False
     stop_reason: str | None = None
     end_event_type: str | None = None
+    claimed_stop_code: str | None = None
+    claimed_stop_supported: bool | None = None
 
     if len(start_events) == 0:
         issues.add("MISSING_RUN_STARTED")
@@ -603,6 +629,45 @@ def _check_lifecycle_for_run(
                     "lifecycle",
                     end_ev.timestamp_utc,
                 )
+
+        claimed_raw = end_ev.payload.get("claimed_stop_code")
+        if claimed_raw is not None:
+            if end_ev.event_type == "run_completed":
+                issues.add("CLAIMED_STOP_CODE_ON_RUN_COMPLETED")
+                contradictory = True
+                gaps.add(
+                    "RUN_CONTRADICTORY",
+                    "CLAIMED_STOP_CODE_ON_RUN_COMPLETED",
+                    "lifecycle",
+                    end_ev.timestamp_utc,
+                )
+            elif end_ev.event_type == "run_failed" and stop_reason != "AGENT_ERROR":
+                issues.add("CLAIMED_STOP_CODE_WITH_OTHER_STOP_REASON")
+                contradictory = True
+                gaps.add(
+                    "RUN_CONTRADICTORY",
+                    "CLAIMED_STOP_CODE_WITH_OTHER_STOP_REASON",
+                    "lifecycle",
+                    end_ev.timestamp_utc,
+                )
+            elif end_ev.event_type == "run_failed" and stop_reason == "AGENT_ERROR":
+                if (
+                    not isinstance(claimed_raw, str)
+                    or claimed_raw not in _CLAIMED_STOP_CODES
+                ):
+                    issues.add("INVALID_CLAIMED_STOP_CODE")
+                    contradictory = True
+                    gaps.add(
+                        "RUN_CONTRADICTORY",
+                        "INVALID_CLAIMED_STOP_CODE",
+                        "lifecycle",
+                        end_ev.timestamp_utc,
+                    )
+                else:
+                    claimed_stop_code = claimed_raw
+                    claimed_stop_supported = _claimed_stop_supported(
+                        run_events, claimed_raw
+                    )
 
     if len(start_events) == 1 and start_events[0].sequence_number is not None:
         start_ev = start_events[0]
@@ -763,7 +828,11 @@ def _check_lifecycle_for_run(
             gaps.add("RUN_INCOMPLETE", EVENT_LIMIT_CODE, "lifecycle")
 
     unexplained_failure = False
-    if len(end_events) == 1 and end_events[0].event_type == "run_failed" and stop_reason != "AGENT_REFUSED":
+    if (
+        len(end_events) == 1
+        and end_events[0].event_type == "run_failed"
+        and stop_reason != "AGENT_REFUSED"
+    ):
         has_error = any(ev.event_type == "error" for ev in run_events)
         has_failed_tool = any(
             ev.event_type == "tool_completed" and ev.payload.get("success") is False
@@ -778,19 +847,19 @@ def _check_lifecycle_for_run(
                 end_events[0].timestamp_utc,
             )
 
-    return (
-        {
-            "run_started_count": len(start_events),
-            "run_completed_count": len(completed_events),
-            "run_failed_count": len(failed_events),
-            "end_event_type": end_event_type,
-            "stop_reason": stop_reason,
-            "unexplained_failure": unexplained_failure,
-            "issues": sorted(issues),
-        },
-        contradictory,
-        incomplete,
-    )
+    lifecycle = {
+        "run_started_count": len(start_events),
+        "run_completed_count": len(completed_events),
+        "run_failed_count": len(failed_events),
+        "end_event_type": end_event_type,
+        "stop_reason": stop_reason,
+        "unexplained_failure": unexplained_failure,
+        "issues": sorted(issues),
+    }
+    if claimed_stop_code is not None:
+        lifecycle["claimed_stop_code"] = claimed_stop_code
+        lifecycle["claimed_stop_supported"] = claimed_stop_supported
+    return lifecycle, contradictory, incomplete
 
 
 def _check_payload_for_run(

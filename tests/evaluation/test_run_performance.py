@@ -223,6 +223,60 @@ def test_compare_versions_reports_pairs_exclusions_medians_ratio_and_percentiles
     assert result.zero_old_cases == ("zero",)
 
 
+@pytest.mark.parametrize(("tokens", "expected", "without"), [
+    ((10, 5, None), 15, 0),
+    ((10, 5, 99), 15, 0),
+    ((0, 0, None), 0, 0),
+    ((10, None, 40), 40, 1),
+    ((None, 5, 40), 40, 1),
+    ((None, None, 40), 40, 1),
+    ((10, None, None), None, 1),
+    ((None, 5, None), None, 1),
+])
+def test_the_platform_adds_the_tokens_and_uses_a_reported_total_only_when_a_part_is_missing(tokens, expected, without):
+    result = measure_run([model(*tokens)], started_at=at(0), ended_at=at(5))
+
+    assert result.total_tokens == expected
+    assert result.model_outputs_without_tokens == without
+
+
+def test_the_total_is_decided_for_each_model_output():
+    both = measure_run([model(10, 5, 99), model(None, None, 40)], started_at=at(0), ended_at=at(5))
+    one = measure_run([model(10, 5, 99), model(10, None, None)], started_at=at(0), ended_at=at(5))
+
+    assert both.total_tokens == 55
+    assert one.total_tokens is None
+
+
+def run_of(seconds, *others, ended=True):
+    return measure_run([model(), *others], started_at=at(0), ended_at=at(seconds) if ended else None)
+
+
+@pytest.mark.parametrize("stopped", [run_of(1, event("run_failed", stop_reason="STEP_LIMIT")), run_of(1, ended=False)])
+def test_an_unfinished_run_never_enters_a_pair(stopped):
+    done = run_of(10, event("run_completed"))
+    result = compare_versions(
+        {"both": stopped, "done": done, "new": done, "old": stopped, "gone": stopped},
+        {"both": stopped, "done": done, "new": stopped, "old": done, "gone": None},
+    )
+
+    assert stopped.completed is False and done.completed is True
+    for item in result.values():
+        assert item.pair_count == 1
+        assert item.old_median == item.new_median
+        assert [(case.case_id, case.reason) for case in item.excluded] == [
+            ("both", "unfinished_in_both"), ("gone", "missing_in_new"),
+            ("new", "unfinished_in_new"), ("old", "unfinished_in_old"),
+        ]
+
+
+def test_unfinished_is_the_reason_even_when_the_value_is_unknown_too():
+    stopped = measure_run([event("run_failed")], started_at=at(0), ended_at=at(1))
+    result = compare_versions({"c": run_of(5)}, {"c": stopped}, measures=("model_calls",))["model_calls"]
+
+    assert [(case.case_id, case.reason) for case in result.excluded] == [("c", "unfinished_in_new")]
+
+
 def test_compare_versions_reports_a_zero_old_value_as_an_unknown_ratio():
     result = compare_versions(
         {"c": perf(0.0)}, {"c": perf(4.0)}, measures=("total_seconds",)

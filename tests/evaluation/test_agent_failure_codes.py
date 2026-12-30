@@ -8,6 +8,7 @@ import logging
 import socket
 import ssl
 import struct
+import sys
 import threading
 import urllib.error
 from contextlib import contextmanager
@@ -72,7 +73,8 @@ def serving(*answers):
                     connection.sendall(answer[0])
                     stopped.wait(5)
                 elif answer is RESET:
-                    connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("hh", 1, 0))
+                    linger = struct.pack("hh" if sys.platform == "win32" else "ii", 1, 0)
+                    connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
                 else:
                     connection.sendall(answer)
 

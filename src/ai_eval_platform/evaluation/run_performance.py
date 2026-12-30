@@ -36,6 +36,7 @@ class RunPerformance:
     model_seconds: float | None
     tool_seconds: float | None
     other_seconds: float | None
+    completed: bool = True
 
 
 @dataclass(frozen=True)
@@ -77,6 +78,15 @@ def _number(value: Any) -> float | None:
     return number
 
 
+def _token_counts(payload: Mapping[str, Any]) -> dict[str, float | None]:
+    counts = {name: _number(payload.get(name)) for name in _TOKEN_FIELDS}
+    input_tokens, output_tokens = counts["input_tokens"], counts["output_tokens"]
+
+    if input_tokens is not None and output_tokens is not None:
+        counts["total_tokens"] = input_tokens + output_tokens
+    return counts
+
+
 def _total_seconds(started_at: datetime | None, ended_at: datetime | None) -> float | None:
     if not isinstance(started_at, datetime) or not isinstance(ended_at, datetime):
         return None
@@ -97,6 +107,9 @@ def measure_run(
 ) -> RunPerformance:
     stored = list(events)
     total_seconds = _total_seconds(started_at, ended_at)
+    completed = isinstance(ended_at, datetime) and not any(
+        _event_value(event, "event_type") == "run_failed" for event in stored
+    )
     if not stored:
         return RunPerformance(
             model_calls=None,
@@ -109,6 +122,7 @@ def measure_run(
             model_seconds=None,
             tool_seconds=None,
             other_seconds=None,
+            completed=completed,
         )
 
     model_calls = 0
@@ -126,8 +140,7 @@ def measure_run(
             model_calls += 1
             latencies = model_latencies
             has_tokens = True
-            for name in _TOKEN_FIELDS:
-                value = _number(payload.get(name))
+            for name, value in _token_counts(payload).items():
                 if value is None:
                     token_unknown[name] = True
                     has_tokens = False
@@ -195,6 +208,7 @@ def measure_run(
         model_seconds=model_seconds,
         tool_seconds=tool_seconds,
         other_seconds=other_seconds,
+        completed=completed,
     )
 
 
@@ -246,6 +260,15 @@ def compare_versions(
                 continue
             if new_run is None:
                 excluded.append(ExcludedCase(case_id, "missing_in_new"))
+                continue
+            if not old_run.completed and not new_run.completed:
+                excluded.append(ExcludedCase(case_id, "unfinished_in_both"))
+                continue
+            if not old_run.completed:
+                excluded.append(ExcludedCase(case_id, "unfinished_in_old"))
+                continue
+            if not new_run.completed:
+                excluded.append(ExcludedCase(case_id, "unfinished_in_new"))
                 continue
             old_value = _measure_value(old_run, measure)
             new_value = _measure_value(new_run, measure)
