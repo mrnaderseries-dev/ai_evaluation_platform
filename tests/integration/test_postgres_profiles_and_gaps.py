@@ -115,7 +115,7 @@ def test_the_chain_applies_from_empty_and_verifies():
         try:
             runner = MigrationRunner(engine, directory=DEFAULT_MIGRATIONS_DIR)
             applied = runner.upgrade().applied_versions
-            assert (len(applied), applied[0], applied[-1]) == (27, "0000", "0026")
+            assert (len(applied), applied[0], applied[-1]) == (28, "0000", "0027")
             assert runner.verify() == ()
             assert runner.upgrade().applied_versions == ()
         finally:
@@ -166,7 +166,7 @@ def test_an_upgrade_from_0024_keeps_existing_events_as_they_were(tmp_path):
                 before = connection.execute(text(snapshot)).scalars().all()
 
             runner = MigrationRunner(engine, directory=DEFAULT_MIGRATIONS_DIR)
-            assert runner.upgrade().applied_versions == ("0025", "0026")
+            assert runner.upgrade().applied_versions == ("0025", "0026", "0027")
             assert runner.verify() == ()
             with engine.connect() as connection:
                 assert connection.execute(text(snapshot)).scalars().all() == before

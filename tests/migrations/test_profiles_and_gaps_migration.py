@@ -90,8 +90,9 @@ def test_the_sql_and_the_orm_name_the_same_columns_and_nullability():
         assert {column.name: column.nullable for column in table.columns} == declared
 
 
-def test_the_ledger_allows_exactly_the_ten_kinds():
-    assert {kind.value for kind in GapKind} == {
+def test_0025_allows_exactly_the_ten_kinds_that_existed_before_0027():
+    kinds = {kind.value for kind in GapKind} - {"AGENT_CALL_FAILED"}
+    assert kinds == {
         "EVENT_REFUSED",
         "EVENT_UNREGISTERED",
         "FIELD_MISSING",
@@ -103,8 +104,9 @@ def test_the_ledger_allows_exactly_the_ten_kinds():
         "TOOL_UNDECLARED",
         "TOTALS_MISMATCH",
     }
-    for kind in GapKind:
-        assert f"'{kind.value}'" in _sql()
+    for kind in kinds:
+        assert f"'{kind}'" in _sql()
+    assert "AGENT_CALL_FAILED" not in _sql()
 
 
 def test_both_tables_are_append_only_and_tenant_guarded_in_postgresql():
