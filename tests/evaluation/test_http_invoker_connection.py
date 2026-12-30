@@ -5,7 +5,7 @@ from __future__ import annotations
 import socket
 import ssl
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from ipaddress import ip_address
 
@@ -61,8 +61,11 @@ def raw_server(reply, wrap=lambda connection: connection):
     try:
         yield listener.getsockname()[1], seen
     finally:
+        with suppress(OSError):
+            listener.shutdown(socket.SHUT_RDWR)
         listener.close()
         thread.join(5)
+        assert not thread.is_alive(), "the test server thread did not stop"
 
 
 @pytest.fixture()

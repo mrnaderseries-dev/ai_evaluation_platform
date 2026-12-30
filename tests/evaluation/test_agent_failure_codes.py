@@ -11,7 +11,7 @@ import struct
 import sys
 import threading
 import urllib.error
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 
 import pytest
 
@@ -84,8 +84,11 @@ def serving(*answers):
         yield f"http://127.0.0.1:{listener.getsockname()[1]}/", seen
     finally:
         stopped.set()
+        with suppress(OSError):
+            listener.shutdown(socket.SHUT_RDWR)
         listener.close()
         thread.join(5)
+        assert not thread.is_alive(), "the test server thread did not stop"
 
 
 def answer(status: int, body: bytes = b"", *, missing: int = 0, headers: bytes = b"") -> bytes:

@@ -4,7 +4,7 @@ import socket
 import threading
 import urllib.error
 import urllib.request
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 
 import pytest
 from sqlalchemy import select
@@ -142,10 +142,13 @@ def _silent_server():
         yield f"http://127.0.0.1:{listener.getsockname()[1]}/v1"
     finally:
         stop.set()
+        with suppress(OSError):
+            listener.shutdown(socket.SHUT_RDWR)
         thread.join(timeout=2)
         for connection in accepted:
             connection.close()
         listener.close()
+        assert not thread.is_alive(), "the test server thread did not stop"
 
 
 def test_provider_error_from_an_http_failure():
