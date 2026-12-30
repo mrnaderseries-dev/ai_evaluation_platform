@@ -80,6 +80,20 @@ Status: **Built** means the code exists. **Decided** means it does not exist yet
 - **Date:** 2026-12-30.
 - **Status:** decided (H4). Today a claim is only marked `CLAIMED`, with `UNKNOWN` responsibility when no step supports it.
 
+## 11. When a request is sent to the agent again
+
+- **Question:** a request failed. May we send it again, when the agent may have placed an order the first time?
+- **Decision:** a repeat needs a reason to believe that it does no harm.
+  - It never reached the agent: repeat.
+  - It may have reached the agent: repeat only a passing failure (429, 500, 502, 503, a lost connection, a lost worker), and only when the profile shows that repeating is harmless: every tool is `READ`, or its writes go to a stand-in or an isolated copy. If the agent was seen using a tool that the profile does not name, the profile does not count.
+  - 504, a timeout while waiting, any other 4xx, invalid output, a step limit and a claimed stop code: never.
+- **Limit:** 3 requests per question and version, counted together over HTTP repeats, job repeats and lost workers. The job keeps its own limit of 3, and a lost worker counts.
+- **Answered cases:** the first answer is kept and the agent is not asked again. A new job is the way to ask again.
+- **What changed our mind:** two proposals were rejected. Never repeating after a possible contact would end a job of 100 cases for one short 503. Three failures for the whole job would do the same to a long job. Repeating a 429 or 503 for an agent without a profile was also considered; the owner asked for the safest choice, and a gateway may send these codes after the agent has worked.
+- **Limits:** a profile is a declaration of the user, not a proof.
+- **Date:** 2026-12-30.
+- **Status:** decided (H3).
+
 ## Facts that may be quoted
 
 | Fact | Source |

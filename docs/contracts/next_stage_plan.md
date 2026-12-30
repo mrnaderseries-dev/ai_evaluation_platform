@@ -136,6 +136,9 @@ Approved on 2026-12-29:
 Approved on 2026-12-30:
 
 1. The report shows where the reason of a failure comes from, in three levels: `SAID` (only the agent's word), `SAID_WITH_STEPS` (the agent's own reported steps agree) and `OBSERVED` (the platform saw it in the connection or in an experiment of H4). Steps sent by the agent are never shown as proof, and no level improves an outcome. This is part of H4.
+2. H3, when to repeat. A request that never reached the agent may be repeated. One that may have reached it is repeated only after 429, 500, 502, 503, a lost connection or a lost worker, and only when the newest profile shows that a repeat is harmless: all tools are `READ`, or writes go to a stand-in or an isolated copy, and no undeclared tool was seen. 504, a timeout while waiting, any other 4xx, invalid output, a step limit and a claimed stop code are never repeated.
+3. H3, limits. At most 3 requests per execution, version and case, counted together over HTTP repeats, job repeats and lost workers. The job keeps its limit of 3 attempts, and the attempt of a lost worker counts. Reconcile and the change trigger obey the same rules.
+4. H3, answered cases. When a job is repeated, a case with a completed run keeps its first answer and is not asked again. Metrics may be computed again from the stored answer.
 
 Error handler and performance slices: H1 connection codes (done, ec11514), H1b agent codes, H1c step limit and performance shown without changing a decision, H2 a record of every attempt, H3 one safe place for repeats, H4 investigation and its effect on the decision. Points 10 to 12 enter the gate in phase 7, because they need repeats.
 
