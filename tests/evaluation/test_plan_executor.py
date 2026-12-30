@@ -675,7 +675,7 @@ def test_resume_does_not_reuse_a_listed_run_under_a_different_evaluator_set(
     )
 
     assert set(second).isdisjoint(first)
-    assert len(invoker.calls) == calls_after_first * 2
+    assert len(invoker.calls) == calls_after_first
     assert _evaluation_run_count(session_factory) == 4
 
 
@@ -695,7 +695,7 @@ def test_resume_with_no_resumable_run_ids_never_reuses(session_factory, plan):
     )
 
     assert set(second).isdisjoint(first)
-    assert len(invoker.calls) == calls_after_first * 2
+    assert len(invoker.calls) == calls_after_first
     assert _evaluation_run_count(session_factory) == 4
 
 
@@ -750,7 +750,7 @@ def test_resume_never_reuses_a_run_persisted_without_an_evaluator_set_hash(
     )
 
     assert set(second).isdisjoint(first)
-    assert len(invoker.calls) == calls_after_first * 2
+    assert len(invoker.calls) == calls_after_first
 
 
 class UndeclaredStubEvaluator:
@@ -792,7 +792,7 @@ def test_resume_never_reuses_a_run_whose_evaluator_set_is_undeclared(
     )
 
     assert set(second).isdisjoint(first)
-    assert len(invoker.calls) == calls_after_first * 2
+    assert len(invoker.calls) == calls_after_first
 
 
 def test_the_stored_evaluator_set_recomputes_the_evaluator_set_hash(

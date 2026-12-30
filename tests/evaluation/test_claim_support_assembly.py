@@ -206,7 +206,7 @@ def test_a_changed_extractor_version_changes_the_evaluator_set_and_prevents_reus
     )
 
     assert set(second).isdisjoint(first)
-    assert len(invoker.calls) == calls_after_first * 2
+    assert len(invoker.calls) == calls_after_first
     with session_factory() as session:
         hashes = {run.evaluator_set_hash for run in session.scalars(select(EvaluationRun))}
     assert len(hashes) == 2

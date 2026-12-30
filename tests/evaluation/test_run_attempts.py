@@ -65,10 +65,10 @@ def no_ended_run_has_an_open_row(session_factory):
     return found
 
 
-def ask(session_factory, plan, agent, clock=lambda: NOW):
+def ask(session_factory, plan, agent, clock=lambda: NOW, execution_id="exec-1"):
     executor = make_executor(plan, agent, clock)
     try:
-        executor.execute(plan=plan, execution_id="exec-1", session_factory=session_factory)
+        executor.execute(plan=plan, execution_id=execution_id, session_factory=session_factory)
     except BaseException as error:
         return error
     return None
@@ -218,16 +218,16 @@ def test_an_error_during_the_pause_keeps_the_failure_that_was_seen(session_facto
     assert shape(found) == [("FIRST", "SERVICE_UNAVAILABLE", 503, "MAYBE")]
 
 
-def test_a_repeated_job_marks_only_the_cases_that_were_asked_before(session_factory, plan):
+def test_a_repeated_job_marks_only_the_case_that_is_asked_again(session_factory, plan):
     with serving(GOOD, answer(401), GOOD) as (url, seen):
         for _job in range(2):
             ask(session_factory, plan, invoker(url))
     found = no_ended_run_has_an_open_row(session_factory)
-    assert len(found) == len(seen) == 6
+    assert len(found) == len(seen) == 5
     by_case = {}
     for row in sorted(found, key=lambda item: item.attempt_number):
         by_case.setdefault((row.agent_version_id, row.case_id), []).append(row.cause)
-    assert sorted(by_case.values()) == [["FIRST"], ["FIRST"], ["FIRST", "JOB"], ["FIRST", "JOB"]]
+    assert sorted(by_case.values()) == [["FIRST"], ["FIRST"], ["FIRST"], ["FIRST", "JOB"]]
 
 
 class BackwardClock:
@@ -296,10 +296,10 @@ def _counting(session_factory, on_entry=lambda: None):
 
 def test_only_a_repeat_needs_a_transaction_of_its_own(session_factory, plan):
     counts = []
-    for replies in ((GOOD,), (answer(503), answer(503), GOOD)):
+    for execution_id, replies in (("exec-1", (GOOD,)), ("exec-2", (answer(503), answer(503), GOOD))):
         counted, used = _counting(session_factory)
         with serving(*replies) as (url, _seen):
-            assert ask(counted, plan, invoker(url)) is None
+            assert ask(counted, plan, invoker(url), execution_id=execution_id) is None
         counts.append(len(used))
     assert counts[1] - counts[0] == 2
 

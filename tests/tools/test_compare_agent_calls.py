@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import pytest
 
 from ai_eval_platform.storage.agent_call_numbers import CallNumbers, RepeatCount
 from ai_eval_platform.worker.evaluation_worker import EvaluationWorker
@@ -105,3 +107,33 @@ def test_collect_shows_a_real_job_that_stopped_at_its_first_case(new_factory):  
     text = "\n".join(compare.result_lines(compare.collect(prepared, execution_id, NAMES)))
     assert "asked 1 of 10 planned cases, reached at the first attempt 0 of 1, at the last attempt 0 of 1" in text
     assert "not asked, 10 planned cases" in text and "not recorded" not in text
+
+
+def test_a_job_that_was_repeated_shows_its_own_results_and_no_case_asked_after_its_answer(new_factory):  # noqa: F811
+    factory = new_factory()
+    execution_id = _begin(factory)
+    with serving(good, good, answer(401), good) as (url, seen):
+        worker = EvaluationWorker(
+            session_factory=factory, service=trigger(factory, invoker(url), "w"), clock=lambda: now[0]
+        )
+        now = [datetime.now(timezone.utc)]
+        assert worker.run_once().retried == 1
+        now[0] += timedelta(hours=1)
+        assert worker.run_once().completed == 1
+    assert len(seen) == 21
+    stack = SimpleNamespace(session=factory)
+    prepared = SimpleNamespace(
+        stack=stack, baseline=BASELINE_VERSION, candidate=CANDIDATE_VERSION,
+        snapshot=lambda wanted: snapshot(stack, None, wanted),
+    )
+    text = "\n".join(compare.result_lines(compare.collect(prepared, execution_id, NAMES)))
+    assert "1 JOB after AUTH_REJECTED" in text and "asked again although already answered" not in text
+    assert "reached at the first attempt 9 of 10, at the last attempt 10 of 10" in text
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_a_run_that_was_measured_twice_shows_the_result_of_the_job(order):
+    failed, used = (
+        SimpleNamespace(run_id="run", metric_name="citation", evaluation_run_id=name) for name in ("failed", "used")
+    )
+    assert compare._results_of_job([failed, used][::order], ["used"]) == {("run", "citation"): used}

@@ -59,7 +59,7 @@ def test_a_repeated_job_says_job(sqlite_database):
     _url, factory = sqlite_database
     _fail_once(factory, attempts=0)
     assert healthy_worker(factory, "next-worker", _later).run_once().completed == 1
-    assert causes(factory) == expected(3, "JOB")
+    assert causes(factory) == expected(1, "JOB")
 
 
 def test_a_job_continued_by_a_person_says_person(sqlite_database):
@@ -67,7 +67,7 @@ def test_a_job_continued_by_a_person_says_person(sqlite_database):
     _fail_once(factory, attempts=2)
     (result,) = trigger(factory, Invoker(), "operator")._release.reconcile().results
     assert result.action == "resumed"
-    assert causes(factory) == expected(3, "PERSON")
+    assert causes(factory) == expected(1, "PERSON")
 
 
 def a_dead_worker_leaves_one_lost_row(url, factory):
@@ -80,7 +80,7 @@ def a_dead_worker_leaves_one_lost_row(url, factory):
 
     assert healthy_worker(factory, "next-worker", _later).run_once().completed == 1
 
-    assert causes(factory) == expected(2, "RECLAIM")
+    assert causes(factory) == expected(1, "RECLAIM")
     (lost,) = [row for row in rows(factory) if row.failure_code is not None]
     assert (lost.attempt_id, lost.failure_code, lost.reached_agent) == (lost_id, "WORKER_LOST", None)
     with factory() as session:

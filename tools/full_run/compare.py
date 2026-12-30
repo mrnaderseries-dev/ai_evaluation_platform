@@ -16,7 +16,7 @@ import time
 import urllib.error
 import urllib.request
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -235,6 +235,13 @@ def agent_calls(
     return {"note": AGENT_CALLS_NOTE, "versions": found}
 
 
+def _results_of_job(
+    rows: Iterable[EvaluationResult], evaluation_run_ids: Sequence[str],
+) -> dict[tuple[str, str], EvaluationResult]:
+    of_job = sorted(rows, key=lambda row: row.evaluation_run_id in evaluation_run_ids)
+    return {(row.run_id, row.metric_name): row for row in of_job}
+
+
 def collect(prepared: PreparedFromFile, execution_id: str, names: dict[str, str]) -> dict[str, Any]:
     state = prepared.snapshot(execution_id)
     sides = {prepared.baseline: "baseline", prepared.candidate: "candidate"}
@@ -246,7 +253,7 @@ def collect(prepared: PreparedFromFile, execution_id: str, names: dict[str, str]
             _decision(row)
             for row in session.scalars(select(PolicyDecision).order_by(PolicyDecision.decided_at))
         ]
-        results = {(row.run_id, row.metric_name): row for row in session.scalars(select(EvaluationResult))}
+        results = _results_of_job(session.scalars(select(EvaluationResult)), job.evaluation_run_ids or ())
         runs = {row.run_id: row for row in session.scalars(select(Run))}
         asked: dict[tuple[str, str], str] = {}
         stops: dict[str, str] = {}

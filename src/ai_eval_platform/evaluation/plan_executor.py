@@ -82,6 +82,7 @@ from .agent_stop import claimed_stop_code_of
 from .domain import EvaluationStatus
 from .refusals import RefusalCode, refused
 from .errors import EvaluationConfigurationError, EvaluationExecutionError
+from .kept_answers import kept_answers
 from .run_attempts import RunAttempts
 from .run_inputs import (
     RunInputs,
@@ -589,6 +590,9 @@ class EvaluationPlanExecutor:
         completed, but the check is repeated here per (version, dataset) pair: a
         run is reused only when it is *this* pair's completed run, so a resume
         cannot attach an unrelated run to the plan.
+
+        In a pair that is evaluated again, a case that already has an answer in
+        this execution is measured from its stored run and not asked again.
         """
         return self._run(
             plan=plan,
@@ -776,6 +780,14 @@ class EvaluationPlanExecutor:
 
             version_label = _version_label(plan, version_id, agent_version)
             inputs = RunInputs.from_rows(agent_version, dataset_version)
+            kept = kept_answers(
+                session,
+                execution_id=execution_id,
+                agent_id=plan.agent_id,
+                agent_version_id=version_id,
+                dataset_version_id=dataset_version_id,
+                inputs=inputs,
+            )
             ensure_manifests(session, tuple(identity.manifests.values()))
             evaluation_run = EvaluationRunRepository(session).create(
                 EvaluationRun(
@@ -851,7 +863,7 @@ class EvaluationPlanExecutor:
 
         try:
             for case_id, question in case_specs:
-                run_id = self._invoke_and_record(
+                run_id = kept.get(case_id) or self._invoke_and_record(
                     plan=plan,
                     execution_id=execution_id,
                     version_id=version_id,
