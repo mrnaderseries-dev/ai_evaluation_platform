@@ -10,6 +10,7 @@ from sqlalchemy import create_engine
 from ai_eval_platform.evaluation.errors import EvaluationExecutionError
 from ai_eval_platform.migrations import MigrationRunner
 from ai_eval_platform.schemas.events.lifecycle_events import StopReason
+from ai_eval_platform.storage.models import PersistedEvaluationPlan, PersistedPlanExecution
 
 from tests.evaluation.step_support import AGENT, StepAgent, events, execute, gap_rows, healthy, model, runs
 from tests.evaluation.test_run_lifecycle import plan, seeded  # noqa: F401
@@ -29,6 +30,37 @@ def session_factory():
             yield factory
         finally:
             factory.dispose()
+
+
+@pytest.fixture(autouse=True)
+def stored_plan_executions(session_factory):
+    with session_factory() as session:
+        for index in range(3):
+            plan_id = f"step-events-plan-{index}"
+            session.add(
+                PersistedEvaluationPlan(
+                    plan_id=plan_id,
+                    agent_id="agent-1",
+                    agent_type="agentic_rag",
+                    from_agent_version_id="base",
+                    to_agent_version_id="candidate",
+                    change_id=f"step-events-change-{index}",
+                    strategy_name="agentic_rag",
+                    strategy_version="1",
+                    policy_version="policy-1",
+                    content_hash="0" * 64,
+                    plan_payload={},
+                )
+            )
+            session.flush()
+            session.add(
+                PersistedPlanExecution(
+                    execution_id=f"exec-{index}",
+                    plan_id=plan_id,
+                    status="running",
+                    evaluation_run_ids=[],
+                )
+            )
 
 
 def test_children_listed_before_their_parents_are_stored(session_factory, plan):
