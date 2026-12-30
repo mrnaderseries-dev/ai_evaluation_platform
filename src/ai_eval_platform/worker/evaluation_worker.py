@@ -29,7 +29,10 @@ Retries
 -------
 A failed attempt is counted and rescheduled with a delay while
 ``attempt_count < max_attempts``; at the bound the row is ``failed`` and stays
-visible. Retry is at-least-once: a crash after the broker-style side effects
+visible. The release service counts the attempt in the transaction that ends
+it, so a worker that dies afterwards leaves no uncounted ``failed`` row; the
+worker counts only a failure that the service did not record. Retry is
+at-least-once: a crash after the broker-style side effects
 but before the attempt is recorded can repeat work, which the release service
 makes safe by reusing completed runs and refusing to resume an execution that
 already produced an evidence bundle. A failure that carries a
@@ -47,7 +50,6 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Callable
 
-from ai_eval_platform.evaluation.agent_stop import claimed_stop_code_of
 from ai_eval_platform.evaluation.run_lifecycle import close_lost_runs
 from ai_eval_platform.observability.logging import correlation_scope, log_event
 from ai_eval_platform.observability.metrics import (
@@ -61,6 +63,11 @@ from ai_eval_platform.observability.metrics import (
 )
 from ai_eval_platform.observability.tracing import span
 from ai_eval_platform.release.domain import LiveLeaseRefusal
+from ai_eval_platform.release.failed_attempt import (
+    FailedAttempt,
+    counting_failed_attempt,
+    stopped_at_step_limit,
+)
 from ai_eval_platform.storage.models import utc_now
 from ai_eval_platform.storage.repositories import (
     JOB_STATUS_COMPLETED,
@@ -354,15 +361,30 @@ class EvaluationWorker:
             self._lease_renew_seconds,
         )
         failure: Exception | None = None
+        attempt = FailedAttempt(
+            execution_id,
+            clock=self._clock,
+            retry_delay=timedelta(seconds=self._retry_delay_seconds),
+        )
 
         heartbeat.start()
 
         try:
-            self._service.execute(execution_id)
+            with counting_failed_attempt(attempt):
+                self._service.execute(execution_id)
         except Exception as exc:  # one failed job must not end the worker
             failure = exc
         finally:
             heartbeat.stop()
+
+        if failure is not None and attempt.committed:
+            if (
+                stopped_at_step_limit(failure)
+                and attempt.attempts < attempt.max_attempts
+                and not heartbeat.failed
+            ):
+                return self._record_failure(execution_id, failure, attempt)
+            return self._report_failure(failure, attempt)
 
         if heartbeat.failed:
             record_lease_lost("worker")
@@ -384,7 +406,7 @@ class EvaluationWorker:
                 )
                 return "skipped"
 
-            return self._record_failure(execution_id, failure)
+            return self._record_failure(execution_id, failure, attempt)
 
         self._record_completed(execution_id)
         return JOB_STATUS_COMPLETED
@@ -413,7 +435,9 @@ class EvaluationWorker:
                 row.lease_owner = None
                 row.lease_expires_at = None
 
-    def _record_failure(self, execution_id: str, error: BaseException) -> str:
+    def _record_failure(
+        self, execution_id: str, error: BaseException, attempt: FailedAttempt
+    ) -> str:
         expected = self._claim_tokens.get(execution_id)
 
         with self._session_factory() as session:
@@ -449,53 +473,44 @@ class EvaluationWorker:
             if row.status == JOB_STATUS_COMPLETED:
                 return JOB_STATUS_COMPLETED
 
-            attempts = int(row.attempt_count or 0) + 1
-            row.attempt_count = attempts
-            row.error_type = type(error).__name__
-            row.error_message = str(error)[:2000]
-            row.lease_owner = None
-            row.lease_expires_at = None
+            if attempt.committed:
+                attempt.schedule(row, error, repeat_step_limit=True)
+            else:
+                attempt.count(row, error, repeat_step_limit=True)
 
-            if (
-                attempts < int(row.max_attempts or 1)
-                and claimed_stop_code_of(error) is None
-            ):
-                row.status = JOB_STATUS_RETRY_PENDING
-                row.available_at = self._clock() + timedelta(
-                    seconds=self._retry_delay_seconds
-                )
-                record_job_retry()
-                logger.warning(
-                    "Execution %s failed on attempt %s/%s; retrying in %.1fs: %s",
-                    execution_id,
-                    attempts,
-                    row.max_attempts,
-                    self._retry_delay_seconds,
-                    error,
-                )
-                return JOB_STATUS_RETRY_PENDING
+        return self._report_failure(error, attempt)
 
-            row.status = JOB_STATUS_FAILED
-            row.available_at = None
-            row.completed_at = self._clock()
-            record_job_failure(type(error).__name__)
-            log_event(
-                logger,
-                logging.ERROR,
-                "evaluation job failed permanently",
-                execution_id=execution_id,
-                outcome=JOB_STATUS_FAILED,
-                error_type=type(error).__name__,
-                component="worker",
-            )
-            logger.error(
-                "Execution %s failed permanently after %s/%s attempts: %s",
-                execution_id,
-                attempts,
-                row.max_attempts,
+    def _report_failure(self, error: BaseException, attempt: FailedAttempt) -> str:
+        if attempt.status == JOB_STATUS_RETRY_PENDING:
+            record_job_retry()
+            logger.warning(
+                "Execution %s failed on attempt %s/%s; retrying in %.1fs: %s",
+                attempt.execution_id,
+                attempt.attempts,
+                attempt.max_attempts,
+                self._retry_delay_seconds,
                 error,
             )
-            return JOB_STATUS_FAILED
+            return JOB_STATUS_RETRY_PENDING
+
+        record_job_failure(type(error).__name__)
+        log_event(
+            logger,
+            logging.ERROR,
+            "evaluation job failed permanently",
+            execution_id=attempt.execution_id,
+            outcome=JOB_STATUS_FAILED,
+            error_type=type(error).__name__,
+            component="worker",
+        )
+        logger.error(
+            "Execution %s failed permanently after %s/%s attempts: %s",
+            attempt.execution_id,
+            attempt.attempts,
+            attempt.max_attempts,
+            error,
+        )
+        return JOB_STATUS_FAILED
 
 
 def _is_live_lease_refusal(error: BaseException) -> bool:
