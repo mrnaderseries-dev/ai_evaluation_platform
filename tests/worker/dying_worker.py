@@ -22,13 +22,21 @@ class FailingInvoker:
         self.kind = kind
         self.asked = 0
 
-    def invoke(self, **_: Any) -> AgentAnswer:
+    def invoke(self, **request: Any) -> AgentAnswer:
         self.asked += 1
+        if self.kind == "HANG":
+            return self._answer_once_then_hang(request)
         if self.kind == "STEP_LIMIT":
             return AgentAnswer(content="", stop_reason="STEP_LIMIT")
         if self.kind == "CLAIMED":
             return AgentAnswer(content="", claimed_stop_code="MODEL_UNAVAILABLE")
         raise RuntimeError("the agent is broken")
+
+    def _answer_once_then_hang(self, request: dict[str, Any]) -> AgentAnswer:
+        if self.asked > 1:
+            print(READY_LINE, flush=True)
+            time.sleep(600)
+        return Invoker().invoke(**request)
 
 
 def trigger(factory: Any, invoker: Any, owner: str) -> ApiTriggerService:

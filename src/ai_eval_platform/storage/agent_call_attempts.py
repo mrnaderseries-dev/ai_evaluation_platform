@@ -1,14 +1,15 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.orm import Session
 
-from ai_eval_platform.evaluation.agent_failure import AgentFailureCode
+from ai_eval_platform.evaluation.agent_failure import AgentFailureCode, ReachedAgent
 from ai_eval_platform.schemas.events.lifecycle_events import StopReason
 
 from .models import AgentCallAttempt, Run, new_id
@@ -33,12 +34,6 @@ class AttemptCause(StrEnum):
     JOB = "JOB"
     RECLAIM = "RECLAIM"
     PERSON = "PERSON"
-
-
-class ReachedAgent(StrEnum):
-    NO = "NO"
-    MAYBE = "MAYBE"
-    YES = "YES"
 
 
 class DetailCode(StrEnum):
@@ -185,12 +180,46 @@ def open_attempt(
     started_at: datetime,
 ) -> AgentCallAttempt:
     known_cause = _known(cause, _values(AttemptCause), "cause")
+    return _open_next(
+        session, run_id, execution_id, case_id, lambda _number: known_cause, started_at
+    )
+
+
+def open_first_attempt_of_run(
+    session: Session,
+    *,
+    run_id: str,
+    execution_id: str,
+    case_id: str,
+    repeat_cause: AttemptCause,
+    started_at: datetime,
+) -> AgentCallAttempt:
+    known_cause = _known(repeat_cause, _values(AttemptCause), "cause")
+    return _open_next(
+        session,
+        run_id,
+        execution_id,
+        case_id,
+        lambda number: AttemptCause.FIRST.value if number == 1 else known_cause,
+        started_at,
+    )
+
+
+def _open_next(
+    session: Session,
+    run_id: str,
+    execution_id: str,
+    case_id: str,
+    cause_of: Callable[[int], str],
+    started_at: datetime,
+) -> AgentCallAttempt:
     started = _in_utc(started_at)
     session.flush()
     run = _run_with_version(session, run_id)
     key = (execution_id, str(run.agent_version_id), case_id)
 
     for _try in range(MAX_NUMBER_TRIES):
+        number = _next_number(session, *key)
         attempt_id = session.scalar(
             _dialect_insert(session)(AgentCallAttempt)
             .values(
@@ -200,8 +229,8 @@ def open_attempt(
                 case_id=case_id,
                 agent_version_id=run.agent_version_id,
                 run_id=run.run_id,
-                attempt_number=_next_number(session, *key),
-                cause=known_cause,
+                attempt_number=number,
+                cause=cause_of(number),
                 started_at=started,
             )
             .on_conflict_do_nothing(index_elements=NUMBER_KEY)
@@ -227,7 +256,10 @@ def _close_open_rows(
         update(AgentCallAttempt)
         .where(chosen, AgentCallAttempt.ended_at.is_(None))
         .values(
-            ended_at=ended,
+            ended_at=case(
+                (AgentCallAttempt.started_at > ended, AgentCallAttempt.started_at),
+                else_=ended,
+            ),
             failure_code=result.failure_code,
             http_status=result.http_status,
             reached_agent=result.reached_agent,
@@ -255,12 +287,15 @@ def close_attempt(
     return attempt
 
 
+def close_run_attempts(
+    session: Session, run_id: str, result: AttemptResult, *, ended_at: datetime
+) -> int:
+    return _close_open_rows(session, AgentCallAttempt.run_id == run_id, result, ended_at)
+
+
 def close_lost_attempts(session: Session, run_id: str, *, found_at: datetime) -> int:
-    return _close_open_rows(
-        session,
-        AgentCallAttempt.run_id == run_id,
-        AttemptResult(failure_code=WORKER_LOST),
-        found_at,
+    return close_run_attempts(
+        session, run_id, AttemptResult(failure_code=WORKER_LOST), ended_at=found_at
     )
 
 
@@ -298,5 +333,7 @@ __all__ = [
     "attempts_of_execution",
     "close_attempt",
     "close_lost_attempts",
+    "close_run_attempts",
     "open_attempt",
+    "open_first_attempt_of_run",
 ]

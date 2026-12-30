@@ -22,6 +22,7 @@ from ai_eval_platform.schemas.events.lifecycle_events import (
     WORKER_PRODUCER,
     StopReason,
 )
+from ai_eval_platform.storage.agent_call_attempts import close_lost_attempts
 from ai_eval_platform.storage.models import Event, Run
 from ai_eval_platform.storage.repositories import EventRepository
 
@@ -262,14 +263,22 @@ def close_lost_runs(
     return tuple(
         str(run_id)
         for run_id in candidates
-        if fail_open_run(
-            session,
-            str(run_id),
-            stop_reason=StopReason.WORKER_LOST,
-            ended_at=now,
-            report_last_sequence=False,
-        )
+        if _close_lost_run(session, str(run_id), now=now)
     )
+
+
+def _close_lost_run(session: Any, run_id: str, *, now: datetime) -> bool:
+    closed = fail_open_run(
+        session,
+        run_id,
+        stop_reason=StopReason.WORKER_LOST,
+        ended_at=now,
+        report_last_sequence=False,
+    )
+
+    if closed:
+        close_lost_attempts(session, run_id, found_at=aware(now))
+    return closed
 
 
 def run_closed_elsewhere(run_id: str) -> EvaluationExecutionError:

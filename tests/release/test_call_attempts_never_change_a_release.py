@@ -75,7 +75,7 @@ def test_a_decision_and_its_hashes_stay_as_recorded(session_factory, semantics, 
     decided = _other_tables(session_factory)
     assert decided["policy_decisions"] and decided["evidence_bundles"]
     with session_factory() as session:
-        assert session.scalar(select(func.count()).select_from(AgentCallAttempt)) == 120
+        assert session.scalar(select(func.count()).select_from(AgentCallAttempt)) == 180
         run = session.scalar(select(Run).order_by(Run.run_id).limit(1))
         _open(session, run, "case-001", AttemptCause.PERSON)
         assert close_lost_attempts(session, run.run_id, found_at=NOW + timedelta(seconds=9)) == 1

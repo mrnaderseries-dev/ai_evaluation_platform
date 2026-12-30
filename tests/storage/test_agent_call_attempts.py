@@ -24,7 +24,9 @@ from ai_eval_platform.storage.agent_call_attempts import (
     attempts_of_execution,
     close_attempt,
     close_lost_attempts,
+    close_run_attempts,
     open_attempt,
+    open_first_attempt_of_run,
 )
 from ai_eval_platform.storage.models import AgentCallAttempt, Base, Run
 from ai_eval_platform.storage.repositories import EntityNotFoundError
@@ -187,10 +189,33 @@ def test_closing_an_unknown_attempt_is_refused(session):
         close_attempt(session, "no-such-attempt", AttemptResult(), ended_at=later(1))
 
 
-def test_an_end_before_the_start_is_refused(session):
-    attempt = begin(session)
-    with pytest.raises(IntegrityError, match="ck_agent_call_attempts_times"):
-        close_attempt(session, attempt.attempt_id, AttemptResult(), ended_at=later(-1))
+def test_an_end_before_the_start_is_stored_as_the_start(session):
+    closed = close_attempt(session, begin(session).attempt_id, AttemptResult(), ended_at=later(-1))
+    begin(session, "run-2")
+    assert close_lost_attempts(session, "run-2", found_at=later(-1)) == 1
+    session.expire_all()
+    lost = attempts_of_execution(session, "exec-t-1")[-1]
+    assert [row.ended_at.replace(tzinfo=timezone.utc) for row in (closed, lost)] == [START, START]
+
+
+def test_the_first_attempt_of_a_run_is_first_only_when_the_case_was_never_asked(session):
+    causes = [
+        open_first_attempt_of_run(
+            session, run_id=run_id, execution_id="exec-t-1", case_id=f"case-{case}-t-1",
+            repeat_cause=AttemptCause.RECLAIM, started_at=START,
+        ).cause
+        for run_id, case in (("run-1", "a"), ("run-2", "a"), ("run-2", "b"))
+    ]
+    assert causes == ["FIRST", "RECLAIM", "FIRST"]
+
+
+def test_closing_a_run_closes_only_its_open_rows(session):
+    begin(session)
+    other = begin(session, "run-2")
+    result = AttemptResult(failure_code="SERVER_ERROR", http_status=500, reached_agent="MAYBE")
+    assert close_run_attempts(session, "run-1", result, ended_at=later(1)) == 1
+    assert close_run_attempts(session, "run-1", result, ended_at=later(2)) == 0
+    assert other.ended_at is None
 
 
 def test_a_time_without_a_zone_is_refused(session):

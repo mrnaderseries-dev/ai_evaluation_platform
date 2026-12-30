@@ -46,6 +46,7 @@ from ai_eval_platform.evaluation.metric_semantics import (
     value_outside_declared_bounds,
 )
 from ai_eval_platform.evaluation.refusals import RefusalCode, refusal_code_of, refused
+from ai_eval_platform.evaluation.repeat_cause import repeating_because
 from ai_eval_platform.ingestion.outbox import (
     decision_event_topic,
     release_decision_event,
@@ -67,6 +68,7 @@ from ai_eval_platform.policy.engine import (
     rules_content_hash,
     serialize_findings,
 )
+from ai_eval_platform.storage.agent_call_attempts import AttemptCause
 from ai_eval_platform.storage.coverage_gaps import (
     STAGE_EXECUTION,
     record_capability_gaps,
@@ -995,7 +997,8 @@ class ReleaseEvaluationService:
 
         for execution_id, plan_id in observed:
             try:
-                release = self.resume_execution(execution_id)
+                with repeating_because(execution_id, AttemptCause.PERSON):
+                    release = self.resume_execution(execution_id)
             except ReleaseExecutionError as exc:
                 results.append(
                     ReconciledExecution(
