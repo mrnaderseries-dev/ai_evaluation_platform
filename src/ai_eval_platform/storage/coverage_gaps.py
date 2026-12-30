@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
+from ai_eval_platform.evaluation.agent_failure import DetailCode
 from ai_eval_platform.evaluation.refusals import refusal_code_of
 from ai_eval_platform.observability.logging import log_event
 from ai_eval_platform.schemas.events.common import EventType
@@ -418,17 +419,16 @@ def record_undeclared_tool(session: Session, run: Run, event: Event) -> None:
         )
 
 
-def _failed_call(session: Session, run: Run) -> list[GapOccurrence]:
-    refused = session.scalar(
-        select(CoverageGapOccurrence.gap_id)
-        .where(
-            CoverageGapOccurrence.run_id == run.run_id,
-            CoverageGapOccurrence.kind == GapKind.EVENT_REFUSED.value,
-        )
-        .limit(1)
+def _is_refused_event(request: AgentCallAttempt) -> bool:
+    return (
+        request.detail_code == DetailCode.STEP_REFUSED.value
+        or request.detail_field == "claimed_stop_code"
     )
-    first_code = session.scalar(
-        select(AgentCallAttempt.failure_code)
+
+
+def _failed_call(session: Session, run: Run) -> list[GapOccurrence]:
+    first = session.scalar(
+        select(AgentCallAttempt)
         .where(
             AgentCallAttempt.run_id == run.run_id,
             AgentCallAttempt.failure_code.is_not(None),
@@ -437,13 +437,13 @@ def _failed_call(session: Session, run: Run) -> list[GapOccurrence]:
         .limit(1)
     )
 
-    if refused is not None or first_code is None:
+    if first is None or _is_refused_event(first):
         return []
 
     return [
         GapOccurrence(
             kind=GapKind.AGENT_CALL_FAILED,
-            code=first_code,
+            code=str(first.failure_code),
             stage=STAGE_EXECUTION,
             source_key=raw_sha256(str(run.run_id).encode("utf-8")),
         )

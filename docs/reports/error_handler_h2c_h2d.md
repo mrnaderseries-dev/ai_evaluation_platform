@@ -1,49 +1,52 @@
-# Error handler, slices H2c and H2d: what was invalid, and numbers per version
+# Error handler, slices H2c and H2d, with the fixes after review
 
 Date: 2026-12-30. No Git command, no Docker, no real model call, no key read. No migration changed.
 
 ## 1. What was built
 
-- **H2c, detail:** every refused answer is raised with `refused_answer(message, detail_code, detail_field)`. The detail travels on the error into the row. All real refusals fit the existing names. A test fails if the invoker or executor refuses an answer another way.
-- **H2c, ledger:** `record_failed_call` writes at most one `AGENT_CALL_FAILED` per run, in the transaction that ends the run, through the same savepoint as the other gaps. Its code is the first failure stored for the run. Section 8 of the contract is updated.
-- **H2d:** `call_numbers` in `storage/agent_call_numbers.py` returns the numbers per version, or nothing for an execution without rows. `compare` shows them after performance:
+- **H2c:** every refused answer carries `detail_code` and, where one field is the reason, `detail_field`. A run with a failed request has at most one `AGENT_CALL_FAILED` entry, with the code of its first failure.
+- **H2d:** `call_numbers` gives the numbers per version; `compare` shows them after performance:
 
 ```
 REACHING THE AGENT: a wrong answer counts as a success here
   This part does not change the decision.
-  baseline old: not recorded
-  candidate new: reached at the first attempt 95 of 100 cases, at the last attempt 99 of 100
-    repeats: 4 HTTP after SERVICE_UNAVAILABLE, 1 JOB after no failure
-    asked again although already answered: 1 (case-1)
-    not finished, counted as neither: 1 (case-2)
+  baseline old: asked 5 of 100 planned cases, reached at the first attempt 4 of 5, at the last attempt 5 of 5
+    repeats: 1 HTTP after SERVICE_UNAVAILABLE
+  candidate new: not asked, 100 planned cases
 ```
 
-## 2. Choices
+## 2. Fixes after review
 
-1. `DetailCode` moved to `evaluation/agent_failure.py`, so the invoker does not import storage. The old import still works.
-2. An exceeded event limit is also `STEP_REFUSED`, because it leaves an `EVENT_REFUSED` gap with the exact code.
-3. A 503 followed by a refused step leaves only `EVENT_REFUSED`. The 503 is still in the attempt rows.
-4. A 503 followed by a step limit or claimed stop code does leave an entry, because not every request was answered.
-5. A case with any open row counts as neither success, but stays in the denominator.
-6. "Already had an answer" means an earlier request without a failure in a completed run. A step limit is not an answer.
+1. **Unstorable text** is `INVALID_RESPONSE`, `OUT_OF_RANGE`, with the field, checked before anything of the answer is stored:
+
+| Text | NUL | Unpaired surrogate such as `\ud800` |
+|---|---|---|
+| `content` (text column) | refused | refused |
+| resource, model, version, provider, tool name, error code | refused for a tenant | refused (the event contract takes none) |
+| citation, context text, tool arguments, result and error, `events` | refused for a tenant | refused for a tenant |
+| a value that is not stored, such as a citation without a resource | accepted | accepted |
+
+   The tenant matters because the trigger of migration `0014` runs `to_jsonb` on each event of a tenant, and `jsonb` takes neither. Without a tenant the escaped text is stored as before. `NaN` and endless numbers in tool arguments and results are refused too: PostgreSQL never stored them. A surrogate in a typed field inside `events` stays `STEP_REFUSED`.
+2. **Unreadable answers** are `OUT_OF_RANGE`: more than 200 levels or 4300 digits, counted in the text before Python reads it. `MAX_ARGUMENT_DEPTH` (100) exists only in `tools/standins`; it also counts without recursion. 200 leaves room for the levels around the arguments. Arguments sent as JSON text had the same defect and are refused with the field `tool_calls`.
+3. **Database errors:** both engines use `hide_parameters`. That is not enough on PostgreSQL, whose `DETAIL` line repeats the whole row, so only the main message is kept.
+4. **Numbers:** planned cases are shown; "not asked" and "not recorded" are separate.
+5. **Ledger rule:** changed as decided, read from the row of the first failed request. The old test for 503 and then a refused step was changed on purpose. Contract section 8 is updated; section 4.2 names the new limits.
 
 ## 3. Checks
 
-One process at a time, `PYTHONPATH` set to this folder. No tested code changed after its run.
+One process at a time, `PYTHONPATH` set to this folder, after the last code change.
 
 | Check | Result | Label |
 |---|---|---|
-| New H2c tests on the old code | failed: no detail, no entry | Failed first; tests that guard old behaviour passed |
-| New H2d tests before the code | failed: module missing | Failed first |
-| Ledger, invoker, executor, lifecycle, worker, decision hashes 2.0.0 to 5.0.0 | 589 passed, 9 skipped | TESTED AND PASSED on SQLite |
-| New H2c and H2d tests, attempt rows, compare | 264 passed, 14 skipped (the two rows below) | TESTED AND PASSED on SQLite |
-| `tests/integration/test_postgres_failed_calls.py` | 7 skipped | **NOT TESTED** |
-| `test_compare_shop_versions_full.py` (needs the shop agent and Docker) | skipped | **NOT TESTED** |
-| Full suite | not run, laptop limit | **NOT TESTED** |
+| New tests on the old code | 90 failed (14 of them by a mistake in a test helper, now fixed) | Failed first |
+| New tests, invoker, executor, worker, ledger, compare, decision hashes | 932 passed, 64 PostgreSQL cases skipped | TESTED AND PASSED on SQLite |
+| PostgreSQL: 48 new cases in `test_postgres_unusual_answers.py`, 16 older ones | skipped | **NOT TESTED** |
+| Full suite, `test_compare_shop_versions_full.py` | not run | **NOT TESTED** |
 
-## 4. What the design got wrong or leaves open
+The `DETAIL` fix was tested with a real psycopg error object, and the tenant rule with a check that imitates PostgreSQL. Both still need the PostgreSQL run.
 
-1. Section 4 gives `stop_reason` and `claimed_stop_code` only `UNKNOWN_VALUE`. A number there is `WRONG_TYPE`.
-2. Section 6 counts a completed run as first-attempt success. After 503, 200 the run is completed, but attempt 1 failed. The code also requires that the attempt has no failure, as you asked.
-3. A broken HTTP status line is `INVALID_RESPONSE` without a detail: no answer was read, so none was refused.
-4. A lost run that nobody closes (`reconcile`, H3) has no entry yet, and its case shows as not finished.
+## 4. Open
+
+1. An answer with 201 to about 900 levels was accepted before and is now refused.
+2. An answer that is not JSON, and the body of an HTTP error, still put up to 300 characters into the job error and the worker log. This is old behaviour, not a database error, so it was not changed.
+3. A broken HTTP status line is `INVALID_RESPONSE` without a detail. A lost run that nobody closes (H3) has no entry yet.

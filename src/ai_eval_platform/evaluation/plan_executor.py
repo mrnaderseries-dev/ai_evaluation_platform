@@ -107,6 +107,7 @@ from .run_lifecycle import (
     trace_id_from,
     validated_event,
 )
+from .storable_answer import refuse_unstorable_answer, refuse_unstorable_steps
 from .step_events import (
     EVENT_ID_REUSED,
     step_documents,
@@ -888,7 +889,7 @@ class EvaluationPlanExecutor:
         inputs: RunInputs | None = None,
     ) -> str:
         trace_id = trace_id_from(current_trace_headers().get("traceparent"))
-        run_id, started_at, attempts = self._start_run(
+        run_id, started_at, attempts, tenant_id = self._start_run(
             plan=plan,
             execution_id=execution_id,
             version_id=version_id,
@@ -926,6 +927,7 @@ class EvaluationPlanExecutor:
             answered = True
             _refuse_claimed_stop(answer, run_id)
             _refuse_unusable_stop_reason(answer)
+            refuse_unstorable_answer(answer, tenant_owned=tenant_id is not None)
             self._finish_run(
                 plan=plan,
                 run_id=run_id,
@@ -997,7 +999,7 @@ class EvaluationPlanExecutor:
         trace_id: str | None,
         case_id: str,
         inputs: RunInputs | None = None,
-    ) -> tuple[str, datetime, RunAttempts]:
+    ) -> tuple[str, datetime, RunAttempts, str | None]:
         run_id = new_id()
         started_at = self._clock()
         attempts = RunAttempts(
@@ -1057,7 +1059,7 @@ class EvaluationPlanExecutor:
             )
             attempts.open_first(session, started_at=started_at)
 
-        return run_id, started_at, attempts
+        return run_id, started_at, attempts, tenant_id
 
     def _finish_run(
         self,
@@ -1261,6 +1263,8 @@ class EvaluationPlanExecutor:
         except EventContractViolation as exc:
             raise _refused_agent_steps(exc) from None
 
+        refuse_unstorable_steps(documents, tenant_owned=run.tenant_id is not None)
+
         for item in documents:
             _store_reported_step(session, item)
 
@@ -1364,17 +1368,18 @@ class EvaluationPlanExecutor:
                 attempts.close_failed(session, error, stop_reason, ended_at=ended_at)
                 attempts.report_failure(session, run)
             return
-        except EvaluationExecutionError as exc:
-            refusal = exc
         except Exception as exc:
-            log_event(
-                logger,
-                logging.WARNING,
-                "reported steps could not be kept",
-                run_id=run_id,
-                error_type=type(exc).__name__,
-                component="evaluation",
-            )
+            if getattr(exc, "refused_event", None) is not None:
+                refusal = exc
+            else:
+                log_event(
+                    logger,
+                    logging.WARNING,
+                    "reported steps could not be kept",
+                    run_id=run_id,
+                    error_type=type(exc).__name__,
+                    component="evaluation",
+                )
 
         self._fail_run(
             run_id=run_id,

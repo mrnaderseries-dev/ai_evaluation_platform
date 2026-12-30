@@ -110,6 +110,7 @@ An external agent returns its own steps in the optional `events` list of its ans
 5. A tool call and its result have the same parent: the model output that asked for the call. Every call has a new `call_id`.
 6. A time outside the window of the request is stored as sent and recorded as a gap.
 7. A reader that feeds a metric, a signal or a decision reads every event of the run. A silent limit is a defect.
+8. An answer the platform cannot read or store is `INVALID_OUTPUT`: more than 200 nested levels, a whole number with more than 4300 digits, or a NUL or an unpaired surrogate in a text that cannot be stored. Escaped, both can still be stored in the events of a run without a tenant, but never in `content`.
 
 ### 4.3 The agent could not finish
 
@@ -203,7 +204,7 @@ One append-only ledger. It is the input for extending the platform.
 | `UNEXPLAINED_FAILURE` | A failed case whose events do not show where it failed |
 | `TOOL_UNDECLARED` | The run used a tool that the profile does not name |
 | `TOTALS_MISMATCH` | The agent's own list or total differs from its events |
-| `AGENT_CALL_FAILED` | A request to the agent failed. One entry per run at most, with the code of its first failed request, also when a later request succeeded. None beside an `EVENT_REFUSED` of the same run |
+| `AGENT_CALL_FAILED` | A request to the agent failed. One entry per run at most, with the code of its first failed request, also when a later request succeeded. None only when that first failed request is itself the refused step or the refused `claimed_stop_code`; an `EVENT_REFUSED` that came another way does not hide it |
 
 Each entry holds: kind, a stable code, stage, agent version, profile version, adapter version, first and last time seen, count, and resolution. No raw payload, no prompt, no personal data.
 

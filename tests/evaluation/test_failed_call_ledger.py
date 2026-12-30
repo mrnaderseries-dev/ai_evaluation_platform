@@ -7,7 +7,8 @@ import pytest
 from sqlalchemy import select
 
 from ai_eval_platform.evaluation.run_lifecycle import close_lost_runs
-from ai_eval_platform.storage.models import CoverageGapOccurrence
+from ai_eval_platform.storage.coverage_gaps import GapKind, GapOccurrence, record_with_run
+from ai_eval_platform.storage.models import CoverageGapOccurrence, Run
 
 from tests.evaluation.test_agent_failure_codes import answer, serving
 from tests.evaluation.test_http_invoker import invoker
@@ -63,8 +64,33 @@ def test_a_run_whose_requests_were_all_answered_has_no_entry(session_factory, pl
     assert entries(session_factory) == []
 
 
+@pytest.mark.parametrize(("refused", "status"), [
+    (BROKEN, "failed"), (body(content="4", claimed_stop_code="NO_SUCH_CODE"), "failed"),
+    (body(content="", events=[{}], stop_reason="STEP_LIMIT"), "failed"),
+])
+def test_a_failed_request_before_a_refused_event_keeps_its_own_entry(session_factory, plan, refused, status):
+    asked(session_factory, plan, answer(503), refused)
+    (failed,), (event,) = entries(session_factory), entries(session_factory, "EVENT_REFUSED")
+    assert (failed.code, failed.run_id) == ("SERVICE_UNAVAILABLE", event.run_id)
+    assert {run.status for run in runs(session_factory)} == {status}
+
+
+def test_an_event_refused_another_way_hides_no_failed_request(session_factory, plan):
+    def refuse_elsewhere(_request):
+        with session_factory() as session:
+            run = session.scalar(select(Run).where(Run.status == "running"))
+            record_with_run(session, run, [
+                GapOccurrence(kind=GapKind.EVENT_REFUSED, code="PARENT_NOT_FOUND", stage="storage", source_key="elsewhere")
+            ])
+        return answer(401)
+
+    asked(session_factory, plan, refuse_elsewhere)
+    assert [entry.code for entry in entries(session_factory)] == ["AUTH_REJECTED"]
+    assert len(entries(session_factory, "EVENT_REFUSED")) == 1
+
+
 @pytest.mark.parametrize("replies", [
-    (BROKEN,), (answer(503), BROKEN), (body(content="4", claimed_stop_code="NO_SUCH_CODE"),),
+    (BROKEN,), (body(content="4", claimed_stop_code="NO_SUCH_CODE"),), (body(content="4", claimed_stop_code=7),),
     (body(content="", events=[{}], stop_reason="STEP_LIMIT"),),
 ])
 def test_a_refused_event_is_not_reported_twice(session_factory, plan, replies):

@@ -85,6 +85,7 @@ from ..plan_executor import (
     AgentRunContext,
     AgentToolCall,
 )
+from .answer_json import UnreadableAnswer, read_answer_json
 
 logger = logging.getLogger(__name__)
 
@@ -148,9 +149,15 @@ def _arguments(value: Any) -> Mapping[str, Any]:
 
     if isinstance(value, str) and value.strip():
         try:
-            decoded = json.loads(value)
+            decoded = read_answer_json(value)
         except json.JSONDecodeError:
             return {}
+        except UnreadableAnswer as problem:
+            raise refused_answer(
+                f"Agent endpoint returned tool arguments that cannot be read: {problem}.",
+                DetailCode.OUT_OF_RANGE,
+                "tool_calls",
+            ) from None
 
         if isinstance(decoded, Mapping):
             return dict(decoded)
@@ -750,7 +757,12 @@ class HttpAgentInvoker:
 
     def _decode(self, body: bytes) -> Mapping[str, Any]:
         try:
-            document = json.loads(body.decode("utf-8"))
+            document = read_answer_json(body.decode("utf-8"))
+        except UnreadableAnswer as problem:
+            raise refused_answer(
+                f"Agent endpoint returned an answer that cannot be read: {problem}.",
+                DetailCode.OUT_OF_RANGE,
+            ) from None
         except (UnicodeDecodeError, json.JSONDecodeError) as problem:
             raise refused_answer(
                 "Agent endpoint returned a non-JSON body: " + _detail(body),

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from ai_eval_platform.evaluation import plan_executor
+from ai_eval_platform.evaluation import plan_executor, storable_answer
 from ai_eval_platform.evaluation import agent_failure
 from ai_eval_platform.evaluation.engines import http_invoker
 from ai_eval_platform.evaluation.plan_executor import AgentAnswer
@@ -42,8 +42,10 @@ WHOLE_ANSWERS = [
     (b"<html>", "NOT_JSON"),
     (b"[1]", "NOT_AN_OBJECT"),
     (b"null", "NOT_AN_OBJECT"),
+    (b"[" * 200_000, "OUT_OF_RANGE"),
 ]
 FIELDS = [
+    ({"content": "a\ud800b"}, "OUT_OF_RANGE", "content"),
     ({"citations": "x"}, "WRONG_TYPE", "citations"),
     ({"citations": [7]}, "WRONG_TYPE", "citations"),
     ({"citations": [" "]}, "EMPTY_VALUE", "citations"),
@@ -119,7 +121,7 @@ def test_an_unusable_stop_reason_of_another_invoker_has_a_detail(session_factory
     assert (row.failure_code, row.detail_code, row.detail_field) == ("INVALID_RESPONSE", "UNKNOWN_VALUE", "stop_reason")
 
 
-@pytest.mark.parametrize("module", [http_invoker, plan_executor])
+@pytest.mark.parametrize("module", [http_invoker, plan_executor, storable_answer])
 def test_a_new_refusal_cannot_be_written_without_a_detail(module):
     tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
     named = [node.lineno for node in ast.walk(tree) if isinstance(node, ast.Attribute) and node.attr == "INVALID_OUTPUT"]

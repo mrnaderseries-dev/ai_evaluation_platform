@@ -224,7 +224,8 @@ def agent_calls(
     found = {}
     for side, version_id in versions.items():
         counted = (numbers or {}).get(version_id)
-        found[side] = {"version": names[side], "recorded": counted is not None}
+        state = "not recorded" if numbers is None else "not asked" if counted is None else "asked"
+        found[side] = {"version": names[side], "state": state, "planned": len(cases)}
         if counted is not None:
             found[side] |= {
                 **asdict(counted),
@@ -410,11 +411,13 @@ def _repeat_text(repeat: dict[str, Any]) -> str:
 def _agent_call_lines(calls: dict[str, Any]) -> list[str]:
     lines = ["", "REACHING THE AGENT: a wrong answer counts as a success here", f"  {calls['note']}"]
     for side, item in calls["versions"].items():
-        if not item["recorded"]:
-            lines.append(f"  {side} {item['version']}: not recorded")
+        if item["state"] != "asked":
+            planned = f", {item['planned']} planned cases" if item["state"] == "not asked" else ""
+            lines.append(f"  {side} {item['version']}: {item['state']}{planned}")
             continue
         lines.append(
-            f"  {side} {item['version']}: reached at the first attempt {item['first_success']} of {item['asked']} cases, "
+            f"  {side} {item['version']}: asked {item['asked']} of {item['planned']} planned cases, "
+            f"reached at the first attempt {item['first_success']} of {item['asked']}, "
             f"at the last attempt {item['final_success']} of {item['asked']}"
         )
         lines.append(f"    repeats: {', '.join(_repeat_text(repeat) for repeat in item['repeats']) or 'none'}")

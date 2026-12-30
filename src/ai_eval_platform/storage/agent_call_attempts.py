@@ -52,6 +52,7 @@ DETAIL_FIELDS = frozenset(
     {
         "citations",
         "claimed_stop_code",
+        "content",
         "context_contents",
         "context_resources",
         "events",

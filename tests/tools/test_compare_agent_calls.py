@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
-import pytest
 
 from ai_eval_platform.storage.agent_call_numbers import CallNumbers, RepeatCount
 from ai_eval_platform.worker.evaluation_worker import EvaluationWorker
@@ -25,7 +24,7 @@ VERSIONS = {"baseline": "av-1", "candidate": "av-2"}
 
 
 def shown(numbers):
-    calls = compare.agent_calls(numbers, VERSIONS, NAMES, {f"id-{at}": f"case-{at}" for at in range(4)})
+    calls = compare.agent_calls(numbers, VERSIONS, NAMES, {f"id-{at}": f"case-{at}" for at in range(100)})
     lines = compare.result_lines(result(agent_calls=json.loads(json.dumps(calls))))
     start = lines.index("REACHING THE AGENT: a wrong answer counts as a success here")
     return lines[start:start + lines[start:].index("")]
@@ -41,19 +40,28 @@ def test_the_numbers_are_shown_with_their_denominator():
     assert shown({"av-1": clean, "av-2": troubled}) == [
         "REACHING THE AGENT: a wrong answer counts as a success here",
         "  This part does not change the decision.",
-        "  baseline old: reached at the first attempt 100 of 100 cases, at the last attempt 100 of 100",
+        "  baseline old: asked 100 of 100 planned cases, reached at the first attempt 100 of 100, at the last attempt 100 of 100",
         "    repeats: none",
-        "  candidate new: reached at the first attempt 95 of 100 cases, at the last attempt 99 of 100",
+        "  candidate new: asked 100 of 100 planned cases, reached at the first attempt 95 of 100, at the last attempt 99 of 100",
         "    repeats: 4 HTTP after SERVICE_UNAVAILABLE, 1 JOB after no failure",
         "    asked again although already answered: 1 (case-1)",
         "    not finished, counted as neither: 1 (case-2)",
     ]
 
 
-@pytest.mark.parametrize("numbers", [None, {"av-1": CallNumbers(1, 1, 1, (), (), ())}])
-def test_a_version_without_rows_is_not_recorded(numbers):
-    lines = shown(numbers)
-    assert lines[-1] == "  candidate new: not recorded"
+def test_an_execution_without_any_row_is_not_recorded():
+    assert shown(None)[-2:] == ["  baseline old: not recorded", "  candidate new: not recorded"]
+
+
+def test_a_version_without_rows_beside_one_with_rows_was_not_asked():
+    assert shown({"av-1": CallNumbers(1, 1, 1, (), (), ())})[-1] == "  candidate new: not asked, 100 planned cases"
+
+
+def test_a_job_that_stopped_early_shows_how_many_cases_were_planned():
+    lines = shown({"av-1": CallNumbers(5, 4, 4, (), (), ())})
+    assert lines[2] == (
+        "  baseline old: asked 5 of 100 planned cases, reached at the first attempt 4 of 5, at the last attempt 4 of 5"
+    )
     assert "%" not in "".join(lines)
 
 
@@ -81,4 +89,19 @@ def test_collect_reads_the_numbers_of_a_real_job(new_factory):  # noqa: F811
         (10, 9, 10), (10, 10, 10),
     ]
     text = "\n".join(compare.result_lines(json.loads(json.dumps(found))))
-    assert "9 of 10 cases, at the last attempt 10 of 10" in text and "1 HTTP after SERVICE_UNAVAILABLE" in text
+    assert "asked 10 of 10 planned cases, reached at the first attempt 9 of 10, at the last attempt 10 of 10" in text and "1 HTTP after SERVICE_UNAVAILABLE" in text
+
+
+def test_collect_shows_a_real_job_that_stopped_at_its_first_case(new_factory):  # noqa: F811
+    factory = new_factory()
+    execution_id = _begin(factory)
+    with serving(answer(401)) as (url, _seen):
+        EvaluationWorker(session_factory=factory, service=trigger(factory, invoker(url), "w")).run_once()
+    stack = SimpleNamespace(session=factory)
+    prepared = SimpleNamespace(
+        stack=stack, baseline=BASELINE_VERSION, candidate=CANDIDATE_VERSION,
+        snapshot=lambda wanted: snapshot(stack, None, wanted),
+    )
+    text = "\n".join(compare.result_lines(compare.collect(prepared, execution_id, NAMES)))
+    assert "asked 1 of 10 planned cases, reached at the first attempt 0 of 1, at the last attempt 0 of 1" in text
+    assert "not asked, 10 planned cases" in text and "not recorded" not in text
