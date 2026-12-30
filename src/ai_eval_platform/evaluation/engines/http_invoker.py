@@ -69,10 +69,14 @@ from ai_eval_platform.schemas.events.lifecycle_events import StopReason
 
 from ..agent_failure import (
     AgentFailure,
+    DetailCode,
     FailedRequest,
     ReachedAgent,
     RepeatListener,
+    choice_problem,
     classify_agent_failure,
+    refused_answer,
+    text_problem,
 )
 from ..errors import EvaluationConfigurationError, EvaluationExecutionError
 from ..plan_executor import (
@@ -81,6 +85,7 @@ from ..plan_executor import (
     AgentRunContext,
     AgentToolCall,
 )
+from .answer_json import UnreadableAnswer, read_answer_json
 
 logger = logging.getLogger(__name__)
 
@@ -144,9 +149,15 @@ def _arguments(value: Any) -> Mapping[str, Any]:
 
     if isinstance(value, str) and value.strip():
         try:
-            decoded = json.loads(value)
+            decoded = read_answer_json(value)
         except json.JSONDecodeError:
             return {}
+        except UnreadableAnswer as problem:
+            raise refused_answer(
+                f"Agent endpoint returned tool arguments that cannot be read: {problem}.",
+                DetailCode.OUT_OF_RANGE,
+                "tool_calls",
+            ) from None
 
         if isinstance(decoded, Mapping):
             return dict(decoded)
@@ -173,25 +184,25 @@ def _string_tuple(
         return ()
 
     if not isinstance(raw, list):
-        raise EvaluationExecutionError(
+        raise refused_answer(
             f"Agent endpoint returned '{key}' that is not a list.",
-            stop_reason=StopReason.INVALID_OUTPUT,
+            DetailCode.WRONG_TYPE, key,
         )
 
     values: list[str] = []
 
     for index, entry in enumerate(raw):
         if not isinstance(entry, str):
-            raise EvaluationExecutionError(
+            raise refused_answer(
                 f"Agent endpoint returned {key} entry #{index} that is not a "
                 "string.",
-                stop_reason=StopReason.INVALID_OUTPUT,
+                DetailCode.WRONG_TYPE, key,
             )
 
         if not allow_empty and not entry.strip():
-            raise EvaluationExecutionError(
+            raise refused_answer(
                 f"Agent endpoint returned {key} entry #{index} that is empty.",
-                stop_reason=StopReason.INVALID_OUTPUT,
+                DetailCode.EMPTY_VALUE, key,
             )
 
         values.append(entry)
@@ -214,43 +225,43 @@ def _tool_calls(document: Mapping[str, Any]) -> tuple[AgentToolCall, ...]:
         return ()
 
     if not isinstance(raw, list):
-        raise EvaluationExecutionError(
+        raise refused_answer(
             "Agent endpoint returned 'tool_calls' that is not a list.",
-            stop_reason=StopReason.INVALID_OUTPUT,
+            DetailCode.WRONG_TYPE, "tool_calls",
         )
 
     calls: list[AgentToolCall] = []
 
     for index, entry in enumerate(raw):
         if not isinstance(entry, Mapping):
-            raise EvaluationExecutionError(
+            raise refused_answer(
                 f"Agent endpoint returned tool call #{index} that is not an "
                 "object.",
-                stop_reason=StopReason.INVALID_OUTPUT,
+                DetailCode.WRONG_TYPE, "tool_calls",
             )
 
         function = entry.get("function")
         nested = function if isinstance(function, Mapping) else {}
 
-        name = entry.get("name")
+        name = sent = entry.get("name")
 
         if not isinstance(name, str) or not name.strip():
             name = nested.get("name")
 
         if not isinstance(name, str) or not name.strip():
-            raise EvaluationExecutionError(
+            raise refused_answer(
                 f"Agent endpoint returned tool call #{index} with no name in "
                 "'name' or 'function.name'.",
-                stop_reason=StopReason.INVALID_OUTPUT,
+                text_problem(sent if sent is not None else name), "tool_calls.name",
             )
 
         success = entry.get("success")
 
         if success is not None and not isinstance(success, bool):
-            raise EvaluationExecutionError(
+            raise refused_answer(
                 f"Agent endpoint returned tool call #{index} whose 'success' "
                 "is not a boolean.",
-                stop_reason=StopReason.INVALID_OUTPUT,
+                DetailCode.WRONG_TYPE, "tool_calls.success",
             )
 
         error_code = entry.get("error_code")
@@ -258,10 +269,10 @@ def _tool_calls(document: Mapping[str, Any]) -> tuple[AgentToolCall, ...]:
         if error_code is not None and (
             not isinstance(error_code, str) or not error_code.strip()
         ):
-            raise EvaluationExecutionError(
+            raise refused_answer(
                 f"Agent endpoint returned tool call #{index} whose "
                 "'error_code' is not a non-empty string.",
-                stop_reason=StopReason.INVALID_OUTPUT,
+                text_problem(error_code), "tool_calls.error_code",
             )
 
         calls.append(
@@ -288,8 +299,10 @@ def _tool_calls(document: Mapping[str, Any]) -> tuple[AgentToolCall, ...]:
 REPORTABLE_STOP_REASONS = frozenset({StopReason.AGENT_REFUSED, StopReason.STEP_LIMIT})
 
 
-def _invalid(message: str) -> EvaluationExecutionError:
-    return EvaluationExecutionError(message, stop_reason=StopReason.INVALID_OUTPUT)
+def _number_problem(value: Any, kinds: type | tuple[type, ...]) -> DetailCode:
+    if isinstance(value, bool) or not isinstance(value, kinds):
+        return DetailCode.WRONG_TYPE
+    return DetailCode.OUT_OF_RANGE
 
 
 def _optional_text(entry: Mapping[str, Any], key: str, index: int) -> str | None:
@@ -299,9 +312,11 @@ def _optional_text(entry: Mapping[str, Any], key: str, index: int) -> str | None
         return None
 
     if not isinstance(value, str) or not value.strip():
-        raise _invalid(
+        raise refused_answer(
             f"Agent endpoint returned model call #{index} whose '{key}' is not "
-            "a non-empty string."
+            "a non-empty string.",
+            text_problem(value),
+            f"model_calls.{key}",
         )
 
     return value
@@ -314,9 +329,11 @@ def _optional_count(entry: Mapping[str, Any], key: str, index: int) -> int | Non
         return None
 
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        raise _invalid(
+        raise refused_answer(
             f"Agent endpoint returned model call #{index} whose '{key}' is not "
-            "a non-negative whole number."
+            "a non-negative whole number.",
+            _number_problem(value, int),
+            f"model_calls.{key}",
         )
 
     return value
@@ -335,9 +352,11 @@ def _optional_latency(entry: Mapping[str, Any], index: int) -> float | None:
         or value in (float("inf"), float("-inf"))
         or value < 0
     ):
-        raise _invalid(
+        raise refused_answer(
             f"Agent endpoint returned model call #{index} whose 'latency_ms' is "
-            "not a finite, non-negative number."
+            "not a finite, non-negative number.",
+            _number_problem(value, (int, float)),
+            "model_calls.latency_ms",
         )
 
     return value
@@ -350,22 +369,30 @@ def _model_calls(document: Mapping[str, Any]) -> tuple[AgentModelCall, ...]:
         return ()
 
     if not isinstance(raw, list):
-        raise _invalid("Agent endpoint returned 'model_calls' that is not a list.")
+        raise refused_answer(
+            "Agent endpoint returned 'model_calls' that is not a list.",
+            DetailCode.WRONG_TYPE,
+            "model_calls",
+        )
 
     calls: list[AgentModelCall] = []
 
     for index, entry in enumerate(raw):
         if not isinstance(entry, Mapping):
-            raise _invalid(
+            raise refused_answer(
                 f"Agent endpoint returned model call #{index} that is not an "
-                "object."
+                "object.",
+                DetailCode.WRONG_TYPE,
+                "model_calls",
             )
 
         model = entry.get("model")
 
         if not isinstance(model, str) or not model.strip():
-            raise _invalid(
-                f"Agent endpoint returned model call #{index} with no 'model'."
+            raise refused_answer(
+                f"Agent endpoint returned model call #{index} with no 'model'.",
+                text_problem(model),
+                "model_calls.model",
             )
 
         calls.append(
@@ -391,7 +418,11 @@ def _events(document: Mapping[str, Any]) -> tuple[Any, ...] | None:
     if raw is None:
         return None
     if not isinstance(raw, list):
-        raise _invalid("Agent endpoint returned 'events' that is not a list.")
+        raise refused_answer(
+            "Agent endpoint returned 'events' that is not a list.",
+            DetailCode.WRONG_TYPE,
+            "events",
+        )
 
     return tuple(raw)
 
@@ -407,9 +438,11 @@ def _stop_reason(document: Mapping[str, Any]) -> StopReason | None:
             if raw == reason.value:
                 return reason
 
-    raise _invalid(
+    raise refused_answer(
         "Agent endpoint returned a 'stop_reason' other than AGENT_REFUSED or "
-        "STEP_LIMIT."
+        "STEP_LIMIT.",
+        choice_problem(raw),
+        "stop_reason",
     )
 
 
@@ -724,18 +757,23 @@ class HttpAgentInvoker:
 
     def _decode(self, body: bytes) -> Mapping[str, Any]:
         try:
-            document = json.loads(body.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            raise EvaluationExecutionError(
+            document = read_answer_json(body.decode("utf-8"))
+        except UnreadableAnswer as problem:
+            raise refused_answer(
+                f"Agent endpoint returned an answer that cannot be read: {problem}.",
+                DetailCode.OUT_OF_RANGE,
+            ) from None
+        except (UnicodeDecodeError, json.JSONDecodeError) as problem:
+            raise refused_answer(
                 "Agent endpoint returned a non-JSON body: " + _detail(body),
-                stop_reason=StopReason.INVALID_OUTPUT,
+                _body_problem(body, problem),
             ) from None
 
         if not isinstance(document, Mapping):
-            raise EvaluationExecutionError(
+            raise refused_answer(
                 "Agent endpoint returned JSON that is not an object: "
                 + _detail(body),
-                stop_reason=StopReason.INVALID_OUTPUT,
+                DetailCode.NOT_AN_OBJECT,
             )
 
         return document
@@ -754,6 +792,12 @@ class HttpAgentInvoker:
             RETRY_BASE_DELAY_SECONDS * (2 ** (attempt - 1)),
             MAX_RETRY_DELAY_SECONDS,
         )
+
+
+def _body_problem(body: bytes, problem: ValueError) -> DetailCode:
+    if isinstance(problem, UnicodeDecodeError):
+        return DetailCode.NOT_UTF8
+    return DetailCode.NOT_JSON if body.strip() else DetailCode.EMPTY_BODY
 
 
 def _retry_after(headers: Mapping[str, str] | None) -> float | None:

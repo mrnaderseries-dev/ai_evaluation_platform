@@ -9,7 +9,11 @@ from typing import Any
 from sqlalchemy import case, func, select, update
 from sqlalchemy.orm import Session
 
-from ai_eval_platform.evaluation.agent_failure import AgentFailureCode, ReachedAgent
+from ai_eval_platform.evaluation.agent_failure import (
+    AgentFailureCode,
+    DetailCode,
+    ReachedAgent,
+)
 from ai_eval_platform.schemas.events.lifecycle_events import StopReason
 
 from .models import AgentCallAttempt, Run, new_id
@@ -36,20 +40,6 @@ class AttemptCause(StrEnum):
     PERSON = "PERSON"
 
 
-class DetailCode(StrEnum):
-    EMPTY_BODY = "EMPTY_BODY"
-    NOT_UTF8 = "NOT_UTF8"
-    NOT_JSON = "NOT_JSON"
-    NOT_AN_OBJECT = "NOT_AN_OBJECT"
-    WRONG_TYPE = "WRONG_TYPE"
-    EMPTY_VALUE = "EMPTY_VALUE"
-    MISSING_FIELD = "MISSING_FIELD"
-    OUT_OF_RANGE = "OUT_OF_RANGE"
-    UNKNOWN_VALUE = "UNKNOWN_VALUE"
-    CONFLICTING_FIELDS = "CONFLICTING_FIELDS"
-    STEP_REFUSED = "STEP_REFUSED"
-
-
 WHOLE_ANSWER_DETAILS = frozenset(
     {
         DetailCode.EMPTY_BODY.value,
@@ -62,6 +52,7 @@ DETAIL_FIELDS = frozenset(
     {
         "citations",
         "claimed_stop_code",
+        "content",
         "context_contents",
         "context_resources",
         "events",

@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
+from ai_eval_platform.evaluation.agent_failure import DetailCode
 from ai_eval_platform.evaluation.refusals import refusal_code_of
 from ai_eval_platform.observability.logging import log_event
 from ai_eval_platform.schemas.events.common import EventType
@@ -24,6 +25,7 @@ from .agent_profiles import AgentProfileRepository
 from .completeness import Completeness
 from .event_identity import payload_model
 from .models import (
+    AgentCallAttempt,
     AgentVersion,
     CoverageGapOccurrence,
     Event,
@@ -417,6 +419,41 @@ def record_undeclared_tool(session: Session, run: Run, event: Event) -> None:
         )
 
 
+def _is_refused_event(request: AgentCallAttempt) -> bool:
+    return (
+        request.detail_code == DetailCode.STEP_REFUSED.value
+        or request.detail_field == "claimed_stop_code"
+    )
+
+
+def _failed_call(session: Session, run: Run) -> list[GapOccurrence]:
+    first = session.scalar(
+        select(AgentCallAttempt)
+        .where(
+            AgentCallAttempt.run_id == run.run_id,
+            AgentCallAttempt.failure_code.is_not(None),
+        )
+        .order_by(AgentCallAttempt.attempt_number)
+        .limit(1)
+    )
+
+    if first is None or _is_refused_event(first):
+        return []
+
+    return [
+        GapOccurrence(
+            kind=GapKind.AGENT_CALL_FAILED,
+            code=str(first.failure_code),
+            stage=STAGE_EXECUTION,
+            source_key=raw_sha256(str(run.run_id).encode("utf-8")),
+        )
+    ]
+
+
+def record_failed_call(session: Session, run: Run) -> None:
+    _record_in_savepoint(session, run, lambda: _failed_call(session, run))
+
+
 def raw_sha256(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
@@ -572,6 +609,7 @@ __all__ = [
     "gaps_of_run",
     "raw_sha256",
     "record_evaluation_refusal",
+    "record_failed_call",
     "record_undeclared_tool",
     "record_with_run",
 ]

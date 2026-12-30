@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
+
+from .database_errors import quiet_engine
 
 
 def create_engine_for_sqlite(database_url: str) -> Engine:
@@ -15,7 +16,7 @@ def create_engine_for_sqlite(database_url: str) -> Engine:
     if not database_url.startswith("sqlite"):
         raise ValueError("DATABASE_URL must be a sqlite URL for this factory.")
 
-    return create_engine(database_url, future=True)
+    return quiet_engine(database_url, future=True)
 
 
 __all__ = ["create_engine_for_sqlite"]

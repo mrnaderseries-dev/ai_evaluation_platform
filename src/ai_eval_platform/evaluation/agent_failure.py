@@ -9,6 +9,8 @@ from typing import Protocol
 
 from ai_eval_platform.schemas.events.lifecycle_events import StopReason
 
+from .errors import EvaluationExecutionError
+
 
 class AgentFailureCode(StrEnum):
     CONNECTION_FAILED = "CONNECTION_FAILED"
@@ -44,6 +46,26 @@ class FailedRequest:
     reached_agent: ReachedAgent
 
 
+class DetailCode(StrEnum):
+    EMPTY_BODY = "EMPTY_BODY"
+    NOT_UTF8 = "NOT_UTF8"
+    NOT_JSON = "NOT_JSON"
+    NOT_AN_OBJECT = "NOT_AN_OBJECT"
+    WRONG_TYPE = "WRONG_TYPE"
+    EMPTY_VALUE = "EMPTY_VALUE"
+    MISSING_FIELD = "MISSING_FIELD"
+    OUT_OF_RANGE = "OUT_OF_RANGE"
+    UNKNOWN_VALUE = "UNKNOWN_VALUE"
+    CONFLICTING_FIELDS = "CONFLICTING_FIELDS"
+    STEP_REFUSED = "STEP_REFUSED"
+
+
+@dataclass(frozen=True)
+class AnswerDetail:
+    code: DetailCode
+    field: str | None = None
+
+
 class RepeatListener(Protocol):
     def request_failed(self, failed: FailedRequest) -> None: ...
 
@@ -73,6 +95,29 @@ _NOT_HTTP = (
     http.client.LineTooLong,
     http.client.UnknownProtocol,
 )
+
+
+def refused_answer(
+    message: str, code: DetailCode, field: str | None = None
+) -> EvaluationExecutionError:
+    error = EvaluationExecutionError(message, stop_reason=StopReason.INVALID_OUTPUT)
+    setattr(error, "answer_detail", AnswerDetail(code, field))
+    return error
+
+
+def answer_detail_of(error: BaseException) -> AnswerDetail | None:
+    detail = getattr(error, "answer_detail", None)
+    return detail if isinstance(detail, AnswerDetail) else None
+
+
+def text_problem(value: object) -> DetailCode:
+    if value is None:
+        return DetailCode.MISSING_FIELD
+    return DetailCode.EMPTY_VALUE if isinstance(value, str) else DetailCode.WRONG_TYPE
+
+
+def choice_problem(value: object) -> DetailCode:
+    return DetailCode.UNKNOWN_VALUE if isinstance(value, str) else DetailCode.WRONG_TYPE
 
 
 def _code_for_status(status: int) -> AgentFailureCode:
@@ -109,9 +154,15 @@ def classify_agent_failure(
 
 __all__ = [
     "AgentFailure",
+    "AnswerDetail",
+    "DetailCode",
     "AgentFailureCode",
     "FailedRequest",
     "ReachedAgent",
     "RepeatListener",
+    "answer_detail_of",
+    "choice_problem",
     "classify_agent_failure",
+    "refused_answer",
+    "text_problem",
 ]

@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import os
 
-from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
+
+from .database_errors import quiet_engine
 
 DEFAULT_POOL_SIZE = 10
 DEFAULT_MAX_OVERFLOW = 20
@@ -42,7 +43,7 @@ def create_engine_for_postgres(database_url: str) -> Engine:
             "DATABASE_URL must be a PostgreSQL URL for this factory."
         )
 
-    return create_engine(database_url, **postgres_engine_options())
+    return quiet_engine(database_url, **postgres_engine_options())
 
 
 __all__ = [

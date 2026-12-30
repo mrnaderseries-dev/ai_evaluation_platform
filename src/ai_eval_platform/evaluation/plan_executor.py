@@ -77,6 +77,7 @@ from ai_eval_platform.storage.repositories import (
     RunRepository,
 )
 
+from .agent_failure import DetailCode, choice_problem, refused_answer
 from .agent_stop import claimed_stop_code_of
 from .domain import EvaluationStatus
 from .refusals import RefusalCode, refused
@@ -106,6 +107,7 @@ from .run_lifecycle import (
     trace_id_from,
     validated_event,
 )
+from .storable_answer import refuse_unstorable_answer, refuse_unstorable_steps
 from .step_events import (
     EVENT_ID_REUSED,
     step_documents,
@@ -460,9 +462,9 @@ def _sent_lists(answer: AgentAnswer) -> dict[str, tuple[Any, ...]]:
 
 
 def _refused_agent_steps(violation: EventContractViolation) -> EvaluationExecutionError:
-    error = EvaluationExecutionError(
+    error = refused_answer(
         f"The agent's reported steps break the event contract: {violation}",
-        stop_reason=StopReason.INVALID_OUTPUT,
+        DetailCode.STEP_REFUSED,
     )
     setattr(
         error,
@@ -887,7 +889,7 @@ class EvaluationPlanExecutor:
         inputs: RunInputs | None = None,
     ) -> str:
         trace_id = trace_id_from(current_trace_headers().get("traceparent"))
-        run_id, started_at, attempts = self._start_run(
+        run_id, started_at, attempts, tenant_id = self._start_run(
             plan=plan,
             execution_id=execution_id,
             version_id=version_id,
@@ -925,6 +927,7 @@ class EvaluationPlanExecutor:
             answered = True
             _refuse_claimed_stop(answer, run_id)
             _refuse_unusable_stop_reason(answer)
+            refuse_unstorable_answer(answer, tenant_owned=tenant_id is not None)
             self._finish_run(
                 plan=plan,
                 run_id=run_id,
@@ -996,7 +999,7 @@ class EvaluationPlanExecutor:
         trace_id: str | None,
         case_id: str,
         inputs: RunInputs | None = None,
-    ) -> tuple[str, datetime, RunAttempts]:
+    ) -> tuple[str, datetime, RunAttempts, str | None]:
         run_id = new_id()
         started_at = self._clock()
         attempts = RunAttempts(
@@ -1056,7 +1059,7 @@ class EvaluationPlanExecutor:
             )
             attempts.open_first(session, started_at=started_at)
 
-        return run_id, started_at, attempts
+        return run_id, started_at, attempts, tenant_id
 
     def _finish_run(
         self,
@@ -1193,6 +1196,7 @@ class EvaluationPlanExecutor:
                 keep_payload=True,
             )
             attempts.close_completed(session)
+            attempts.report_failure(session, run)
 
     @staticmethod
     def _store_built_steps(
@@ -1258,6 +1262,8 @@ class EvaluationPlanExecutor:
             )
         except EventContractViolation as exc:
             raise _refused_agent_steps(exc) from None
+
+        refuse_unstorable_steps(documents, tenant_owned=run.tenant_id is not None)
 
         for item in documents:
             _store_reported_step(session, item)
@@ -1360,18 +1366,20 @@ class EvaluationPlanExecutor:
                     agent_last_sequence={producer: last_number},
                 )
                 attempts.close_failed(session, error, stop_reason, ended_at=ended_at)
+                attempts.report_failure(session, run)
             return
-        except EvaluationExecutionError as exc:
-            refusal = exc
         except Exception as exc:
-            log_event(
-                logger,
-                logging.WARNING,
-                "reported steps could not be kept",
-                run_id=run_id,
-                error_type=type(exc).__name__,
-                component="evaluation",
-            )
+            if getattr(exc, "refused_event", None) is not None:
+                refusal = exc
+            else:
+                log_event(
+                    logger,
+                    logging.WARNING,
+                    "reported steps could not be kept",
+                    run_id=run_id,
+                    error_type=type(exc).__name__,
+                    component="evaluation",
+                )
 
         self._fail_run(
             run_id=run_id,
@@ -1424,6 +1432,9 @@ class EvaluationPlanExecutor:
 
                     if run is not None:
                         record_with_run(session, run, [refused_event])
+
+                if closed:
+                    attempts.report_failure(session, session.get(Run, run_id))
         except Exception as exc:
             log_event(
                 logger,
@@ -1591,6 +1602,7 @@ def _error_without_question(
         "refused_event",
         "refused_by_limit",
         "agent_failure",
+        "answer_detail",
         "claimed_stop_code",
     ):
         if hasattr(error, name):
@@ -1626,19 +1638,20 @@ def _refuse_claimed_stop(answer: "AgentAnswer", run_id: str) -> None:
     try:
         code = ClaimedStopCode(value)
     except ValueError:
-        error = EvaluationExecutionError(
+        error = refused_answer(
             "The agent sent a 'claimed_stop_code' that the contract does not "
             "know.",
-            stop_reason=StopReason.INVALID_OUTPUT,
+            choice_problem(value),
+            "claimed_stop_code",
         )
         setattr(error, "refused_event", _unknown_claim_gap(value, run_id))
         raise error from None
 
     if answer.stop_reason is not None:
-        raise EvaluationExecutionError(
+        raise refused_answer(
             "The agent sent 'claimed_stop_code' and 'stop_reason' together; "
             "only one of them is accepted.",
-            stop_reason=StopReason.INVALID_OUTPUT,
+            DetailCode.CONFLICTING_FIELDS,
         )
 
     error = EvaluationExecutionError(
@@ -1663,10 +1676,11 @@ def _refuse_unusable_stop_reason(answer: "AgentAnswer") -> None:
             stop_reason=StopReason.STEP_LIMIT,
         )
 
-    raise EvaluationExecutionError(
+    raise refused_answer(
         "The agent reported a stop reason an answer may not carry; only "
         "AGENT_REFUSED and STEP_LIMIT are accepted.",
-        stop_reason=StopReason.INVALID_OUTPUT,
+        choice_problem(reported),
+        "stop_reason",
     )
 
 
