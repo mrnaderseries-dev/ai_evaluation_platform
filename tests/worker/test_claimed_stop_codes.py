@@ -1,4 +1,4 @@
-"""The real worker never asks again after a claimed stop code or a step limit; every other failure is repeated as before."""
+"""The real worker never asks again after a claimed stop code or a step limit; an unknown code is invalid output and is not repeated either."""
 
 from __future__ import annotations
 
@@ -89,12 +89,12 @@ def test_a_step_limit_is_asked_once_even_when_the_next_answer_would_be_right(ses
     assert (done.steps, done.results, done.bundles) == (6, 0, 0)
 
 
-def test_an_unknown_code_is_repeated_as_invalid_output_with_one_gap_for_each_run(session_factory, seeded):
+def test_an_unknown_code_is_invalid_output_asked_once_with_one_gap(session_factory, seeded):
     done = work(session_factory, {"claimed_stop_code": "OUT_OF_COFFEE"})
 
-    assert (done.asked, done.job) == (3, ("failed", 3, 3))
-    assert done.finals == [("INVALID_OUTPUT", None)] * 3
-    assert done.refused == ["OUT_OF_COFFEE"] * 3
+    assert (done.asked, done.job) == (1, ("failed", 1, 3))
+    assert done.finals == [("INVALID_OUTPUT", None)]
+    assert done.refused == ["OUT_OF_COFFEE"]
 
 
 def test_an_empty_answer_is_never_asked_again(session_factory, seeded):

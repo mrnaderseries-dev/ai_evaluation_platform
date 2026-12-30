@@ -75,12 +75,12 @@ def test_a_profile_that_arrives_after_the_job_is_refused_by_the_worker(session_f
     worker = EvaluationWorker(session_factory=session_factory, service=service, retry_delay_seconds=0)
     reports = [worker.run_once() for _ in range(4)]
 
-    assert [(r.retried, r.failed) for r in reports] == [(1, 0), (1, 0), (0, 1), (0, 0)]
+    assert [(r.retried, r.failed) for r in reports] == [(0, 1), (0, 0), (0, 0), (0, 0)]
     (gap,) = _gaps(session_factory)
     assert (gap.code, gap.stage, gap.source_key) == (CODE, "execution", start.execution_id)
     with session_factory() as session:
         row = session.get(PersistedPlanExecution, start.execution_id)
-        assert (row.status, row.attempt_count) == ("failed", 3)
+        assert (row.status, row.attempt_count) == ("failed", 1)
     for model in (Run, EvaluationRun, PolicyDecision):
         assert _count(session_factory, model) == 0
 

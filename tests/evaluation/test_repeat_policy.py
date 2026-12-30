@@ -8,13 +8,12 @@ import pytest
 from ai_eval_platform.evaluation.agent_failure import (
     AgentFailureCode,
     ReachedAgent,
-    classify_agent_failure,
+    failure_code_for_status,
 )
 from ai_eval_platform.evaluation.repeat_policy import (
     MAX_REQUESTS_PER_QUESTION,
     NOT_PROVEN_HARMLESS_TEXT,
     RepeatReason,
-    _status_failure_code,
     decide_repeat,
     is_repeating_harmless,
 )
@@ -274,9 +273,7 @@ def test_claimed_stop_codes_never_repeat(
 
 def test_status_mapping_matches_agent_failure_for_every_error_status():
     for status in range(400, 600):
-        assert _status_failure_code(status) is classify_agent_failure(
-            RuntimeError("x"), http_status=status
-        )
+        assert failure_code_for_status(status) is _code_for_status(status)
 
 
 def test_connection_lost_with_a_2xx_status_is_a_passing_failure():

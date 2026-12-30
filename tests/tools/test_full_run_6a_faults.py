@@ -14,6 +14,7 @@ import pytest
 from ai_eval_platform.evaluation.engines.http_invoker import HttpAgentInvoker
 from ai_eval_platform.evaluation.errors import EvaluationExecutionError
 from ai_eval_platform.schemas.events.lifecycle_events import StopReason
+from tests.evaluation.repeat_support import RuleListener
 from tools.full_run.faults import (
     FaultProxy,
     claimed_stop_without_support,
@@ -87,6 +88,7 @@ def _invoke(invoker, question="q"):
         agent_version_id="version",
         agent_version="1",
         question=question,
+        repeats=RuleListener(),
     )
 
 
@@ -140,13 +142,13 @@ def test_the_connection_closes_in_the_middle_of_the_answer(agent):
         assert proxy.requests_for("q") == 1
 
 
-def test_a_mid_answer_close_is_lost_once_without_a_retry(agent):
+def test_a_mid_answer_close_is_lost_again_after_one_repeat(agent):
     with FaultProxy(agent, connection_closes_mid_answer("q")) as proxy:
         with pytest.raises(http.client.IncompleteRead) as raised:
             _invoke(_invoker(proxy.url))
     assert raised.value.agent_failure.code.value == "CONNECTION_LOST"
-    assert raised.value.agent_failure.attempts == 1
-    assert proxy.requests_for("q") == 1
+    assert raised.value.agent_failure.attempts == 2
+    assert proxy.requests_for("q") == 2
 
 
 def test_the_body_is_not_json(agent):

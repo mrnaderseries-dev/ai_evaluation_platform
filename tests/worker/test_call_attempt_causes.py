@@ -11,7 +11,7 @@ from ai_eval_platform.worker.evaluation_worker import EvaluationWorker
 
 from tests.evaluation.test_run_attempts import no_ended_run_has_an_open_row, rows
 from tests.release.semantics4_support import Invoker
-from tests.worker.dying_worker import healthy_worker, trigger
+from tests.worker.dying_worker import healthy_worker, never_reached, trigger
 from tests.worker.test_stuck_failed_jobs import _begin, _killed_after_failed, _later, _seeded
 
 ALL_QUESTIONS = 20
@@ -32,7 +32,7 @@ class FailsOnTheThird(Invoker):
     def invoke(self, **options):
         self.asked += 1
         if self.asked == 3:
-            raise RuntimeError("the agent is broken")
+            raise never_reached("the agent is broken")
         return super().invoke(**options)
 
 

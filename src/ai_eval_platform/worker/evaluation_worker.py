@@ -35,9 +35,13 @@ worker counts only a failure that the service did not record. Retry is
 at-least-once: a crash after the broker-style side effects
 but before the attempt is recorded can repeat work, which the release service
 makes safe by reusing completed runs and refusing to resume an execution that
-already produced an evidence bundle. A failure that carries a
-``claimed_stop_code`` of the agent or the stop reason ``STEP_LIMIT`` is never
-repeated: the row is ``failed`` after that attempt.
+already produced an evidence bundle.
+
+A failed question to the agent is repeated only when ``decide_repeat`` in
+``evaluation/repeat_policy`` allows it for the stored request. A refusal with a
+``RefusalCode`` ends the job at once. Any other failure, such as a lost database
+connection, is repeated within the bound. The job row shows the code of the
+reason behind the first error text.
 """
 
 from __future__ import annotations
@@ -469,7 +473,7 @@ class EvaluationWorker:
             if row.status == JOB_STATUS_COMPLETED:
                 return JOB_STATUS_COMPLETED
 
-            attempt.count(row, error)
+            attempt.count(session, row, error)
 
         return self._report_failure(error, attempt)
 
@@ -482,26 +486,29 @@ class EvaluationWorker:
                 attempt.attempts,
                 attempt.max_attempts,
                 self._retry_delay_seconds,
-                error,
+                type(error).__name__,
             )
             return JOB_STATUS_RETRY_PENDING
 
         record_job_failure(type(error).__name__)
+        code = None if attempt.not_repeated is None else attempt.not_repeated.code
         log_event(
             logger,
             logging.ERROR,
             "evaluation job failed permanently",
             execution_id=attempt.execution_id,
             outcome=JOB_STATUS_FAILED,
+            code=code,
             error_type=type(error).__name__,
             component="worker",
         )
         logger.error(
-            "Execution %s failed permanently after %s/%s attempts: %s",
+            "Execution %s failed permanently after %s/%s attempts: %s (%s)",
             attempt.execution_id,
             attempt.attempts,
             attempt.max_attempts,
-            error,
+            type(error).__name__,
+            code,
         )
         return JOB_STATUS_FAILED
 

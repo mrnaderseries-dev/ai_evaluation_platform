@@ -13,6 +13,7 @@ from ai_eval_platform.evaluation.manifest import content_hash
 from ai_eval_platform.storage.models import AgentCallAttempt, Base, CoverageGapOccurrence, EvaluationResult, PolicyDecision, Run
 from ai_eval_platform.worker.evaluation_worker import EvaluationWorker
 
+from tests.evaluation.repeat_support import declare
 from tests.evaluation.test_agent_failure_codes import answer, serving
 from tests.evaluation.test_http_invoker import invoker
 from tests.evaluation.test_run_attempts import _refuse_inserts
@@ -69,6 +70,7 @@ def test_a_failure_and_a_broken_ledger_leave_answers_and_decision_the_same(new_f
     outcomes, entries = [], []
     for replies, broken in (((good,), False), ((answer(503), good), False), ((answer(503), good), True)):
         factory = new_factory()
+        declare(factory)
         execution_id = _begin(factory)
         if broken:
             _refuse_inserts(factory, "coverage_gap_occurrences", "NEW.kind = 'AGENT_CALL_FAILED'")

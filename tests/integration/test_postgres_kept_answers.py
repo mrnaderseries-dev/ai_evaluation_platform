@@ -6,6 +6,7 @@ from contextlib import contextmanager
 
 import pytest
 
+from tests.evaluation.repeat_support import declare
 from tests.integration.postgres_support import SessionFactory, apply_migrations, fresh_database, requires_postgres
 from tests.release.semantics4_support import TENANT, seed
 from tests.worker.kept_answer_support import (
@@ -25,6 +26,7 @@ def _database(tenant_id=None):
         factory = SessionFactory(url)
         try:
             seed(factory, n=CASES, tenant_id=tenant_id)
+            declare(factory)
             yield url, factory
         finally:
             factory.dispose()

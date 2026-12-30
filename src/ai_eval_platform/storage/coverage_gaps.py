@@ -11,7 +11,7 @@ from enum import Enum
 from typing import Any
 
 from pydantic import BaseModel
-from sqlalchemy import func, select, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import Session
 
 from ai_eval_platform.evaluation.agent_failure import DetailCode
@@ -401,6 +401,29 @@ def _undeclared_tool(
             source_key=raw_sha256(json.dumps([run.run_id, tool_name]).encode("utf-8")),
         )
     ]
+
+
+def tool_outside_names_was_used(
+    session: Session, agent_version_id: str, names: Iterable[str]
+) -> bool:
+    """Whether a stored run of this version used a tool that is not in ``names``.
+
+    The stored steps are read, not the TOOL_UNDECLARED gaps. A gap does not
+    name the tool, and none is recorded while a version has no profile.
+    """
+    tool_name = Event.payload["tool_name"].as_string()
+    found = session.scalar(
+        select(Event.event_id)
+        .join(Run, Run.run_id == Event.run_id)
+        .where(
+            Run.agent_version_id == agent_version_id,
+            Event.event_type.in_(sorted(TOOL_USE_TYPES)),
+            Event.registration.is_(None),
+            or_(tool_name.is_(None), tool_name.not_in(sorted(names))),
+        )
+        .limit(1)
+    )
+    return found is not None
 
 
 def record_undeclared_tool(session: Session, run: Run, event: Event) -> None:

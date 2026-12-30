@@ -13,6 +13,7 @@ from ai_eval_platform.worker.evaluation_worker import EvaluationWorker
 from tools.full_run import compare
 from tools.full_run.scenarios import snapshot
 
+from tests.evaluation.repeat_support import declare
 from tests.evaluation.test_agent_failure_codes import answer, serving
 from tests.evaluation.test_http_invoker import invoker
 from tests.release.conftest import BASELINE_VERSION, CANDIDATE_VERSION
@@ -76,6 +77,7 @@ def test_the_numbers_change_neither_the_decision_nor_the_exit_code():
 
 def test_collect_reads_the_numbers_of_a_real_job(new_factory):  # noqa: F811
     factory = new_factory()
+    declare(factory)
     execution_id = _begin(factory)
     with serving(answer(503), good) as (url, _seen):
         worker = EvaluationWorker(session_factory=factory, service=trigger(factory, invoker(url), "w"))
@@ -111,10 +113,11 @@ def test_collect_shows_a_real_job_that_stopped_at_its_first_case(new_factory):  
 
 def test_a_job_that_was_repeated_shows_its_own_results_and_no_case_asked_after_its_answer(new_factory):  # noqa: F811
     factory = new_factory()
+    declare(factory)
     execution_id = _begin(factory)
-    with serving(good, good, answer(401), good) as (url, seen):
+    with serving(good, good, answer(503), good) as (url, seen):
         worker = EvaluationWorker(
-            session_factory=factory, service=trigger(factory, invoker(url), "w"), clock=lambda: now[0]
+            session_factory=factory, service=trigger(factory, invoker(url, max_attempts=1), "w"), clock=lambda: now[0]
         )
         now = [datetime.now(timezone.utc)]
         assert worker.run_once().retried == 1
@@ -127,7 +130,7 @@ def test_a_job_that_was_repeated_shows_its_own_results_and_no_case_asked_after_i
         snapshot=lambda wanted: snapshot(stack, None, wanted),
     )
     text = "\n".join(compare.result_lines(compare.collect(prepared, execution_id, NAMES)))
-    assert "1 JOB after AUTH_REJECTED" in text and "asked again although already answered" not in text
+    assert "1 JOB after SERVICE_UNAVAILABLE" in text and "asked again although already answered" not in text
     assert "reached at the first attempt 9 of 10, at the last attempt 10 of 10" in text
 
 

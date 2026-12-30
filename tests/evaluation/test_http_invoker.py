@@ -27,6 +27,7 @@ from ai_eval_platform.entrypoints.composition import (
     RuntimeConfigurationError,
     build_http_agent_invoker,
 )
+from tests.evaluation.repeat_support import RuleListener
 
 CONTEXT = {
     "agent_id": "agent-1",
@@ -138,6 +139,7 @@ def ask(target: HttpAgentInvoker):
         agent_version_id=CONTEXT["agent_version_id"],
         agent_version=CONTEXT["agent_version"],
         question="What is 2 + 2?",
+        repeats=RuleListener(),
     )
 
 
@@ -353,7 +355,7 @@ def test_environment_builds_the_configured_invoker():
 
     assert target is not None
     assert target.endpoint == "https://agent.test/evaluate"
-    assert target.max_attempts == 4
+    assert target.max_attempts == 2
 
 
 @pytest.mark.parametrize(

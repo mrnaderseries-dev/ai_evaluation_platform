@@ -20,6 +20,7 @@ from ai_eval_platform.evaluation.errors import EvaluationExecutionError
 from ai_eval_platform.observability.logging import redact_fields
 from ai_eval_platform.schemas.events.lifecycle_events import StopReason
 
+from tests.evaluation.repeat_support import RuleListener
 from tests.evaluation.test_http_invoker import CONTEXT, invoker
 from tests.evaluation.test_run_lifecycle import (  # noqa: F401
     _ordered,
@@ -94,9 +95,9 @@ def answer(status: int, body: bytes = b"", *, missing: int = 0, headers: bytes =
     )
 
 
-def failure_of(url, **settings) -> tuple[Exception, AgentFailure]:
+def failure_of(url, harmless=True, **settings) -> tuple[Exception, AgentFailure]:
     with pytest.raises(Exception) as raised:
-        invoker(url, token=TOKEN, **settings).invoke(**CONTEXT, question=QUESTION)
+        invoker(url, token=TOKEN, **settings).invoke(**CONTEXT, question=QUESTION, repeats=RuleListener(harmless))
     return raised.value, raised.value.agent_failure
 
 
@@ -113,14 +114,14 @@ def test_the_list_of_codes_is_closed():
     [
         (401, Code.AUTH_REJECTED, 1), (403, Code.AUTH_REJECTED, 1), (407, Code.AUTH_REJECTED, 1),
         (404, Code.ENDPOINT_NOT_FOUND, 1), (410, Code.ENDPOINT_NOT_FOUND, 1),
-        (429, Code.RATE_LIMITED, 3),
-        (502, Code.SERVICE_UNAVAILABLE, 3), (503, Code.SERVICE_UNAVAILABLE, 3), (504, Code.SERVICE_UNAVAILABLE, 3),
-        (500, Code.SERVER_ERROR, 3), (501, Code.SERVER_ERROR, 1),
+        (429, Code.RATE_LIMITED, 2),
+        (502, Code.SERVICE_UNAVAILABLE, 2), (503, Code.SERVICE_UNAVAILABLE, 2), (504, Code.SERVICE_UNAVAILABLE, 1),
+        (500, Code.SERVER_ERROR, 2), (501, Code.SERVER_ERROR, 1),
         (400, Code.REQUEST_REJECTED, 1), (408, Code.REQUEST_REJECTED, 1), (422, Code.REQUEST_REJECTED, 1),
         (307, Code.UNKNOWN, 1),
     ],
 )
-def test_an_http_status_gives_its_code_and_the_retries_stay(status, code, attempts):
+def test_an_http_status_gives_its_code_and_at_most_one_repeat(status, code, attempts):
     with serving(answer(status, b"no")) as (url, seen):
         error, failure = failure_of(url)
     assert failure == AgentFailure(code, status, attempts)
@@ -129,22 +130,39 @@ def test_an_http_status_gives_its_code_and_the_retries_stay(status, code, attemp
 
 
 @pytest.mark.parametrize(
-    ("reply", "code", "status", "error_type"),
+    ("reply", "code", "status", "error_type", "attempts"),
     [
-        (b"", Code.CONNECTION_LOST, None, "RemoteDisconnected"),
-        (RESET, Code.CONNECTION_LOST, None, "ConnectionResetError"),
-        (answer(200, b'{"con', missing=95), Code.CONNECTION_LOST, 200, "IncompleteRead"),
-        (answer(503, b"busy", missing=95), Code.SERVICE_UNAVAILABLE, 503, "IncompleteRead"),
-        (answer(401, b"no", missing=95), Code.AUTH_REJECTED, 401, "IncompleteRead"),
-        (b"hello there\r\n\r\n", Code.INVALID_RESPONSE, None, "BadStatusLine"),
+        (b"", Code.CONNECTION_LOST, None, "RemoteDisconnected", 2),
+        (RESET, Code.CONNECTION_LOST, None, "ConnectionResetError", 2),
+        (answer(200, b'{"con', missing=95), Code.CONNECTION_LOST, 200, "IncompleteRead", 2),
+        (answer(503, b"busy", missing=95), Code.SERVICE_UNAVAILABLE, 503, "IncompleteRead", 2),
+        (answer(401, b"no", missing=95), Code.AUTH_REJECTED, 401, "IncompleteRead", 1),
+        (b"hello there\r\n\r\n", Code.INVALID_RESPONSE, None, "BadStatusLine", 1),
     ],
 )
-def test_a_broken_connection_has_a_code_and_the_error_stays_the_same(reply, code, status, error_type):
+def test_a_broken_connection_has_a_code_and_the_error_stays_the_same(reply, code, status, error_type, attempts):
     with serving(reply) as (url, seen):
         error, failure = failure_of(url)
-    assert failure == AgentFailure(code, status, 1)
+    assert failure == AgentFailure(code, status, attempts)
     assert type(error).__name__ == error_type and not hasattr(error, "stop_reason")
-    assert len(seen) == 1
+    assert len(seen) == attempts
+
+
+@pytest.mark.parametrize("reply", [answer(429), answer(500), answer(503), b"", RESET, answer(200, b'{"con', missing=95)])
+def test_without_a_yes_of_the_listener_there_is_one_request(reply):
+    with serving(reply) as (url, seen):
+        failure_of(url, harmless=False)
+        assert len(seen) == 1
+        with pytest.raises(Exception):
+            invoker(url).invoke(**CONTEXT, question=QUESTION)
+    assert len(seen) == 2
+
+
+@pytest.mark.parametrize(("setting", "requests"), [(1, 1), (2, 2), (3, 2), (9, 2)])
+def test_the_setting_only_lowers_the_requests_of_a_call(setting, requests):
+    with serving(answer(503)) as (url, seen):
+        failure_of(url, max_attempts=setting)
+    assert len(seen) == requests
 
 
 def test_the_status_of_an_earlier_attempt_is_not_kept():
@@ -158,7 +176,7 @@ def test_an_agent_that_accepts_no_connection():
     with socket.create_server(("127.0.0.1", 0)) as listener:
         url = f"http://127.0.0.1:{listener.getsockname()[1]}/"
     error, failure = failure_of(url)
-    assert failure == AgentFailure(Code.CONNECTION_FAILED, None, 3)
+    assert failure == AgentFailure(Code.CONNECTION_FAILED, None, 2)
     assert error.stop_reason is StopReason.AGENT_ERROR
 
 
@@ -223,7 +241,7 @@ def test_the_code_is_logged_without_token_question_or_answer(caplog):
         failure_of(url)
     (record,) = [item for item in caplog.records if hasattr(item, "fields")]
     assert redact_fields(record.fields) == {
-        "code": "SERVER_ERROR", "status": 500, "attempt": 3, "max_attempts": 3,
+        "code": "SERVER_ERROR", "status": 500, "attempt": 2, "max_attempts": 2,
         "error_type": "EvaluationExecutionError", "component": "http_invoker",
     }
     written = json.dumps([[item.getMessage(), str(item.__dict__)] for item in caplog.records])

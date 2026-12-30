@@ -311,6 +311,33 @@ def attempts_of_execution(
     return list(session.scalars(statement))
 
 
+def attempts_of_question(
+    session: Session, execution_id: str, agent_version_id: str, case_id: str
+) -> list[AgentCallAttempt]:
+    session.flush()
+    return list(
+        session.scalars(
+            select(AgentCallAttempt)
+            .where(
+                AgentCallAttempt.execution_id == execution_id,
+                AgentCallAttempt.agent_version_id == agent_version_id,
+                AgentCallAttempt.case_id == case_id,
+            )
+            .order_by(AgentCallAttempt.attempt_number)
+        )
+    )
+
+
+def newest_attempt_of_run(session: Session, run_id: str) -> AgentCallAttempt | None:
+    session.flush()
+    return session.scalar(
+        select(AgentCallAttempt)
+        .where(AgentCallAttempt.run_id == run_id)
+        .order_by(AgentCallAttempt.attempt_number.desc())
+        .limit(1)
+    )
+
+
 __all__ = [
     "AttemptAlreadyClosedError",
     "AttemptCause",
@@ -322,9 +349,11 @@ __all__ = [
     "ReachedAgent",
     "WORKER_LOST",
     "attempts_of_execution",
+    "attempts_of_question",
     "close_attempt",
     "close_lost_attempts",
     "close_run_attempts",
+    "newest_attempt_of_run",
     "open_attempt",
     "open_first_attempt_of_run",
 ]

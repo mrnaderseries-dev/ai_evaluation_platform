@@ -12,6 +12,7 @@ from ai_eval_platform.storage.agent_call_numbers import call_numbers
 from ai_eval_platform.storage.coverage_gaps import CoverageGapRepository, record_failed_call
 from ai_eval_platform.storage.models import AgentCallAttempt, CoverageGapOccurrence, Run
 
+from tests.evaluation.repeat_support import declare
 from tests.integration.postgres_support import SessionFactory, requires_postgres
 from tests.integration.test_postgres_call_attempts_of_workers import (  # noqa: F401
     EXECUTION,
@@ -36,6 +37,7 @@ def _entries(factory):
 def test_the_ledger_takes_the_first_failure_and_only_once(database):
     _url, factory = database
     seed_execution(factory.engine)
+    declare(factory, versions=("av-t-1",))
     results = []
     _repeat(_running(factory, "run-repeated"), results)
     with factory() as session:

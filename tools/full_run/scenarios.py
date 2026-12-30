@@ -382,11 +382,11 @@ def exported_cases_one_undeclared(stack: Stack, report: Report) -> None:
     _decided_by_the_file(report, state, cases)
 
 
-def _no_decision(report: Report, state: dict[str, Any]) -> None:
+def _no_decision(report: Report, state: dict[str, Any], attempts: int) -> None:
     report.expect(state["decisions"] == [], "a decision exists although data is missing")
     report.expect(state["api_status"] == "failed", "the API does not report the job as failed")
-    report.expect([(job["status"], job["attempts"]) for job in state["jobs"]] == [("failed", 3)],
-                  "the job did not fail after three attempts")
+    report.expect([(job["status"], job["attempts"]) for job in state["jobs"]] == [("failed", attempts)],
+                  f"the job did not fail after {attempts} attempt(s)")
 
 
 def agent_stopped(stack: Stack, report: Report) -> None:
@@ -405,7 +405,7 @@ def agent_stopped(stack: Stack, report: Report) -> None:
     stack.processes.kill(agent)
     prepared.finished(execution_id)
     state = report.states["end"] = prepared.snapshot(execution_id)
-    _no_decision(report, state)
+    _no_decision(report, state, 2)
     report.expect(any("AGENT_ERROR" in name for name in state["runs"]), "no run says AGENT_ERROR")
 
 
@@ -417,7 +417,7 @@ def agent_slow(stack: Stack, report: Report) -> None:
         stack.start_worker(proxy.url, AI_EVAL_AGENT_TIMEOUT_SECONDS="4")
         prepared.finished(execution_id)
         state = report.states["end"] = prepared.snapshot(execution_id)
-    _no_decision(report, state)
+    _no_decision(report, state, 1)
     report.expect(any("TIMEOUT" in name for name in state["runs"]), "no run says TIMEOUT")
 
 
@@ -450,7 +450,7 @@ def events_refused(stack: Stack, report: Report) -> None:
         stack.start_worker(proxy.url)
         prepared.finished(execution_id)
         state = report.states["end"] = prepared.snapshot(execution_id)
-    _no_decision(report, state)
+    _no_decision(report, state, 1)
     report.expect(any(name.startswith("EVENT_REFUSED") for name in state["gaps"]), "no EVENT_REFUSED gap")
 
 
@@ -471,6 +471,10 @@ def _field_missing(runs: int) -> dict[str, int]:
         "FIELD_MISSING run_settings storage": runs,
         "FIELD_MISSING tool_versions storage": runs,
     }
+
+
+def _failed_calls(code: str, runs: int) -> dict[str, int]:
+    return {f"AGENT_CALL_FAILED {code} execution": runs}
 
 
 def _failed_without_decision(report: Report, state: dict[str, Any], attempts: int) -> None:
@@ -499,15 +503,15 @@ def _fault_job(stack: Stack, report: Report, fault: Callable[[str], Any]) -> dic
 
 def http_401_every_call(stack: Stack, report: Report) -> None:
     state = _fault_job(stack, report, unauthorized_for)
-    _failed_without_decision(report, state, 3)
-    report.expect(report.notes["agent requests"] == 18, "the agent was not asked 18 times")
-    report.expect(report.notes["agent requests for the fault case"] == 3, "the fault case was not asked 3 times")
+    _failed_without_decision(report, state, 1)
+    report.expect(report.notes["agent requests"] == 6, "the agent was not asked 6 times")
+    report.expect(report.notes["agent requests for the fault case"] == 1, "the fault case was asked again")
     report.expect(
-        state["runs"] == {"completed COMPLETED COMPLETE": 15, "failed AGENT_ERROR COMPLETE": 3},
-        "the runs do not show three AGENT_ERROR failures",
+        state["runs"] == {"completed COMPLETED COMPLETE": 5, "failed AGENT_ERROR COMPLETE": 1},
+        "the runs do not show one AGENT_ERROR failure",
     )
     report.expect(state["claimed_codes"] == {}, "a claimed stop code was stored")
-    report.expect(state["gaps"] == _field_missing(18), "the 401 left other gaps")
+    report.expect(state["gaps"] == {**_field_missing(6), **_failed_calls("AUTH_REJECTED", 1)}, "the 401 left other gaps")
 
 
 def http_500_once(stack: Stack, report: Report) -> None:
@@ -520,7 +524,7 @@ def http_500_once(stack: Stack, report: Report) -> None:
     )
     report.expect(state["runs"] == {"completed COMPLETED COMPLETE": 20}, "not every run is complete")
     report.expect(state["claimed_codes"] == {}, "a claimed stop code was stored")
-    report.expect(state["gaps"] == _field_missing(20), "the repaired 500 left other gaps")
+    report.expect(state["gaps"] == {**_field_missing(20), **_failed_calls("SERVER_ERROR", 1)}, "the repaired 500 left other gaps")
     report.expect(
         [(item["outcome"], item["rule"]) for item in state["decisions"]]
         == [("allowed", "all_requirements_satisfied")],
@@ -532,28 +536,28 @@ def http_500_once(stack: Stack, report: Report) -> None:
 
 def connection_closes_mid_answer(stack: Stack, report: Report) -> None:
     state = _fault_job(stack, report, close_connection_mid_answer)
-    _failed_without_decision(report, state, 3)
-    report.expect(report.notes["agent requests"] == 18, "the agent was not asked 18 times")
+    _failed_without_decision(report, state, 2)
+    report.expect(report.notes["agent requests"] == 8, "the agent was not asked 8 times")
     report.expect(report.notes["agent requests for the fault case"] == 3, "the fault case was not asked 3 times")
     report.expect(
-        state["runs"] == {"completed COMPLETED COMPLETE": 15, "failed AGENT_ERROR COMPLETE": 3},
-        "the runs do not show three AGENT_ERROR failures",
+        state["runs"] == {"completed COMPLETED COMPLETE": 5, "failed AGENT_ERROR COMPLETE": 2},
+        "the runs do not show two AGENT_ERROR failures",
     )
     report.expect(state["claimed_codes"] == {}, "a claimed stop code was stored")
-    report.expect(state["gaps"] == _field_missing(18), "the connection loss left other gaps")
+    report.expect(state["gaps"] == {**_field_missing(7), **_failed_calls("CONNECTION_LOST", 2)}, "the connection loss left other gaps")
 
 
 def body_not_json(stack: Stack, report: Report) -> None:
     state = _fault_job(stack, report, not_json_body)
-    _failed_without_decision(report, state, 3)
-    report.expect(report.notes["agent requests"] == 18, "the agent was not asked 18 times")
-    report.expect(report.notes["agent requests for the fault case"] == 3, "the fault case was not asked 3 times")
+    _failed_without_decision(report, state, 1)
+    report.expect(report.notes["agent requests"] == 6, "the agent was not asked 6 times")
+    report.expect(report.notes["agent requests for the fault case"] == 1, "the fault case was asked again")
     report.expect(
-        state["runs"] == {"completed COMPLETED COMPLETE": 15, "failed INVALID_OUTPUT COMPLETE": 3},
-        "the runs do not show three INVALID_OUTPUT failures",
+        state["runs"] == {"completed COMPLETED COMPLETE": 5, "failed INVALID_OUTPUT COMPLETE": 1},
+        "the runs do not show one INVALID_OUTPUT failure",
     )
     report.expect(state["claimed_codes"] == {}, "a claimed stop code was stored")
-    report.expect(state["gaps"] == _field_missing(18), "the bad body left other gaps")
+    report.expect(state["gaps"] == {**_field_missing(6), **_failed_calls("INVALID_RESPONSE", 1)}, "the bad body left other gaps")
 
 
 def step_limit_then_answer(stack: Stack, report: Report) -> None:
@@ -584,16 +588,16 @@ def claimed_model_unavailable_without_support(stack: Stack, report: Report) -> N
 
 def unknown_claimed_stop_code(stack: Stack, report: Report) -> None:
     state = _fault_job(stack, report, unknown_claimed_code_fault)
-    _failed_without_decision(report, state, 3)
-    report.expect(report.notes["agent requests"] == 18, "the agent was not asked 18 times")
-    report.expect(report.notes["agent requests for the fault case"] == 3, "the fault case was not asked 3 times")
+    _failed_without_decision(report, state, 1)
+    report.expect(report.notes["agent requests"] == 6, "the agent was not asked 6 times")
+    report.expect(report.notes["agent requests for the fault case"] == 1, "the fault case was asked again")
     report.expect(
-        state["runs"] == {"completed COMPLETED COMPLETE": 15, "failed INVALID_OUTPUT COMPLETE": 3},
-        "the runs do not show three INVALID_OUTPUT failures",
+        state["runs"] == {"completed COMPLETED COMPLETE": 5, "failed INVALID_OUTPUT COMPLETE": 1},
+        "the runs do not show one INVALID_OUTPUT failure",
     )
     report.expect(state["claimed_codes"] == {}, "the unknown claimed code was stored")
-    expected_gaps = {**_field_missing(18), "EVENT_REFUSED OUT_OF_COFFEE agent_output": 3}
-    report.expect(state["gaps"] == expected_gaps, "the unknown claimed code did not leave three gaps")
+    expected_gaps = {**_field_missing(6), "EVENT_REFUSED OUT_OF_COFFEE agent_output": 1}
+    report.expect(state["gaps"] == expected_gaps, "the unknown claimed code did not leave one gap")
 
 
 def _the_decision(report: Report) -> dict[str, Any]:
@@ -659,7 +663,7 @@ def write_handling_missing(stack: Stack, report: Report) -> None:
         state = report.states["refused in the worker"] = prepared.snapshot(execution_id)
         report.notes["agent requests"] = proxy.requests
     report.expect(status == 409 and at_trigger["jobs"] == [], "the trigger started a job")
-    _no_decision(report, state)
+    _no_decision(report, state, 1)
     report.expect(report.notes["agent requests"] == 0 and state["runs"] == {}, "the agent was called")
     report.expect(state["gaps"] == {
         "EVALUATION_REFUSED WRITE_HANDLING_MISSING execution": 1,

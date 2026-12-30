@@ -67,7 +67,7 @@ class AnswerDetail:
 
 
 class RepeatListener(Protocol):
-    def request_failed(self, failed: FailedRequest) -> None: ...
+    def request_failed(self, failed: FailedRequest) -> bool: ...
 
     def may_repeat(self) -> bool: ...
 
@@ -120,7 +120,7 @@ def choice_problem(value: object) -> DetailCode:
     return DetailCode.UNKNOWN_VALUE if isinstance(value, str) else DetailCode.WRONG_TYPE
 
 
-def _code_for_status(status: int) -> AgentFailureCode:
+def failure_code_for_status(status: int) -> AgentFailureCode:
     if status in _STATUS_CODES:
         return _STATUS_CODES[status]
     if 400 <= status < 500:
@@ -134,7 +134,7 @@ def classify_agent_failure(
     error: BaseException, *, http_status: int | None = None
 ) -> AgentFailureCode:
     if http_status is not None and not 200 <= http_status < 300:
-        return _code_for_status(http_status)
+        return failure_code_for_status(http_status)
 
     before_the_answer = isinstance(error, urllib.error.URLError)
     found = error.reason if before_the_answer else error
@@ -163,6 +163,7 @@ __all__ = [
     "answer_detail_of",
     "choice_problem",
     "classify_agent_failure",
+    "failure_code_for_status",
     "refused_answer",
     "text_problem",
 ]

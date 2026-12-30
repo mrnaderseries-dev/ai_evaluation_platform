@@ -3,7 +3,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
-from ai_eval_platform.evaluation.agent_failure import AgentFailureCode, ReachedAgent
+from ai_eval_platform.evaluation.agent_failure import (
+    AgentFailureCode,
+    ReachedAgent,
+    failure_code_for_status,
+)
 from ai_eval_platform.schemas.agent_profile import (
     AgentProfile,
     CapabilityState,
@@ -67,22 +71,6 @@ _STATUS_CODES = frozenset(
 _CONNECTION_CODES = frozenset(
     {AgentFailureCode.CONNECTION_FAILED, AgentFailureCode.CONNECTION_LOST}
 )
-
-
-def _status_failure_code(status: int) -> AgentFailureCode | None:
-    if status == 429:
-        return AgentFailureCode.RATE_LIMITED
-    if 400 <= status < 500:
-        if status in (401, 403, 407):
-            return AgentFailureCode.AUTH_REJECTED
-        if status in (404, 410):
-            return AgentFailureCode.ENDPOINT_NOT_FOUND
-        return AgentFailureCode.REQUEST_REJECTED
-    if status in (502, 503, 504):
-        return AgentFailureCode.SERVICE_UNAVAILABLE
-    if 500 <= status < 600:
-        return AgentFailureCode.SERVER_ERROR
-    return None
 
 
 def _is_connection_lost_2xx(
@@ -161,7 +149,7 @@ def _contradicts_itself(
             return True
         if failure_code is None:
             return True
-        if _status_failure_code(http_status) is not failure_code:
+        if failure_code_for_status(http_status) is not failure_code:
             return True
     if failure_code in _CONNECTION_CODES and stop_reason not in (
         None,
@@ -195,7 +183,7 @@ def _passing_failure(
         return http_status is None or _is_connection_lost_2xx(failure_code, http_status)
     if http_status not in _PASSING_STATUSES:
         return False
-    return _status_failure_code(http_status) is failure_code
+    return failure_code_for_status(http_status) is failure_code
 
 
 def _no(reason: RepeatReason, message: str | None = None) -> RepeatDecision:

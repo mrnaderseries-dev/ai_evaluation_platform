@@ -6,8 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from ai_eval_platform.evaluation.agent_stop import never_repeated
 from ai_eval_platform.evaluation.errors import EvaluationExecutionError
+from ai_eval_platform.evaluation.question_repeats import FailedQuestion, failed_question_of, mark_failed_question
+from ai_eval_platform.evaluation.repeat_policy import decide_repeat
 from ai_eval_platform.evaluation.step_limit import StepCheck, StepState, check_steps
 from ai_eval_platform.schemas.events.lifecycle_events import ClaimedStopCode, StopReason
 
@@ -44,14 +45,23 @@ def wrapped(inner):
         return error
 
 
+def _repeated(**known):
+    unknown = dict.fromkeys(("failure_code", "http_status", "stop_reason", "claimed_stop_code", "reached_agent"))
+    return decide_repeat(**{**unknown, **known}, harmless=True, requests_sent=1).repeat
+
+
 @pytest.mark.parametrize("reason", list(StopReason))
-def test_of_all_stop_reasons_only_the_step_limit_is_never_repeated(reason):
-    error = EvaluationExecutionError("x", stop_reason=reason)
-    assert never_repeated(error) is never_repeated(wrapped(error)) is (reason is StopReason.STEP_LIMIT)
+def test_of_all_stop_reasons_alone_only_a_lost_worker_may_be_repeated(reason):
+    assert _repeated(stop_reason=reason) is (reason is StopReason.WORKER_LOST)
 
 
-def test_a_claimed_code_is_never_repeated_and_a_plain_error_is():
-    error = EvaluationExecutionError("x", stop_reason=StopReason.AGENT_ERROR)
-    error.claimed_stop_code = ClaimedStopCode.CONTEXT_LIMIT
-    assert never_repeated(wrapped(error)) is True
-    assert never_repeated(RuntimeError("x")) is never_repeated(None) is False
+@pytest.mark.parametrize("code", list(ClaimedStopCode))
+def test_a_claimed_code_is_never_repeated(code):
+    assert _repeated(stop_reason=StopReason.AGENT_ERROR, claimed_stop_code=code) is False
+
+
+def test_a_failed_question_is_found_behind_another_error_and_a_plain_error_has_none():
+    error, question = EvaluationExecutionError("x"), FailedQuestion("run-1")
+    mark_failed_question(error, question)
+    assert failed_question_of(error) is failed_question_of(wrapped(error)) is question
+    assert failed_question_of(RuntimeError("x")) is failed_question_of(None) is None

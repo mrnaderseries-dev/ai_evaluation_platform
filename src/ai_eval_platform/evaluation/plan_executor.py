@@ -80,6 +80,7 @@ from ai_eval_platform.storage.repositories import (
 from .agent_failure import DetailCode, choice_problem, refused_answer
 from .agent_stop import claimed_stop_code_of
 from .domain import EvaluationStatus
+from .question_repeats import mark_failed_question
 from .refusals import RefusalCode, refused
 from .errors import EvaluationConfigurationError, EvaluationExecutionError
 from .kept_answers import kept_answers
@@ -227,10 +228,11 @@ class AgentInvoker(Protocol):
     ``run: AgentRunContext``, so the agent can report its own step events.
 
     An invoker whose ``accepts_repeat_listener`` is true also receives
-    ``repeats: RepeatListener``. It calls ``request_failed`` when a request
-    failed and will be repeated, then ``may_repeat`` directly before it sends
-    the repeat. When that returns false it sends nothing more and raises the
-    failure it already has.
+    ``repeats: RepeatListener`` and asks it before every repeat. It calls
+    ``request_failed`` when a request failed, then ``may_repeat`` directly
+    before it sends the repeat. When one of them returns false it sends nothing
+    more and raises the failure it already has. An invoker that gets no
+    listener does not repeat.
     """
 
     def invoke(
@@ -954,6 +956,7 @@ class EvaluationPlanExecutor:
         except BaseException as error:
             reason = stop_reason_for(error)
             shown = _error_without_question(error, question, inputs or RunInputs())
+            mark_failed_question(shown, attempts.question)
 
             if answered and getattr(error, "stop_reason", None) is None and (
                 isinstance(error, Exception)

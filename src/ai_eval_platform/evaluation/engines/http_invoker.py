@@ -12,8 +12,8 @@ it.
 What it does not do
 -------------------
 It never invents an answer. There is no default content, no zero-score fallback
-and no "best effort" parse: a timeout, an HTTP failure that survives the retry
-budget, or a body that is not JSON raises
+and no "best effort" parse: a timeout, an HTTP failure that is not repaired by a
+repeat, or a body that is not JSON raises
 :class:`EvaluationExecutionError`, and the executor fails the evaluation run.
 An unmeasured case must look unmeasured, not like a passing one.
 
@@ -32,20 +32,22 @@ Configuration (environment only)
 ``AI_EVAL_AGENT_TIMEOUT_SECONDS``
     Per-attempt timeout, default ``30``.
 ``AI_EVAL_AGENT_MAX_ATTEMPTS``
-    Total attempts per invocation, default ``3``. ``1`` disables retrying.
+    Requests per invocation, default ``2``. ``1`` disables the repeat. A higher
+    value than ``2`` counts as ``2``.
 
 Nothing is configured by default: ``http_invoker_from_environment()`` returns
 ``None`` when the URL is absent, so "no agent endpoint" stays a reportable fact
 instead of a guessed address.
 
-Retries
+Repeats
 -------
-``429``, ``5xx`` and connection failures are retried with exponential backoff,
-bounded by ``AI_EVAL_AGENT_MAX_ATTEMPTS``. A ``429`` carrying a numeric
-``Retry-After`` is honoured up to a ceiling, so a rate limiter's own pacing wins
-over the backoff while still staying bounded. Read timeouts are *not* retried:
-the agent accepts the request, so repeating it can duplicate work — the
-invocation fails instead.
+This class does not know which failure may be repeated. It asks its
+``RepeatListener`` before a repeat, and the listener asks the one rule in
+``repeat_policy``. An invoker without a listener does not repeat.
+
+One invocation sends at most one repeat, after a short pause. A numeric
+``Retry-After`` replaces the pause, up to a ceiling. A third request for the
+same question is left to the repeated job, which waits longer.
 """
 
 from __future__ import annotations
@@ -90,7 +92,8 @@ from .answer_json import UnreadableAnswer, read_answer_json
 logger = logging.getLogger(__name__)
 
 DEFAULT_TIMEOUT_SECONDS = 30.0
-DEFAULT_MAX_ATTEMPTS = 3
+MAX_REQUESTS_PER_CALL = 2
+DEFAULT_MAX_ATTEMPTS = MAX_REQUESTS_PER_CALL
 RETRY_BASE_DELAY_SECONDS = 0.5
 MAX_RETRY_DELAY_SECONDS = 8.0
 
@@ -98,10 +101,6 @@ ENV_URL = "AI_EVAL_AGENT_URL"
 ENV_TOKEN = "AI_EVAL_AGENT_TOKEN"
 ENV_TIMEOUT = "AI_EVAL_AGENT_TIMEOUT_SECONDS"
 ENV_MAX_ATTEMPTS = "AI_EVAL_AGENT_MAX_ATTEMPTS"
-
-#: Statuses worth repeating: the request was not processed, or was rejected for
-#: a reason that can clear. Every other 4xx is permanent.
-RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
 
 _MAX_DETAIL_CHARS = 300
 
@@ -452,9 +451,17 @@ class _Call:
     attempts: int = 0
     http_status: int | None = None
     cause: Exception | None = None
+    headers: Mapping[str, str] | None = None
     connected: bool = False
     understood: bool = False
     storing_seconds: float = 0.0
+
+    def begin_request(self) -> None:
+        self.attempts += 1
+        self.http_status = None
+        self.cause = None
+        self.headers = None
+        self.connected = False
 
     def reached_agent(self) -> ReachedAgent:
         if self.understood:
@@ -512,8 +519,8 @@ class HttpAgentInvoker:
     agent's own steps. The executor validates them; nothing is checked here
     beyond the list itself.
 
-    ``sleep`` is injectable so a retry test does not wait; production keeps the
-    real clock.
+    ``sleep`` is injectable so a test of a repeat does not wait; production keeps
+    the real clock.
     """
 
     accepts_run_context = True
@@ -551,7 +558,7 @@ class HttpAgentInvoker:
 
         self._url = url.strip()
         self._timeout = float(timeout)
-        self._max_attempts = int(max_attempts)
+        self._max_attempts = min(int(max_attempts), MAX_REQUESTS_PER_CALL)
         # Kept private and never rendered: an error message must not carry it.
         self._token = token.strip() if token and token.strip() else None
         self._sleep = sleep or time.sleep
@@ -629,7 +636,19 @@ class HttpAgentInvoker:
 
     def _answer(self, payload: Mapping[str, Any], call: _Call) -> AgentAnswer:
         started = self._clock()
-        document = self._post(payload, call)
+        request = self._request(payload, call)
+
+        while True:
+            try:
+                return self._ask_once(request, call, started)
+            except Exception as error:
+                if not self._may_repeat(call, call.cause or error):
+                    raise
+
+    def _ask_once(
+        self, request: _AgentRequest, call: _Call, started: float
+    ) -> AgentAnswer:
+        document = self._post(request, call)
         seconds = self._clock() - started - call.storing_seconds
         latency_ms = max(0, int(round(seconds * 1000)))
         call.understood = True
@@ -669,7 +688,7 @@ class HttpAgentInvoker:
 
         return headers
 
-    def _post(self, payload: Mapping[str, Any], call: _Call) -> Mapping[str, Any]:
+    def _request(self, payload: Mapping[str, Any], call: _Call) -> _AgentRequest:
         request = _AgentRequest(
             self._url,
             data=json.dumps(payload).encode("utf-8"),
@@ -677,82 +696,66 @@ class HttpAgentInvoker:
             method="POST",
         )
         request.call = call
+        return request
 
-        attempt = 0
+    def _post(self, request: _AgentRequest, call: _Call) -> Mapping[str, Any]:
+        call.begin_request()
 
-        while True:
-            attempt += 1
-            call.attempts = attempt
-            call.http_status = None
-            call.connected = False
+        try:
+            with self._opener.open(request, timeout=self._timeout) as response:
+                call.http_status = response.status
+                body = response.read()
+        except urllib.error.HTTPError as exc:
+            call.http_status = exc.code
+            call.headers = exc.headers
+            body = exc.read() if exc.fp is not None else b""
 
-            try:
-                with self._opener.open(
-                    request,
-                    timeout=self._timeout,
-                ) as response:
-                    call.http_status = response.status
-                    body = response.read()
-            except urllib.error.HTTPError as exc:
-                call.http_status = exc.code
-                body = exc.read() if exc.fp is not None else b""
+            raise EvaluationExecutionError(
+                f"Agent endpoint answered HTTP {exc.code} on attempt "
+                f"{call.attempts} of {self._max_attempts}: {_detail(body)}",
+                stop_reason=StopReason.AGENT_ERROR,
+            ) from None
+        except urllib.error.URLError as exc:
+            call.cause = exc
 
-                if (
-                    exc.code in RETRYABLE_STATUSES
-                    and attempt < self._max_attempts
-                    and self._repeats(call, exc, self._delay(attempt, exc.headers))
-                ):
-                    continue
+            if isinstance(exc.reason, (TimeoutError, socket.timeout)):
+                raise self._timed_out(call) from None
 
-                raise EvaluationExecutionError(
-                    f"Agent endpoint answered HTTP {exc.code} on attempt "
-                    f"{attempt} of {self._max_attempts}: {_detail(body)}",
-                    stop_reason=StopReason.AGENT_ERROR,
-                ) from None
-            except urllib.error.URLError as exc:
-                reason = exc.reason
+            raise EvaluationExecutionError(
+                "Agent endpoint is unreachable after "
+                f"{call.attempts} attempt(s): {type(exc.reason).__name__}.",
+                stop_reason=StopReason.AGENT_ERROR,
+            ) from None
+        except (TimeoutError, socket.timeout) as exc:
+            call.cause = exc
+            raise self._timed_out(call) from None
 
-                if isinstance(reason, (TimeoutError, socket.timeout)):
-                    call.cause = exc
-                    raise EvaluationExecutionError(
-                        "Agent endpoint timed out after "
-                        f"{self._timeout:g}s; the request was not retried "
-                        "because the agent may already be working on it.",
-                        stop_reason=StopReason.TIMEOUT,
-                    ) from None
+        return self._decode(body)
 
-                if attempt < self._max_attempts and self._repeats(
-                    call, exc, self._delay(attempt)
-                ):
-                    continue
+    def _timed_out(self, call: _Call) -> EvaluationExecutionError:
+        moment = (
+            "while it was waiting for the answer; the agent may already be "
+            "working on the request"
+            if call.connected
+            else "before it was connected"
+        )
+        return EvaluationExecutionError(
+            f"Agent endpoint timed out after {self._timeout:g}s {moment}.",
+            stop_reason=StopReason.TIMEOUT,
+        )
 
-                call.cause = exc
-                raise EvaluationExecutionError(
-                    "Agent endpoint is unreachable after "
-                    f"{attempt} attempt(s): {type(reason).__name__}.",
-                    stop_reason=StopReason.AGENT_ERROR,
-                ) from None
-            except (TimeoutError, socket.timeout) as exc:
-                call.cause = exc
-                raise EvaluationExecutionError(
-                    "Agent endpoint timed out after "
-                    f"{self._timeout:g}s; the request was not retried because "
-                    "the agent may already be working on it.",
-                    stop_reason=StopReason.TIMEOUT,
-                ) from None
+    def _may_repeat(self, call: _Call, error: Exception) -> bool:
+        if call.repeats is None or call.attempts >= self._max_attempts:
+            return False
+        if not call.repeats.request_failed(call.failed_request(error)):
+            return False
 
-            return self._decode(body)
-
-    def _repeats(self, call: _Call, error: Exception, delay: float) -> bool:
-        if call.repeats is None:
-            self._sleep(delay)
-            return True
-
-        call.repeats.request_failed(call.failed_request(error))
-        self._sleep(delay)
+        cause, call.cause = call.cause, None
+        self._sleep(self._delay(call.attempts, call.headers))
         started = self._clock()
         allowed = call.repeats.may_repeat()
         call.storing_seconds += self._clock() - started
+        call.cause = cause
         return allowed
 
     def _decode(self, body: bytes) -> Mapping[str, Any]:
@@ -892,6 +895,6 @@ __all__ = [
     "DEFAULT_MAX_ATTEMPTS",
     "DEFAULT_TIMEOUT_SECONDS",
     "HttpAgentInvoker",
-    "RETRYABLE_STATUSES",
+    "MAX_REQUESTS_PER_CALL",
     "http_invoker_from_environment",
 ]

@@ -6,6 +6,7 @@ import threading
 import time
 from typing import Any
 
+from ai_eval_platform.evaluation.agent_failure import AgentFailureCode, FailedRequest, ReachedAgent
 from ai_eval_platform.evaluation.plan_executor import AgentAnswer
 from ai_eval_platform.orchestration.api_trigger import ApiTriggerService
 from ai_eval_platform.worker.evaluation_worker import EvaluationWorker
@@ -15,6 +16,12 @@ from tests.release.semantics4_support import Invoker, evaluators
 
 URL_VARIABLE = "STUCK_JOB_DATABASE_URL"
 READY_LINE = "FAILED WRITTEN"
+
+
+def never_reached(message: str) -> RuntimeError:
+    error = RuntimeError(message)
+    setattr(error, "failed_request", FailedRequest(AgentFailureCode.CONNECTION_FAILED, None, ReachedAgent.NO))
+    return error
 
 
 class FailingInvoker:
@@ -30,7 +37,7 @@ class FailingInvoker:
             return AgentAnswer(content="", stop_reason="STEP_LIMIT")
         if self.kind == "CLAIMED":
             return AgentAnswer(content="", claimed_stop_code="MODEL_UNAVAILABLE")
-        raise RuntimeError("the agent is broken")
+        raise never_reached("the agent is broken")
 
     def _answer_once_then_hang(self, request: dict[str, Any]) -> AgentAnswer:
         if self.asked > 1:

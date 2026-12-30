@@ -23,4 +23,8 @@ def repeat_cause_of(execution_id: str) -> AttemptCause:
     return current[1] if current is not None and current[0] == execution_id else AttemptCause.JOB
 
 
-__all__ = ["repeat_cause_of", "repeating_because"]
+def is_repeated_job(execution_id: str) -> bool:
+    return _current.get() == (execution_id, AttemptCause.JOB)
+
+
+__all__ = ["is_repeated_job", "repeat_cause_of", "repeating_because"]

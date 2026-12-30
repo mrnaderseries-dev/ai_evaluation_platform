@@ -17,6 +17,7 @@ from ai_eval_platform.storage.models import AgentCallAttempt, PersistedPlanExecu
 from ai_eval_platform.storage.repositories import PersistedPlanExecutionRepository
 from ai_eval_platform.worker.evaluation_worker import EvaluationWorker
 
+from tests.evaluation.repeat_support import declare
 from tests.integration.postgres_support import (
     SessionFactory,
     apply_migrations,
@@ -55,9 +56,9 @@ def _now():
     return datetime.now(timezone.utc)
 
 
-def _running(factory, run_id):
+def _running(factory, run_id, case_id="case-a-t-1"):
     attempts = RunAttempts(
-        session_factory=factory, clock=_now, execution_id=EXECUTION, case_id="case-a-t-1", run_id=run_id
+        session_factory=factory, clock=_now, execution_id=EXECUTION, case_id=case_id, run_id=run_id
     )
     with factory() as session:
         job = session.get(PersistedPlanExecution, EXECUTION)
@@ -104,14 +105,15 @@ def _rows(factory, run_id):
 
 def test_two_workers_racing_on_one_run_never_leave_an_open_row(database):
     url, factory = database
-    seed_execution(factory.engine)
+    seed_execution(factory.engine, cases=tuple(f"race{number}" for number in range(ROUNDS)))
+    declare(factory, versions=("av-t-1",))
     slow, fast = SessionFactory(url), SessionFactory(url)
     try:
         for number in range(ROUNDS):
-            run_id = f"race-{number}"
-            _running(factory, run_id)
+            run_id, case_id = f"race-{number}", f"case-race{number}-t-1"
+            _running(factory, run_id, case_id)
             attempts = RunAttempts(
-                session_factory=slow, clock=_now, execution_id=EXECUTION, case_id="case-a-t-1", run_id=run_id
+                session_factory=slow, clock=_now, execution_id=EXECUTION, case_id=case_id, run_id=run_id
             )
             worker = EvaluationWorker(session_factory=fast, service=JobService(fast), owner=f"fast-{number}")
             start, results, claimed = threading.Barrier(2, timeout=30), [], []
@@ -143,6 +145,7 @@ def test_two_workers_racing_on_one_run_never_leave_an_open_row(database):
 def test_a_repeat_waits_for_a_claim_instead_of_blocking_it(database):
     url, factory = database
     seed_execution(factory.engine)
+    declare(factory, versions=("av-t-1",))
     attempts = _running(factory, "run-slow")
     taker, results = SessionFactory(url), []
     thread = threading.Thread(target=_repeat, args=(attempts, results))

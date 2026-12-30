@@ -15,6 +15,7 @@ from ai_eval_platform.evaluation.run_lifecycle import close_lost_runs
 from ai_eval_platform.schemas.events.lifecycle_events import StopReason
 from ai_eval_platform.storage.models import AgentCallAttempt, Run
 
+from tests.evaluation.repeat_support import declare
 from tests.evaluation.test_agent_failure_codes import SILENT, answer, serving
 from tests.evaluation.test_http_invoker import invoker
 from tests.evaluation.test_run_lifecycle import (  # noqa: F401
@@ -74,6 +75,11 @@ def ask(session_factory, plan, agent, clock=lambda: NOW, execution_id="exec-1"):
     return None
 
 
+@pytest.fixture()
+def harmless(session_factory, seeded):
+    declare(session_factory)
+
+
 def asked(session_factory, plan, *answers, **settings):
     with serving(*answers) as (url, seen):
         error = ask(session_factory, plan, invoker(url, **settings))
@@ -89,19 +95,26 @@ def test_an_answer_at_once_is_one_closed_first_row(session_factory, plan):
     assert {row.attempt_number for row in found} == {1}
 
 
-def test_two_failures_and_an_answer_are_three_rows(session_factory, plan):
-    error, found = asked(session_factory, plan, answer(503), answer(503), GOOD)
-    assert error is None
-    first = [row for row in found if row.run_id == next(row.run_id for row in found if row.failure_code)]
+def test_two_failures_and_an_answer_are_three_rows(session_factory, plan, harmless):
+    with serving(answer(503), answer(503), GOOD) as (url, seen):
+        assert ask(session_factory, plan, invoker(url)) is not None
+        assert ask(session_factory, plan, invoker(url)) is None
+    found = no_ended_run_has_an_open_row(session_factory)
+    failed = next(row for row in found if row.failure_code)
+    first = sorted(
+        (row for row in found if (row.agent_version_id, row.case_id) == (failed.agent_version_id, failed.case_id)),
+        key=lambda row: row.attempt_number,
+    )
+    assert len(seen) == len(found) == 6
     assert shape(first) == [
         ("FIRST", "SERVICE_UNAVAILABLE", 503, "MAYBE"),
         ("HTTP", "SERVICE_UNAVAILABLE", 503, "MAYBE"),
-        ("HTTP", None, 200, "YES"),
+        ("JOB", None, 200, "YES"),
     ]
     assert [row.attempt_number for row in first] == [1, 2, 3]
 
 
-def test_the_row_is_stored_and_open_before_each_request_arrives(session_factory, plan):
+def test_the_row_is_stored_and_open_before_each_request_arrives(session_factory, plan, harmless):
     states = []
 
     def look(reply):
@@ -149,7 +162,9 @@ def test_a_timeout_while_connecting_did_not_reach_the_agent(session_factory, pla
         url = f"https://127.0.0.1:{listener.getsockname()[1]}/"
         error = ask(session_factory, plan, invoker(url, timeout=0.3))
     assert error.stop_reason is StopReason.TIMEOUT
-    assert shape(no_ended_run_has_an_open_row(session_factory)) == [("FIRST", "PLATFORM_TIMEOUT", None, "NO")]
+    assert shape(no_ended_run_has_an_open_row(session_factory)) == [
+        ("FIRST", "PLATFORM_TIMEOUT", None, "NO"), ("HTTP", "PLATFORM_TIMEOUT", None, "NO")
+    ]
 
 
 def test_a_refused_connection_has_one_row_for_each_try(session_factory, plan):
@@ -158,7 +173,6 @@ def test_a_refused_connection_has_one_row_for_each_try(session_factory, plan):
     ask(session_factory, plan, invoker(url, timeout=5))
     assert shape(no_ended_run_has_an_open_row(session_factory)) == [
         ("FIRST", "CONNECTION_FAILED", None, "NO"),
-        ("HTTP", "CONNECTION_FAILED", None, "NO"),
         ("HTTP", "CONNECTION_FAILED", None, "NO"),
     ]
 
@@ -171,7 +185,7 @@ def _refuse_inserts(session_factory, table, condition):
         ))
 
 
-def test_a_repeat_that_cannot_be_stored_is_not_sent(session_factory, plan, caplog):
+def test_a_repeat_that_cannot_be_stored_is_not_sent(session_factory, plan, harmless, caplog):
     _refuse_inserts(session_factory, "agent_call_attempts", "NEW.cause = 'HTTP'")
     with caplog.at_level(logging.DEBUG):
         error, found = asked(session_factory, plan, answer(503, b"busy"), GOOD)
@@ -240,7 +254,7 @@ class BackwardClock:
 
 
 @pytest.mark.parametrize("reply", [GOOD, answer(401), body(content="", stop_reason="STEP_LIMIT")])
-def test_a_clock_that_steps_back_gives_an_end_equal_to_the_start(session_factory, plan, reply):
+def test_a_clock_that_steps_back_gives_an_end_equal_to_the_start(session_factory, plan, harmless, reply):
     with serving(answer(503), reply) as (url, seen):
         ask(session_factory, plan, invoker(url), clock=BackwardClock())
     found = no_ended_run_has_an_open_row(session_factory)
@@ -294,17 +308,17 @@ def _counting(session_factory, on_entry=lambda: None):
     return counted, used
 
 
-def test_only_a_repeat_needs_a_transaction_of_its_own(session_factory, plan):
+def test_only_a_repeat_needs_a_transaction_of_its_own(session_factory, plan, harmless):
     counts = []
-    for execution_id, replies in (("exec-1", (GOOD,)), ("exec-2", (answer(503), answer(503), GOOD))):
+    for execution_id, replies in (("exec-1", (GOOD,)), ("exec-2", (answer(503), GOOD))):
         counted, used = _counting(session_factory)
         with serving(*replies) as (url, _seen):
             assert ask(counted, plan, invoker(url), execution_id=execution_id) is None
         counts.append(len(used))
-    assert counts[1] - counts[0] == 2
+    assert counts[1] - counts[0] == 1
 
 
-def test_storing_a_repeat_is_not_part_of_the_latency(session_factory, plan):
+def test_storing_a_repeat_is_not_part_of_the_latency(session_factory, plan, harmless):
     now = [0.0]
 
     def slow_storage():
@@ -314,12 +328,12 @@ def test_storing_a_repeat_is_not_part_of_the_latency(session_factory, plan):
         now[0] += seconds
 
     counted, _used = _counting(session_factory, slow_storage)
-    with serving(answer(503), answer(503), GOOD) as (url, _seen):
+    with serving(answer(503), GOOD) as (url, _seen):
         assert ask(counted, plan, invoker(url, sleep=pause, clock=lambda: now[0])) is None
-    assert sorted(run.duration_ms for run in runs(session_factory)) == [0, 0, 0, 1500]
+    assert sorted(run.duration_ms for run in runs(session_factory)) == [0, 0, 0, 500]
 
 
-def test_a_clock_without_a_time_zone_still_works(session_factory, plan):
+def test_a_clock_without_a_time_zone_still_works(session_factory, plan, harmless):
     with serving(answer(503), GOOD) as (url, seen):
         assert ask(session_factory, plan, invoker(url), clock=lambda: NOW.replace(tzinfo=None)) is None
     assert len(no_ended_run_has_an_open_row(session_factory)) == len(seen) == 5

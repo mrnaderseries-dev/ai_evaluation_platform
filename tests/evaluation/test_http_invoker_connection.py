@@ -115,7 +115,7 @@ def test_a_proxy_from_the_environment_is_used_and_its_error_is_a_maybe(monkeypat
         monkeypatch.delenv("no_proxy", raising=False)
         monkeypatch.delenv("NO_PROXY", raising=False)
         assert reached("http://agent.invalid/evaluate", timeout=5) == "MAYBE"
-    assert len(seen) == 3 and seen[0].startswith(b"POST http://agent.invalid/evaluate ")
+    assert len(seen) == 2 and seen[0].startswith(b"POST http://agent.invalid/evaluate ")
 
 
 def test_a_proxy_that_opens_no_tunnel_did_not_reach_the_agent(monkeypatch):

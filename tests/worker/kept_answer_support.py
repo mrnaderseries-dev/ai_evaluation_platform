@@ -35,7 +35,7 @@ REPO = Path(__file__).resolve().parents[2]
 CASES = 5
 OLD, NEW = BASELINE_VERSION, CANDIDATE_VERSION
 EVERY_QUESTION = [(version, number) for version in (OLD, NEW) for number in range(1, CASES + 1)]
-REFUSED = answer(401)
+REFUSED = answer(503)
 
 
 class CountingAgent:
@@ -73,7 +73,7 @@ def work(factory, agent, passes=1, first_hour=0):
         for number in range(first_hour, first_hour + passes):
             at = datetime.now(timezone.utc) + timedelta(hours=number)
             worker = EvaluationWorker(
-                session_factory=factory, service=trigger(factory, invoker(url), f"worker-{number}"), clock=lambda: at
+                session_factory=factory, service=trigger(factory, invoker(url, max_attempts=1), f"worker-{number}"), clock=lambda: at
             )
             worker.run_once()
         assert len(seen) == len(agent.asked) - asked_before

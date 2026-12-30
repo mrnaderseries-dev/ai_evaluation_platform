@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from collections import Counter
 from uuid import uuid4
 
@@ -24,6 +25,7 @@ from ai_eval_platform.storage.models import (
     Tenant,
 )
 
+from tests.evaluation.repeat_support import declare
 from tests.evaluation.test_http_invoker import invoker
 from tests.evaluation.test_agent_failure_codes import serving
 from tests.evaluation.test_run_attempts import _refuse_inserts
@@ -58,19 +60,28 @@ def _do_not_wait_for_the_disk(connection, _record):
     connection.execute("PRAGMA synchronous = OFF")
 
 
+@pytest.fixture(scope="session")
+def empty_database(tmp_path_factory):
+    path = tmp_path_factory.mktemp("empty") / "empty.db"
+    engine = create_engine(f"sqlite+pysqlite:///{path.as_posix()}", future=True)
+    Base.metadata.create_all(engine)
+    engine.dispose()
+    return path
+
+
 @pytest.fixture()
-def new_database(tmp_path):
+def new_database(tmp_path, empty_database):
     factories = []
 
-    def create(tenant_id=None):
-        url = f"sqlite+pysqlite:///{(tmp_path / f'{uuid4().hex}.db').as_posix()}"
-        engine = create_engine(url, future=True)
-        Base.metadata.create_all(engine)
-        engine.dispose()
+    def create(tenant_id=None, profile=True):
+        path = shutil.copy(empty_database, tmp_path / f"{uuid4().hex}.db")
+        url = f"sqlite+pysqlite:///{path.as_posix()}"
         factory = SessionFactory(url)
         factories.append(factory)
         event.listen(factory.engine, "connect", _do_not_wait_for_the_disk)
         seed(factory, n=CASES, tenant_id=tenant_id)
+        if profile:
+            declare(factory)
         return factory
 
     yield create
@@ -254,7 +265,7 @@ def test_a_run_that_failed_is_not_an_answer(new_database, no_answer):
     execution_id = begin(factory)
     agent = CountingAgent({(OLD, 3, 1): no_answer})
     with serving(agent) as (url, _seen):
-        service = trigger(factory, invoker(url), "operator")
+        service = trigger(factory, invoker(url, max_attempts=1), "operator")
         with pytest.raises(Exception, match="failed again"):
             service.execute(execution_id)
         service.execute(execution_id)
@@ -266,13 +277,13 @@ def _open_again(row, _run):
         setattr(row, name, None)
 
 
-@pytest.mark.parametrize("change", [
-    _open_again,
-    lambda row, run: setattr(row, "failure_code", "WORKER_LOST"),
-    lambda row, run: setattr(run, "status", "failed"),
-    lambda row, run: setattr(run, "status", "running"),
+@pytest.mark.parametrize(("change", "asked_again"), [
+    (_open_again, True),
+    (lambda row, run: setattr(row, "failure_code", "WORKER_LOST"), True),
+    (lambda row, run: setattr(run, "status", "failed"), False),
+    (lambda row, run: setattr(run, "status", "running"), False),
 ], ids=["open row", "row with a failure", "failed run", "running run"])
-def test_only_a_completed_run_with_a_closed_good_row_is_an_answer(new_database, change):
+def test_only_a_completed_run_with_a_closed_good_row_is_an_answer(new_database, change, asked_again):
     factory = new_database()
     stopped_at_the_third(factory)
     with factory() as session:
@@ -280,7 +291,7 @@ def test_only_a_completed_run_with_a_closed_good_row_is_an_answer(new_database, 
         change(row, session.get(Run, row.run_id))
     agent = CountingAgent()
     work(factory, agent, first_hour=1)
-    assert agent.times == times(old_2=0) - Counter()
+    assert agent.times == (times(old_2=0) - Counter() if asked_again else Counter())
 
 
 def test_the_first_of_several_answers_is_taken(new_database):
