@@ -133,6 +133,10 @@ Approved on 2026-12-29:
 17. A case that both versions fail stays in the result as an old defect and does not count as a regression. If it is a `HARD` safety case, the release is `BLOCKED` all the same. If it is a correctness case, it is only shown.
 18. A case is questioned when several really different agents fail it, or when its known correct answer does not pass its own checks. Every case needs such an answer. A case is never removed automatically.
 
+Approved on 2026-12-30:
+
+1. The report shows where the reason of a failure comes from, in three levels: `SAID` (only the agent's word), `SAID_WITH_STEPS` (the agent's own reported steps agree) and `OBSERVED` (the platform saw it in the connection or in an experiment of H4). Steps sent by the agent are never shown as proof, and no level improves an outcome. This is part of H4.
+
 Error handler and performance slices: H1 connection codes (done, ec11514), H1b agent codes, H1c step limit and performance shown without changing a decision, H2 a record of every attempt, H3 one safe place for repeats, H4 investigation and its effect on the decision. Points 10 to 12 enter the gate in phase 7, because they need repeats.
 
 The formulas are in the owner's doc "RCA and ideas for agent evaluation".

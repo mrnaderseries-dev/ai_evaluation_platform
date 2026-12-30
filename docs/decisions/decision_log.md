@@ -70,6 +70,16 @@ Status: **Built** means the code exists. **Decided** means it does not exist yet
 - **When a case is questioned:** several really different agents fail it, or its known correct answer does not pass its own checks. Agents with the same model and adapter count as almost one voice.
 - **Status:** decided.
 
+## 10. A report shows who says it
+
+- **Question:** the agent says why it stopped. How do we trust that this is the truth and not a shallow answer?
+- **Decision:** we do not trust it. The report shows one of three levels: `SAID` (only the agent's word), `SAID_WITH_STEPS` (its reported steps agree, but the source is still the agent) and `OBSERVED` (the platform saw it itself, in the connection or in an experiment of the investigation).
+- **Why:** the steps that support a claim are also sent by the agent. An agent that is wrong or lies can fill both, so "supported" must not read as "proven". Even `OBSERVED` says what happened, not why.
+- **Limits:** no level improves the result. The investigation says "we suspect", never "the cause is".
+- **Origin:** the owner asked how such an answer can be trusted.
+- **Date:** 2026-12-30.
+- **Status:** decided (H4). Today a claim is only marked `CLAIMED`, with `UNKNOWN` responsibility when no step supports it.
+
 ## Facts that may be quoted
 
 | Fact | Source |
