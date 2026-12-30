@@ -11,9 +11,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from contextlib import contextmanager
+from types import SimpleNamespace
+
 from tools.full_run import run, setup
 from tools.full_run.faults import FaultProxy, HoldOnce, broken_second_event, without_second_event
-from tools.full_run.scenarios import SCENARIOS, allowed_without_data, expected_decision
+from tools.full_run.scenarios import SCENARIOS, Prepared, allowed_without_data, expected_decision
 
 EVENTS = [{"sequence_number": number, "payload": {"n": number}} for number in (1, 2, 3)]
 
@@ -148,6 +151,29 @@ def test_the_exported_scenarios_are_part_of_the_command():
         "exported_cases", "exported_cases_with_answers", "exported_cases_listed_metrics",
         "exported_cases_all_declared", "exported_cases_one_undeclared",
     } <= set(SCENARIOS)
+
+
+def test_the_6a_fault_scenarios_are_part_of_the_command():
+    assert {
+        "http_401_every_call", "http_500_once", "connection_closes_mid_answer",
+        "body_not_json", "step_limit_then_answer",
+        "claimed_model_unavailable_without_support", "unknown_claimed_stop_code",
+    } <= set(SCENARIOS)
+
+
+def test_a_job_failed_before_its_last_attempt_is_still_ended():
+    class Session:
+        def get(self, *_args):
+            return SimpleNamespace(status="failed", attempt_count=1, max_attempts=3, error_type=None)
+
+    class Stack:
+        @contextmanager
+        def session(self):
+            yield Session()
+
+    prepared = Prepared.__new__(Prepared)
+    prepared.stack = Stack()
+    assert prepared.ended("execution") is True
 
 
 def exported_file(path, *criteria):
