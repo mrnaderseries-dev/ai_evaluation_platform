@@ -5,6 +5,7 @@ import ssl
 import urllib.error
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Protocol
 
 from ai_eval_platform.schemas.events.lifecycle_events import StopReason
 
@@ -28,6 +29,25 @@ class AgentFailure:
     code: AgentFailureCode
     http_status: int | None
     attempts: int
+
+
+class ReachedAgent(StrEnum):
+    NO = "NO"
+    MAYBE = "MAYBE"
+    YES = "YES"
+
+
+@dataclass(frozen=True)
+class FailedRequest:
+    code: AgentFailureCode
+    http_status: int | None
+    reached_agent: ReachedAgent
+
+
+class RepeatListener(Protocol):
+    def request_failed(self, failed: FailedRequest) -> None: ...
+
+    def may_repeat(self) -> bool: ...
 
 
 _STATUS_CODES = {
@@ -87,4 +107,11 @@ def classify_agent_failure(
     return AgentFailureCode.UNKNOWN
 
 
-__all__ = ["AgentFailure", "AgentFailureCode", "classify_agent_failure"]
+__all__ = [
+    "AgentFailure",
+    "AgentFailureCode",
+    "FailedRequest",
+    "ReachedAgent",
+    "RepeatListener",
+    "classify_agent_failure",
+]

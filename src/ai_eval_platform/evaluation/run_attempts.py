@@ -1,0 +1,179 @@
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import select
+
+from ai_eval_platform.observability.logging import log_event
+from ai_eval_platform.schemas.events.lifecycle_events import StopReason
+from ai_eval_platform.storage.agent_call_attempts import (
+    WORKER_LOST,
+    AttemptCause,
+    AttemptResult,
+    close_run_attempts,
+    open_attempt,
+    open_first_attempt_of_run,
+)
+from ai_eval_platform.storage.models import PersistedPlanExecution
+
+from .agent_failure import (
+    AgentFailureCode,
+    FailedRequest,
+    ReachedAgent,
+    classify_agent_failure,
+)
+from .agent_stop import claimed_stop_code_of
+from .repeat_cause import repeat_cause_of
+from .run_lifecycle import RUN_STATUS_RUNNING, aware, locked_run, run_closed_elsewhere
+
+logger = logging.getLogger(__name__)
+
+_CODES_AFTER_AN_ANSWER = {
+    StopReason.INVALID_OUTPUT: AgentFailureCode.INVALID_RESPONSE.value,
+    StopReason.WORKER_LOST: WORKER_LOST,
+}
+
+
+def _failed_result(failed: FailedRequest) -> AttemptResult:
+    return AttemptResult(
+        failure_code=failed.code,
+        http_status=failed.http_status,
+        reached_agent=failed.reached_agent,
+    )
+
+
+def _failed_request_of(error: BaseException) -> FailedRequest:
+    failed = getattr(error, "failed_request", None)
+
+    if isinstance(failed, FailedRequest):
+        return failed
+    return FailedRequest(classify_agent_failure(error), None, ReachedAgent.MAYBE)
+
+
+def _hold_execution(session: Any, execution_id: str) -> None:
+    session.execute(
+        select(PersistedPlanExecution.execution_id)
+        .where(PersistedPlanExecution.execution_id == execution_id)
+        .with_for_update(read=True, key_share=True)
+    ).all()
+
+
+class RunAttempts:
+    def __init__(
+        self,
+        *,
+        session_factory: Callable[[], Any],
+        clock: Callable[[], datetime],
+        execution_id: str,
+        case_id: str,
+        run_id: str,
+    ) -> None:
+        self._session_factory = session_factory
+        self._clock = clock
+        self._execution_id = execution_id
+        self._case_id = case_id
+        self._run_id = run_id
+        self._failed: FailedRequest | None = None
+        self._failed_at: datetime | None = None
+        self._answered_at: datetime | None = None
+        self._answer_status: int | None = None
+
+    def open_first(self, session: Any, *, started_at: datetime) -> None:
+        open_first_attempt_of_run(
+            session,
+            run_id=self._run_id,
+            execution_id=self._execution_id,
+            case_id=self._case_id,
+            repeat_cause=repeat_cause_of(self._execution_id),
+            started_at=aware(started_at),
+        )
+
+    def request_failed(self, failed: FailedRequest) -> None:
+        self._failed = failed
+        self._failed_at = self._clock()
+
+    def may_repeat(self) -> bool:
+        try:
+            with self._session_factory() as session:
+                still_running = self._store_repeat(session)
+        except Exception as exc:
+            log_event(
+                logger,
+                logging.WARNING,
+                "repeat of an agent call could not be stored",
+                run_id=self._run_id,
+                error_type=type(exc).__name__,
+                component="evaluation",
+            )
+            return False
+
+        if not still_running:
+            raise run_closed_elsewhere(self._run_id)
+
+        self._failed = None
+        return True
+
+    def answered(self, *, at: datetime, http_status: int | None) -> None:
+        self._answered_at = at
+        self._answer_status = http_status
+
+    def close_completed(self, session: Any) -> None:
+        self._close(session, self._answered_result(None), self._answered_at)
+
+    def close_failed(
+        self,
+        session: Any,
+        error: BaseException,
+        stop_reason: StopReason,
+        *,
+        ended_at: datetime,
+    ) -> None:
+        if self._failed is not None:
+            self._close(session, _failed_result(self._failed), self._failed_at)
+        else:
+            self._close(
+                session, self._result_of(error, stop_reason), self._answered_at or ended_at
+            )
+
+    def _store_repeat(self, session: Any) -> bool:
+        _hold_execution(session, self._execution_id)
+        run = locked_run(session, self._run_id)
+
+        if run is None or run.status != RUN_STATUS_RUNNING:
+            return False
+
+        self._close(session, _failed_result(self._failed), self._failed_at)
+        open_attempt(
+            session,
+            run_id=self._run_id,
+            execution_id=self._execution_id,
+            case_id=self._case_id,
+            cause=AttemptCause.HTTP,
+            started_at=aware(self._clock()),
+        )
+        return True
+
+    def _result_of(self, error: BaseException, stop_reason: StopReason) -> AttemptResult:
+        if stop_reason is StopReason.STEP_LIMIT or claimed_stop_code_of(error) is not None:
+            return self._answered_result(None)
+        if self._answered_at is not None:
+            return self._answered_result(
+                _CODES_AFTER_AN_ANSWER.get(stop_reason, AgentFailureCode.UNKNOWN.value)
+            )
+        return _failed_result(_failed_request_of(error))
+
+    def _answered_result(self, failure_code: str | None) -> AttemptResult:
+        return AttemptResult(
+            failure_code=failure_code,
+            http_status=self._answer_status,
+            reached_agent=ReachedAgent.YES,
+        )
+
+    def _close(self, session: Any, result: AttemptResult, ended_at: datetime) -> None:
+        close_run_attempts(session, self._run_id, result, ended_at=aware(ended_at))
+
+
+__all__ = ["RunAttempts"]

@@ -25,9 +25,10 @@ def _expectations():
     return load_manifest(DEFAULT_MIGRATIONS_DIR / "expectations.json")[MIGRATION]
 
 
-def test_0026_is_the_latest_and_its_checksum_matches():
+def test_0026_follows_0025_and_its_checksum_matches():
     versions = sorted(m.version for m in discover(DEFAULT_MIGRATIONS_DIR))
-    assert versions[-2:] == ["0025", MIGRATION]
+    position = versions.index(MIGRATION)
+    assert versions[position - 1 : position + 2] == ["0025", MIGRATION, "0027"]
     assert _expectations().checksum == read_migration(_migration().path).checksum
 
 

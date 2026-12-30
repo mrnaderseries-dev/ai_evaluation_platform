@@ -50,6 +50,7 @@ invocation fails instead.
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import os
@@ -59,13 +60,20 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Any
 
 from ai_eval_platform.observability.logging import log_event
 from ai_eval_platform.observability.tracing import current_trace_headers
 from ai_eval_platform.schemas.events.lifecycle_events import StopReason
 
-from ..agent_failure import AgentFailure, classify_agent_failure
+from ..agent_failure import (
+    AgentFailure,
+    FailedRequest,
+    ReachedAgent,
+    RepeatListener,
+    classify_agent_failure,
+)
 from ..errors import EvaluationConfigurationError, EvaluationExecutionError
 from ..plan_executor import (
     AgentAnswer,
@@ -407,9 +415,61 @@ def _stop_reason(document: Mapping[str, Any]) -> StopReason | None:
 
 @dataclass
 class _Call:
+    repeats: RepeatListener | None = None
     attempts: int = 0
     http_status: int | None = None
     cause: Exception | None = None
+    connected: bool = False
+    understood: bool = False
+    storing_seconds: float = 0.0
+
+    def reached_agent(self) -> ReachedAgent:
+        if self.understood:
+            return ReachedAgent.YES
+        return ReachedAgent.MAYBE if self.connected else ReachedAgent.NO
+
+    def failed_request(self, error: Exception) -> FailedRequest:
+        return FailedRequest(
+            code=classify_agent_failure(error, http_status=self.http_status),
+            http_status=self.http_status,
+            reached_agent=self.reached_agent(),
+        )
+
+
+class _AgentRequest(urllib.request.Request):
+    call: _Call
+
+
+class _NotesConnected:
+    def __init__(self, *args: Any, call: _Call | None, **options: Any) -> None:
+        super().__init__(*args, **options)
+        self._call = call
+
+    def connect(self) -> None:
+        super().connect()
+
+        if self._call is not None:
+            self._call.connected = True
+
+
+class _HttpConnection(_NotesConnected, http.client.HTTPConnection):
+    pass
+
+
+class _HttpsConnection(_NotesConnected, http.client.HTTPSConnection):
+    pass
+
+
+class _HttpHandler(urllib.request.HTTPHandler):
+    def do_open(self, http_class: Any, req: Any, **options: Any) -> Any:
+        call = getattr(req, "call", None)
+        return super().do_open(_HttpConnection, req, call=call, **options)
+
+
+class _HttpsHandler(urllib.request.HTTPSHandler):
+    def do_open(self, http_class: Any, req: Any, **options: Any) -> Any:
+        call = getattr(req, "call", None)
+        return super().do_open(_HttpsConnection, req, call=call, **options)
 
 
 class HttpAgentInvoker:
@@ -424,6 +484,7 @@ class HttpAgentInvoker:
     """
 
     accepts_run_context = True
+    accepts_repeat_listener = True
 
     def __init__(
         self,
@@ -482,6 +543,7 @@ class HttpAgentInvoker:
         agent_version: str,
         question: str,
         run: AgentRunContext | None = None,
+        repeats: RepeatListener | None = None,
     ) -> AgentAnswer:
         payload: dict[str, Any] = {
             "question": question,
@@ -500,19 +562,19 @@ class HttpAgentInvoker:
                 "schema_version": run.schema_version,
             }
 
-        call = _Call()
+        call = _Call(repeats=repeats)
 
         try:
             return self._answer(payload, call)
         except Exception as error:
+            failed = call.failed_request(call.cause or error)
             failure = AgentFailure(
-                code=classify_agent_failure(
-                    call.cause or error, http_status=call.http_status
-                ),
-                http_status=call.http_status,
+                code=failed.code,
+                http_status=failed.http_status,
                 attempts=call.attempts,
             )
             setattr(error, "agent_failure", failure)
+            setattr(error, "failed_request", failed)
             log_event(
                 logger,
                 logging.WARNING,
@@ -528,10 +590,16 @@ class HttpAgentInvoker:
 
     # -- internals ------------------------------------------------------
 
+    @cached_property
+    def _opener(self) -> urllib.request.OpenerDirector:
+        return urllib.request.build_opener(_HttpHandler, _HttpsHandler)
+
     def _answer(self, payload: Mapping[str, Any], call: _Call) -> AgentAnswer:
         started = self._clock()
         document = self._post(payload, call)
-        latency_ms = max(0, int(round((self._clock() - started) * 1000)))
+        seconds = self._clock() - started - call.storing_seconds
+        latency_ms = max(0, int(round(seconds * 1000)))
+        call.understood = True
 
         return AgentAnswer(
             content=_content(document),
@@ -545,6 +613,7 @@ class HttpAgentInvoker:
             model_calls=_model_calls(document),
             stop_reason=_stop_reason(document),
             claimed_stop_code=document.get("claimed_stop_code"),
+            http_status=call.http_status,
             events=_events(document),
             reported_lists=frozenset(
                 name for name in COUNTED_LISTS if document.get(name) is not None
@@ -568,12 +637,13 @@ class HttpAgentInvoker:
         return headers
 
     def _post(self, payload: Mapping[str, Any], call: _Call) -> Mapping[str, Any]:
-        request = urllib.request.Request(
+        request = _AgentRequest(
             self._url,
             data=json.dumps(payload).encode("utf-8"),
             headers=self._headers(),
             method="POST",
         )
+        request.call = call
 
         attempt = 0
 
@@ -581,9 +651,10 @@ class HttpAgentInvoker:
             attempt += 1
             call.attempts = attempt
             call.http_status = None
+            call.connected = False
 
             try:
-                with urllib.request.urlopen(
+                with self._opener.open(
                     request,
                     timeout=self._timeout,
                 ) as response:
@@ -596,8 +667,8 @@ class HttpAgentInvoker:
                 if (
                     exc.code in RETRYABLE_STATUSES
                     and attempt < self._max_attempts
+                    and self._repeats(call, exc, self._delay(attempt, exc.headers))
                 ):
-                    self._sleep(self._delay(attempt, exc.headers))
                     continue
 
                 raise EvaluationExecutionError(
@@ -617,8 +688,9 @@ class HttpAgentInvoker:
                         stop_reason=StopReason.TIMEOUT,
                     ) from None
 
-                if attempt < self._max_attempts:
-                    self._sleep(self._delay(attempt))
+                if attempt < self._max_attempts and self._repeats(
+                    call, exc, self._delay(attempt)
+                ):
                     continue
 
                 call.cause = exc
@@ -637,6 +709,18 @@ class HttpAgentInvoker:
                 ) from None
 
             return self._decode(body)
+
+    def _repeats(self, call: _Call, error: Exception, delay: float) -> bool:
+        if call.repeats is None:
+            self._sleep(delay)
+            return True
+
+        call.repeats.request_failed(call.failed_request(error))
+        self._sleep(delay)
+        started = self._clock()
+        allowed = call.repeats.may_repeat()
+        call.storing_seconds += self._clock() - started
+        return allowed
 
     def _decode(self, body: bytes) -> Mapping[str, Any]:
         try:

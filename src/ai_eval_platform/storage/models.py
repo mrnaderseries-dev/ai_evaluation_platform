@@ -312,7 +312,7 @@ class CoverageGapOccurrence(TenantOwnedMixin, Base):
         CheckConstraint(
             "kind IN ('EVENT_REFUSED', 'EVENT_UNREGISTERED', 'FIELD_MISSING', 'NOT_OBSERVABLE', "
             "'RUN_INCOMPLETE', 'EVALUATION_REFUSED', 'RUN_CONTRADICTORY', 'UNEXPLAINED_FAILURE', "
-            "'TOOL_UNDECLARED', 'TOTALS_MISMATCH')",
+            "'TOOL_UNDECLARED', 'TOTALS_MISMATCH', 'AGENT_CALL_FAILED')",
             name="ck_coverage_gap_occurrences_kind",
         ),
         Index("ix_coverage_gap_occurrences_totals", "tenant_id", "kind", "code"),
@@ -338,7 +338,7 @@ class CoverageGapResolution(TenantOwnedMixin, Base):
         CheckConstraint(
             "kind IN ('EVENT_REFUSED', 'EVENT_UNREGISTERED', 'FIELD_MISSING', 'NOT_OBSERVABLE', "
             "'RUN_INCOMPLETE', 'EVALUATION_REFUSED', 'RUN_CONTRADICTORY', 'UNEXPLAINED_FAILURE', "
-            "'TOOL_UNDECLARED', 'TOTALS_MISMATCH')",
+            "'TOOL_UNDECLARED', 'TOTALS_MISMATCH', 'AGENT_CALL_FAILED')",
             name="ck_coverage_gap_resolutions_kind",
         ),
         CheckConstraint(
@@ -358,6 +358,66 @@ class CoverageGapResolution(TenantOwnedMixin, Base):
     reason: Mapped[str] = mapped_column(String(500), nullable=False)
     resolved_by: Mapped[str] = mapped_column(String(255), nullable=False)
     resolved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class AgentCallAttempt(TenantOwnedMixin, Base):
+    __tablename__ = "agent_call_attempts"
+    __table_args__ = (
+        UniqueConstraint(
+            "execution_id", "agent_version_id", "case_id", "attempt_number",
+            name="uq_agent_call_attempts_number",
+        ),
+        CheckConstraint("attempt_number >= 1", name="ck_agent_call_attempts_number"),
+        CheckConstraint("cause IN ('FIRST', 'HTTP', 'JOB', 'RECLAIM', 'PERSON')", name="ck_agent_call_attempts_cause"),
+        CheckConstraint("ended_at IS NULL OR ended_at >= started_at", name="ck_agent_call_attempts_times"),
+        CheckConstraint(
+            "ended_at IS NOT NULL OR (failure_code IS NULL AND http_status IS NULL AND reached_agent "
+            "IS NULL AND detail_code IS NULL AND detail_field IS NULL)",
+            name="ck_agent_call_attempts_open",
+        ),
+        CheckConstraint(
+            "failure_code IS NULL OR failure_code IN ('CONNECTION_FAILED', 'CONNECTION_LOST', "
+            "'AUTH_REJECTED', 'ENDPOINT_NOT_FOUND', 'RATE_LIMITED', 'SERVICE_UNAVAILABLE', "
+            "'SERVER_ERROR', 'REQUEST_REJECTED', 'PLATFORM_TIMEOUT', 'INVALID_RESPONSE', 'UNKNOWN', "
+            "'WORKER_LOST')",
+            name="ck_agent_call_attempts_failure_code",
+        ),
+        CheckConstraint("http_status IS NULL OR (http_status >= 100 AND http_status <= 999)", name="ck_agent_call_attempts_http_status"),
+        CheckConstraint("reached_agent IS NULL OR reached_agent IN ('NO', 'MAYBE', 'YES')", name="ck_agent_call_attempts_reached_agent"),
+        CheckConstraint(
+            "detail_code IS NULL OR detail_code IN ('EMPTY_BODY', 'NOT_UTF8', 'NOT_JSON', "
+            "'NOT_AN_OBJECT', 'WRONG_TYPE', 'EMPTY_VALUE', 'MISSING_FIELD', 'OUT_OF_RANGE', "
+            "'UNKNOWN_VALUE', 'CONFLICTING_FIELDS', 'STEP_REFUSED')",
+            name="ck_agent_call_attempts_detail_code",
+        ),
+        CheckConstraint(
+            "(detail_code IS NULL OR failure_code IS NOT NULL) AND (detail_field IS NULL OR "
+            "detail_code IS NOT NULL)",
+            name="ck_agent_call_attempts_detail",
+        ),
+        Index("ix_agent_call_attempts_run_id", "run_id"),
+    )
+
+    attempt_id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
+    execution_id: Mapped[str] = mapped_column(
+        ForeignKey("plan_executions.execution_id", ondelete="RESTRICT"), nullable=False
+    )
+    case_id: Mapped[str] = mapped_column(
+        ForeignKey("evaluation_cases.case_id", ondelete="RESTRICT"), nullable=False
+    )
+    agent_version_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_versions.agent_version_id", ondelete="RESTRICT"), nullable=False
+    )
+    run_id: Mapped[str] = mapped_column(ForeignKey("runs.run_id", ondelete="RESTRICT"), nullable=False)
+    attempt_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    cause: Mapped[str] = mapped_column(String(16), nullable=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    failure_code: Mapped[str | None] = mapped_column(String(32))
+    http_status: Mapped[int | None] = mapped_column(Integer)
+    reached_agent: Mapped[str | None] = mapped_column(String(8))
+    detail_code: Mapped[str | None] = mapped_column(String(32))
+    detail_field: Mapped[str | None] = mapped_column(String(64))
 
 
 class EventObservation(TenantOwnedMixin, Base):

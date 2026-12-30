@@ -81,6 +81,7 @@ from .agent_stop import claimed_stop_code_of
 from .domain import EvaluationStatus
 from .refusals import RefusalCode, refused
 from .errors import EvaluationConfigurationError, EvaluationExecutionError
+from .run_attempts import RunAttempts
 from .run_inputs import (
     RunInputs,
     run_started_payload,
@@ -202,6 +203,7 @@ class AgentAnswer:
     claimed_stop_code: Any = None
     events: tuple[Any, ...] | None = None
     reported_lists: frozenset[str] = frozenset()
+    http_status: int | None = None
 
 
 @dataclass(frozen=True)
@@ -220,6 +222,12 @@ class AgentInvoker(Protocol):
 
     An invoker whose ``accepts_run_context`` is true also receives
     ``run: AgentRunContext``, so the agent can report its own step events.
+
+    An invoker whose ``accepts_repeat_listener`` is true also receives
+    ``repeats: RepeatListener``. It calls ``request_failed`` when a request
+    failed and will be repeated, then ``may_repeat`` directly before it sends
+    the repeat. When that returns false it sends nothing more and raises the
+    failure it already has.
     """
 
     def invoke(
@@ -875,11 +883,11 @@ class EvaluationPlanExecutor:
         version_label: str,
         question: str,
         session_factory,
-        case_id: str | None = None,
+        case_id: str,
         inputs: RunInputs | None = None,
     ) -> str:
         trace_id = trace_id_from(current_trace_headers().get("traceparent"))
-        run_id, started_at = self._start_run(
+        run_id, started_at, attempts = self._start_run(
             plan=plan,
             execution_id=execution_id,
             version_id=version_id,
@@ -903,6 +911,8 @@ class EvaluationPlanExecutor:
                 if getattr(self._invoker, "accepts_run_context", False) is True
                 else {}
             )
+            if getattr(self._invoker, "accepts_repeat_listener", False) is True:
+                context["repeats"] = attempts
             answer = self._invoker.invoke(
                 agent_id=plan.agent_id,
                 agent_version_id=version_id,
@@ -911,6 +921,7 @@ class EvaluationPlanExecutor:
                 **context,
             )
             answered_at = self._clock()
+            attempts.answered(at=answered_at, http_status=answer.http_status)
             answered = True
             _refuse_claimed_stop(answer, run_id)
             _refuse_unusable_stop_reason(answer)
@@ -923,6 +934,7 @@ class EvaluationPlanExecutor:
                 answered_at=answered_at,
                 session_factory=session_factory,
                 trace_id=trace_id,
+                attempts=attempts,
             )
         except BaseException as error:
             reason = stop_reason_for(error)
@@ -952,6 +964,7 @@ class EvaluationPlanExecutor:
                     stop_reason=reason,
                     session_factory=session_factory,
                     trace_id=trace_id,
+                    attempts=attempts,
                 )
                 if shown is not error:
                     raise shown from None
@@ -964,6 +977,7 @@ class EvaluationPlanExecutor:
                 stop_reason=reason,
                 session_factory=session_factory,
                 trace_id=trace_id,
+                attempts=attempts,
             )
             if shown is not error:
                 raise shown from None
@@ -980,11 +994,18 @@ class EvaluationPlanExecutor:
         question: str,
         session_factory,
         trace_id: str | None,
-        case_id: str | None = None,
+        case_id: str,
         inputs: RunInputs | None = None,
-    ) -> tuple[str, datetime]:
+    ) -> tuple[str, datetime, RunAttempts]:
         run_id = new_id()
         started_at = self._clock()
+        attempts = RunAttempts(
+            session_factory=session_factory,
+            clock=self._clock,
+            execution_id=execution_id,
+            case_id=case_id,
+            run_id=run_id,
+        )
 
         with session_factory() as session:
             from ai_eval_platform.storage.models import PersistedPlanExecution
@@ -1033,8 +1054,9 @@ class EvaluationPlanExecutor:
                 ),
                 keep_payload=True,
             )
+            attempts.open_first(session, started_at=started_at)
 
-        return run_id, started_at
+        return run_id, started_at, attempts
 
     def _finish_run(
         self,
@@ -1047,6 +1069,7 @@ class EvaluationPlanExecutor:
         answered_at: datetime,
         session_factory,
         trace_id: str | None,
+        attempts: RunAttempts,
     ) -> None:
         producer = agent_producer(plan.agent_id)
 
@@ -1169,6 +1192,7 @@ class EvaluationPlanExecutor:
                 ),
                 keep_payload=True,
             )
+            attempts.close_completed(session)
 
     @staticmethod
     def _store_built_steps(
@@ -1290,6 +1314,7 @@ class EvaluationPlanExecutor:
         stop_reason: StopReason,
         session_factory,
         trace_id: str | None,
+        attempts: RunAttempts,
     ) -> None:
         """
         Store the reported steps and close the run as failed in one transaction.
@@ -1322,17 +1347,19 @@ class EvaluationPlanExecutor:
                     started_at=started_at,
                     answered_at=answered_at,
                 )
+                ended_at = self._clock()
                 fail_open_run(
                     session,
                     run_id,
                     stop_reason=stop_reason,
-                    ended_at=self._clock(),
+                    ended_at=ended_at,
                     error=error,
                     system_id=self._system_id,
                     system_version=version_id,
                     trace_id=trace_id,
                     agent_last_sequence={producer: last_number},
                 )
+                attempts.close_failed(session, error, stop_reason, ended_at=ended_at)
             return
         except EvaluationExecutionError as exc:
             refusal = exc
@@ -1353,6 +1380,7 @@ class EvaluationPlanExecutor:
             stop_reason=stop_reason,
             session_factory=session_factory,
             trace_id=trace_id,
+            attempts=attempts,
             refusal=refusal,
         )
 
@@ -1365,22 +1393,27 @@ class EvaluationPlanExecutor:
         stop_reason: StopReason,
         session_factory,
         trace_id: str | None,
+        attempts: RunAttempts,
         refusal: BaseException | None = None,
     ) -> None:
         refused_by = error if refusal is None else refusal
 
         try:
             with session_factory() as session:
+                ended_at = self._clock()
                 closed = fail_open_run(
                     session,
                     run_id,
                     stop_reason=stop_reason,
-                    ended_at=self._clock(),
+                    ended_at=ended_at,
                     error=error,
                     system_id=self._system_id,
                     system_version=version_id,
                     trace_id=trace_id,
                 )
+                if closed:
+                    attempts.close_failed(session, error, stop_reason, ended_at=ended_at)
+
                 refused_event = getattr(refused_by, "refused_event", None)
 
                 if closed and getattr(refused_by, "refused_by_limit", False):

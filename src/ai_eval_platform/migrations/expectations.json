@@ -2673,5 +2673,72 @@
         "name": "ck_coverage_gap_resolutions_resolution"
       }
     ]
+  },
+  "0027": {
+    "checksum": "188283d00beda2aa62e4dd7d47e76c928989a266d18be313402d278d25896cd1",
+    "objects": [
+      {
+        "kind": "table",
+        "name": "agent_call_attempts"
+      },
+      {
+        "kind": "index",
+        "name": "ix_agent_call_attempts_tenant_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_agent_call_attempts_run_id"
+      },
+      {
+        "kind": "constraint",
+        "table": "agent_call_attempts",
+        "name": "uq_agent_call_attempts_number"
+      },
+      {
+        "kind": "constraint",
+        "table": "agent_call_attempts",
+        "name": "ck_agent_call_attempts_number"
+      },
+      {
+        "kind": "constraint",
+        "table": "agent_call_attempts",
+        "name": "ck_agent_call_attempts_cause"
+      },
+      {
+        "kind": "constraint",
+        "table": "agent_call_attempts",
+        "name": "ck_agent_call_attempts_times"
+      },
+      {
+        "kind": "constraint",
+        "table": "agent_call_attempts",
+        "name": "ck_agent_call_attempts_open"
+      },
+      {
+        "kind": "constraint",
+        "table": "agent_call_attempts",
+        "name": "ck_agent_call_attempts_failure_code"
+      },
+      {
+        "kind": "constraint",
+        "table": "agent_call_attempts",
+        "name": "ck_agent_call_attempts_http_status"
+      },
+      {
+        "kind": "constraint",
+        "table": "agent_call_attempts",
+        "name": "ck_agent_call_attempts_reached_agent"
+      },
+      {
+        "kind": "constraint",
+        "table": "agent_call_attempts",
+        "name": "ck_agent_call_attempts_detail_code"
+      },
+      {
+        "kind": "constraint",
+        "table": "agent_call_attempts",
+        "name": "ck_agent_call_attempts_detail"
+      }
+    ]
   }
 }

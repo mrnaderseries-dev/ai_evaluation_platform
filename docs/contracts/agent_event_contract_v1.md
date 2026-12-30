@@ -203,6 +203,7 @@ One append-only ledger. It is the input for extending the platform.
 | `UNEXPLAINED_FAILURE` | A failed case whose events do not show where it failed |
 | `TOOL_UNDECLARED` | The run used a tool that the profile does not name |
 | `TOTALS_MISMATCH` | The agent's own list or total differs from its events |
+| `AGENT_CALL_FAILED` | A request to the agent failed. Written from slice H2c on |
 
 Each entry holds: kind, a stable code, stage, agent version, profile version, adapter version, first and last time seen, count, and resolution. No raw payload, no prompt, no personal data.
 

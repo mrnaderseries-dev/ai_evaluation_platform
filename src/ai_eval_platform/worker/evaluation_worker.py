@@ -50,6 +50,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Callable
 
+from ai_eval_platform.evaluation.repeat_cause import repeating_because
 from ai_eval_platform.evaluation.run_lifecycle import close_lost_runs
 from ai_eval_platform.observability.logging import correlation_scope, log_event
 from ai_eval_platform.observability.metrics import (
@@ -64,6 +65,7 @@ from ai_eval_platform.observability.metrics import (
 from ai_eval_platform.observability.tracing import span
 from ai_eval_platform.release.domain import LiveLeaseRefusal
 from ai_eval_platform.release.failed_attempt import FailedAttempt, counting_failed_attempt
+from ai_eval_platform.storage.agent_call_attempts import AttemptCause
 from ai_eval_platform.storage.models import utc_now
 from ai_eval_platform.storage.repositories import (
     JOB_STATUS_COMPLETED,
@@ -170,6 +172,7 @@ class EvaluationWorker:
         self._stop = threading.Event()
         self._claim_tokens: dict[str, int] = {}
         self._claim_traceparents: dict[str, str | None] = {}
+        self._claim_causes: dict[str, AttemptCause] = {}
 
     @property
     def owner(self) -> str:
@@ -202,11 +205,12 @@ class EvaluationWorker:
             tokens = dict(repository.last_claim_tokens)
             traceparents = dict(repository.last_claim_traceparents)
             reclaimed = int(repository.last_claim_reclaimed)
-            closed = close_lost_runs(
-                session, repository.last_claim_reclaimed_ids, now=now
-            )
+            reclaimed_ids = repository.last_claim_reclaimed_ids
+            closed = close_lost_runs(session, reclaimed_ids, now=now)
 
         self._claim_tokens.update(tokens)
+        self._claim_causes.update(dict.fromkeys(ids, AttemptCause.JOB))
+        self._claim_causes.update(dict.fromkeys(reclaimed_ids, AttemptCause.RECLAIM))
         self._claim_traceparents.update(traceparents)
         record_job_claimed(len(ids))
 
@@ -297,6 +301,7 @@ class EvaluationWorker:
     def release_claim(self, execution_id: str) -> bool:
         """Return a job this worker claimed but did not start to the queue."""
         self._claim_traceparents.pop(execution_id, None)
+        self._claim_causes.pop(execution_id, None)
         expected = self._claim_tokens.get(execution_id)
 
         with self._session_factory() as session:
@@ -363,10 +368,11 @@ class EvaluationWorker:
             retry_delay=timedelta(seconds=self._retry_delay_seconds),
         )
 
+        cause = self._claim_causes.pop(execution_id, AttemptCause.JOB)
         heartbeat.start()
 
         try:
-            with counting_failed_attempt(attempt):
+            with counting_failed_attempt(attempt), repeating_because(execution_id, cause):
                 self._service.execute(execution_id)
         except Exception as exc:  # one failed job must not end the worker
             failure = exc
