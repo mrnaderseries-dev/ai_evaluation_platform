@@ -27,6 +27,11 @@ from ai_eval_platform.storage.models import Base
 
 MIGRATION = "0028"
 CASES, REQUESTS = TABLES = ("case_investigations", "investigation_requests")
+WITHOUT_OWNER_CHECK = {"tenants", "evaluation_cases", "dataset_versions"}
+OWNER_CHECKED = {
+    CASES: {"execution_id", "run_id", "failing_version_id", "other_version_id"},
+    REQUESTS: {"investigation_id", "agent_version_id"},
+}
 CHANGES = {
     CASES: {
         "state", "not_investigated_reason", "verdict_code", "origin", "lease_owner", "lease_expires_at",
@@ -175,12 +180,17 @@ def test_the_trigger_fixes_every_other_column(table, function):
 
 
 @pytest.mark.parametrize("name", TABLES)
-def test_every_parent_must_have_the_same_owner(name):
-    sql = _flat(_sql())
-    for key in Base.metadata.tables[name].foreign_keys:
-        parent, target, column = key.column.table.name, key.column.name, key.parent.name
-        if parent != "tenants":
-            assert (
-                f"BEFORE INSERT ON {name} FOR EACH ROW WHEN (NEW.tenant_id IS NOT NULL) "
-                f"EXECUTE FUNCTION enforce_tenant_parent( '{parent}', '{target}', '{column}' );"
-            ) in sql
+def test_every_parent_except_a_case_and_its_dataset_must_have_the_same_owner(name):
+    checked = re.findall(
+        rf"BEFORE INSERT ON {name} FOR EACH ROW WHEN \(NEW\.tenant_id IS NOT NULL\) "
+        r"EXECUTE FUNCTION enforce_tenant_parent\( '(\w+)', '(\w+)', '(\w+)' \);",
+        _flat(_sql()),
+    )
+    expected = [
+        (key.column.table.name, key.column.name, key.parent.name)
+        for key in Base.metadata.tables[name].foreign_keys
+        if key.column.table.name not in WITHOUT_OWNER_CHECK
+    ]
+    assert sorted(checked) == sorted(expected)
+    assert {column for _parent, _target, column in checked} == OWNER_CHECKED[name]
+    assert _sql().count("enforce_tenant_parent(") == sum(map(len, OWNER_CHECKED.values()))

@@ -212,22 +212,6 @@ CREATE TRIGGER trg_case_investigations_run_tenant_parent
         'runs', 'run_id', 'run_id'
     );
 
-DROP TRIGGER IF EXISTS trg_case_investigations_case_tenant_parent ON case_investigations;
-CREATE TRIGGER trg_case_investigations_case_tenant_parent
-    BEFORE INSERT ON case_investigations
-    FOR EACH ROW WHEN (NEW.tenant_id IS NOT NULL)
-    EXECUTE FUNCTION enforce_tenant_parent(
-        'evaluation_cases', 'case_id', 'case_id'
-    );
-
-DROP TRIGGER IF EXISTS trg_case_investigations_dataset_version_tenant_parent ON case_investigations;
-CREATE TRIGGER trg_case_investigations_dataset_version_tenant_parent
-    BEFORE INSERT ON case_investigations
-    FOR EACH ROW WHEN (NEW.tenant_id IS NOT NULL)
-    EXECUTE FUNCTION enforce_tenant_parent(
-        'dataset_versions', 'dataset_version_id', 'dataset_version_id'
-    );
-
 DROP TRIGGER IF EXISTS trg_case_investigations_failing_version_tenant_parent ON case_investigations;
 CREATE TRIGGER trg_case_investigations_failing_version_tenant_parent
     BEFORE INSERT ON case_investigations
@@ -244,28 +228,12 @@ CREATE TRIGGER trg_case_investigations_other_version_tenant_parent
         'agent_versions', 'agent_version_id', 'other_version_id'
     );
 
-DROP TRIGGER IF EXISTS trg_case_investigations_control_case_tenant_parent ON case_investigations;
-CREATE TRIGGER trg_case_investigations_control_case_tenant_parent
-    BEFORE INSERT ON case_investigations
-    FOR EACH ROW WHEN (NEW.tenant_id IS NOT NULL)
-    EXECUTE FUNCTION enforce_tenant_parent(
-        'evaluation_cases', 'case_id', 'control_case_id'
-    );
-
 DROP TRIGGER IF EXISTS trg_investigation_requests_investigation_tenant_parent ON investigation_requests;
 CREATE TRIGGER trg_investigation_requests_investigation_tenant_parent
     BEFORE INSERT ON investigation_requests
     FOR EACH ROW WHEN (NEW.tenant_id IS NOT NULL)
     EXECUTE FUNCTION enforce_tenant_parent(
         'case_investigations', 'investigation_id', 'investigation_id'
-    );
-
-DROP TRIGGER IF EXISTS trg_investigation_requests_case_tenant_parent ON investigation_requests;
-CREATE TRIGGER trg_investigation_requests_case_tenant_parent
-    BEFORE INSERT ON investigation_requests
-    FOR EACH ROW WHEN (NEW.tenant_id IS NOT NULL)
-    EXECUTE FUNCTION enforce_tenant_parent(
-        'evaluation_cases', 'case_id', 'case_id'
     );
 
 DROP TRIGGER IF EXISTS trg_investigation_requests_agent_version_tenant_parent ON investigation_requests;

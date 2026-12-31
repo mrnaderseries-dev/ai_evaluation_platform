@@ -40,13 +40,22 @@ from ai_eval_platform.storage.case_investigations import (
     investigations_of_execution,
     open_request,
     read_knowledge,
+    renew_lease,
     requests_left,
 )
 from ai_eval_platform.storage.models import Base, CaseInvestigation, InvestigationRequest, Run
 from ai_eval_platform.storage.repositories import EntityNotFoundError
 
 from tests.storage.attempt_support import START, later
-from tests.storage.investigation_support import CASES, SERVER_ERROR, claim, control, create, seed_failed_runs
+from tests.storage.investigation_support import (
+    CASES,
+    SERVER_ERROR,
+    claim,
+    control,
+    create,
+    seed_dataset_without_owner,
+    seed_failed_runs,
+)
 
 CONTROL, SAME, OTHER = Experiment.CONTROL_CASE, Experiment.SAME_CASE, Experiment.OTHER_VERSION
 PASSED, FAILED, LOST = RequestOutcome.PASSED, RequestOutcome.FAILED, RequestOutcome.NO_RESULT
@@ -112,6 +121,19 @@ def test_a_new_investigation_waits_and_takes_owner_version_and_dataset_from_stor
         "claimed_stop_code": None, "detail_code": None, "steps_agree": False, "created_at": plain(START),
         "state": "WAITING", "not_investigated_reason": None, "verdict_code": None, "origin": None,
         "lease_owner": None, "lease_expires_at": None, "lease_token": 0, "started_at": None, "ended_at": None,
+    }
+
+
+def test_a_tenants_job_with_a_dataset_without_an_owner_is_investigated(session, engine):
+    seed_dataset_without_owner(engine)
+    lease = begun(session, case_id="case-a-free", control=control(case="case-control-free"))
+    ask_all(session, lease)
+    finish_with_verdict(session, lease, ended_at=later(1))
+    (row,) = investigations_of_execution(session, "exec-t-1", tenant_id="t-1")
+    assert (row.state, row.tenant_id, row.dataset_version_id) == ("FINISHED", "t-1", "dv-free")
+    asked = stored(session, InvestigationRequest)
+    assert {(item["tenant_id"], item["case_id"]) for item in asked} == {
+        ("t-1", "case-a-free"), ("t-1", "case-control-free"),
     }
 
 
@@ -394,6 +416,71 @@ def test_a_lapsed_lease_sends_nothing_but_still_stores_what_arrived(session):
     assert len(stored(session, InvestigationRequest)) == 1
 
 
+def renew(session, lease, seconds=60, now=START):
+    return renew_lease(session, lease, lease_seconds=seconds, now=now)
+
+
+def test_a_renewed_lease_lasts_longer_and_changes_nothing_else(session):
+    lease = begun(session)
+    open_request(session, lease, CONTROL, started_at=START)
+    (before,), asked = stored(session), stored(session, InvestigationRequest)
+    assert renew(session, lease, now=later(50)) == later(110)
+    assert stored(session) == [before | {"lease_expires_at": plain(later(110))}]
+    assert stored(session, InvestigationRequest) == asked
+    assert claim(session, "worker-2", later(109)) is None
+    assert claim(session, "worker-2", later(110)).token == 2
+
+
+def test_a_renewal_never_makes_a_lease_shorter(session):
+    lease = begun(session)
+    assert renew(session, lease, seconds=5) == later(60)
+    assert stored(session)[0]["lease_expires_at"] == plain(later(60))
+
+
+def test_a_lapsed_lease_is_renewed_while_nobody_took_over(session):
+    lease = begun(session)
+    assert renew(session, lease, now=later(70)) == later(130)
+    assert open_request(session, lease, CONTROL, started_at=later(71)).request_number == 1
+
+
+@pytest.mark.parametrize("change", [{"owner": "worker-2"}, {"token": 0}, {"token": 2}])
+def test_only_the_same_owner_and_token_renew_a_lease(session, change):
+    lease = begun(session)
+    before = stored(session)
+    with pytest.raises(InvestigationLeaseLostError):
+        renew(session, replace(lease, **change), now=later(30))
+    assert stored(session) == before
+
+
+def test_after_a_takeover_the_old_lease_is_not_renewed(session):
+    old = begun(session)
+    new = claim(session, now=later(60))
+    before = stored(session)
+    with pytest.raises(InvestigationLeaseLostError):
+        renew(session, old, now=later(61))
+    assert stored(session) == before and renew(session, new, now=later(61)) == later(121)
+
+
+def test_an_ended_or_unknown_investigation_has_no_lease_to_renew(session):
+    lease = begun(session)
+    finish_with_verdict(session, lease, ended_at=later(1))
+    before = stored(session)
+    with pytest.raises(InvestigationClosedError):
+        renew(session, lease, now=later(2))
+    with pytest.raises(EntityNotFoundError):
+        renew(session, replace(lease, investigation_id="none"))
+    assert stored(session) == before
+
+
+@pytest.mark.parametrize("change", [{"seconds": 0}, {"seconds": -1}, {"now": datetime(2026, 1, 1)}])
+def test_a_renewal_needs_a_length_and_a_time_zone(session, change):
+    lease = begun(session)
+    before = stored(session)
+    with pytest.raises(ValueError):
+        renew(session, lease, **change)
+    assert stored(session) == before
+
+
 def test_a_verdict_comes_from_the_stored_rows(session):
     lease = begun(session)
     ask(session, lease, CONTROL, FAILED, SERVER_ERROR)
@@ -516,6 +603,7 @@ def test_nothing_is_committed_and_no_other_table_changes(session, engine):
     lambda session, _lease: create(session, "b"),
     lambda session, _lease: claim(session),
     lambda session, lease: open_request(session, lease, CONTROL, started_at=START),
+    lambda session, lease: renew_lease(session, lease, lease_seconds=60, now=START),
     lambda session, lease: finish_with_verdict(session, lease, ended_at=START),
     lambda session, _lease: investigations_of_execution(session, "exec-t-1", tenant_id="t-1"),
 ])

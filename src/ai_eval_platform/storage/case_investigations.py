@@ -242,15 +242,20 @@ def _claimable(now: datetime) -> Any:
     )
 
 
+def _lease_end(start: datetime, lease_seconds: float) -> datetime:
+    if lease_seconds <= 0:
+        raise ValueError("lease_seconds must be positive")
+    return start + timedelta(seconds=lease_seconds)
+
+
 def claim_investigation(
     session: Session, *, owner: str, lease_seconds: float, now: datetime
 ) -> InvestigationLease | None:
     if not isinstance(owner, str) or not owner.strip():
         raise ValueError("a claim needs an owner")
-    if lease_seconds <= 0:
-        raise ValueError("lease_seconds must be positive")
 
     claimed_at = _in_utc(now)
+    expires_at = _lease_end(claimed_at, lease_seconds)
     session.flush()
     row = session.scalars(_claimable(claimed_at)).one_or_none()
 
@@ -260,7 +265,7 @@ def claim_investigation(
     _close_lost_request(session, row.investigation_id, claimed_at)
     row.state = InvestigationState.RUNNING.value
     row.lease_owner = owner.strip()
-    row.lease_expires_at = claimed_at + timedelta(seconds=lease_seconds)
+    row.lease_expires_at = expires_at
     row.lease_token += 1
     row.started_at = row.started_at or claimed_at
     session.flush()
@@ -336,6 +341,21 @@ def _held(session: Session, lease: InvestigationLease) -> CaseInvestigation:
     if (row.lease_owner, row.lease_token) != (lease.owner, lease.token):
         raise InvestigationLeaseLostError("Another worker holds this investigation.")
     return row
+
+
+def renew_lease(
+    session: Session,
+    lease: InvestigationLease,
+    *,
+    lease_seconds: float,
+    now: datetime,
+) -> datetime:
+    renewed_until = _lease_end(_in_utc(now), lease_seconds)
+    session.flush()
+    row = _held(session, lease)
+    row.lease_expires_at = max(_stored_time(row.lease_expires_at), renewed_until)
+    session.flush()
+    return row.lease_expires_at
 
 
 def _count_sent(session: Session, *chosen: Any) -> int:
@@ -604,5 +624,6 @@ __all__ = [
     "investigations_of_execution",
     "open_request",
     "read_knowledge",
+    "renew_lease",
     "requests_left",
 ]

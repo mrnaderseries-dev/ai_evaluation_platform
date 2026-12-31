@@ -7,7 +7,7 @@ from ai_eval_platform.evaluation.agent_failure import AgentFailureCode
 from ai_eval_platform.evaluation.investigation import ControlKind, FailingVersion, SeenFailure
 from ai_eval_platform.schemas.events.lifecycle_events import StopReason
 from ai_eval_platform.storage.case_investigations import ControlCase, claim_investigation, create_investigation
-from ai_eval_platform.storage.models import AgentVersion, Run
+from ai_eval_platform.storage.models import AgentVersion, Dataset, DatasetVersion, EvaluationCase, Run
 
 from tests.storage.attempt_support import START, seed_execution
 
@@ -26,6 +26,17 @@ def seed_failed_runs(engine, tenant_id="t-1", runs=RUNS):
             )
         )
         session.execute(update(Run).where(Run.run_id.in_(runs)).values(status="failed"))
+        session.commit()
+
+
+def seed_dataset_without_owner(engine):
+    with Session(engine) as session:
+        session.add(Dataset(dataset_id="ds-free", name="ds-free"))
+        session.flush()
+        session.add(DatasetVersion(dataset_version_id="dv-free", dataset_id="ds-free", version="1", case_count=2))
+        session.flush()
+        for case in ("a", "control"):
+            session.add(EvaluationCase(case_id=f"case-{case}-free", dataset_version_id="dv-free", question="1 + 1?"))
         session.commit()
 
 

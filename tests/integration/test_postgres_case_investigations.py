@@ -21,6 +21,7 @@ from ai_eval_platform.storage.case_investigations import (
     finish_with_verdict,
     investigations_of_execution,
     open_request,
+    renew_lease,
 )
 from ai_eval_platform.storage.models import CaseInvestigation, InvestigationRequest
 
@@ -28,7 +29,14 @@ from tests.integration.postgres_support import fresh_database, requires_postgres
 from tests.integration.test_postgres_limits_and_resolutions import _older_chain, migrated_url, pg, pg_url
 from tests.integration.test_postgres_profiles_and_gaps import OLDER_ROWS, WORKERS, _race
 from tests.storage.attempt_support import START, later
-from tests.storage.investigation_support import CASES, claim, create, seed_failed_runs
+from tests.storage.investigation_support import (
+    CASES,
+    claim,
+    control,
+    create,
+    seed_dataset_without_owner,
+    seed_failed_runs,
+)
 
 pytestmark = requires_postgres
 
@@ -311,6 +319,19 @@ def test_only_one_worker_takes_over_and_the_old_one_is_shut_out(db):
         assert open_request(session, new, SAME, started_at=later(61)).request_number == 1
 
 
+def test_a_renewed_lease_keeps_other_workers_out(db):
+    lease = _begun(db)
+    _opened(db, lease)
+    with Session(db) as session:
+        assert renew_lease(session, lease, lease_seconds=60, now=later(50)) == later(110)
+        session.commit()
+    assert _claimed(db, later(109)) == []
+    (new,) = _claimed(db, later(110))
+    assert new.token == 2
+    with Session(db) as session, pytest.raises(InvestigationLeaseLostError):
+        renew_lease(session, lease, lease_seconds=60, now=later(111))
+
+
 def test_many_workers_creating_one_investigation_store_it_once(db):
     def work(_index):
         with Session(db) as session:
@@ -323,8 +344,7 @@ def test_many_workers_creating_one_investigation_store_it_once(db):
 
 
 @pytest.mark.parametrize("change", [
-    {"execution_id": "exec-t-2"}, {"case_id": "case-a-t-2"}, {"other_version_id": "other-t-2"},
-    {"run_id": "run-z"},
+    {"execution_id": "exec-t-2"}, {"other_version_id": "other-t-2"}, {"run_id": "run-z"},
 ])
 def test_a_parent_of_another_tenant_is_refused(db, change):
     with pytest.raises(DBAPIError, match="cross-tenant parent reference refused"), Session(db) as session:
@@ -333,10 +353,33 @@ def test_a_parent_of_another_tenant_is_refused(db, change):
 
 
 @pytest.mark.parametrize("change", [
-    {"tenant_id": "t-2"}, {"case_id": "case-a-t-2"}, {"agent_version_id": "av-t-2"},
+    {"tenant_id": "t-2"}, {"agent_version_id": "av-t-2"},
 ])
 def test_a_request_with_a_parent_of_another_tenant_is_refused(db, change):
     _refused(db, _direct_request(_begun(db), **change), "cross-tenant parent reference refused")
+
+
+def test_a_tenants_job_with_a_dataset_without_an_owner_is_investigated(db):
+    seed_dataset_without_owner(db)
+    lease = _begun(db, case_id="case-a-free", control=control(case="case-control-free"))
+    _asked(db, lease, *ALL_SIX)
+    _finished(db, lease)
+    with Session(db) as session:
+        (row,) = investigations_of_execution(session, "exec-t-1", tenant_id="t-1")
+        assert (row.state, row.tenant_id, row.dataset_version_id) == ("FINISHED", "t-1", "dv-free")
+        assert session.scalar(select(func.count()).select_from(InvestigationRequest)) == 6
+
+
+@pytest.mark.parametrize(("change", "message"), [
+    ({"case_id": "no-such-case"}, "foreign key|cross-tenant parent reference refused"),
+    (
+        {"agent_version_id": "no-such-version"},
+        "foreign key|cross-tenant parent reference refused|tenant-owned row cannot reference an unowned parent",
+    ),
+])
+def test_a_request_needs_a_stored_case_and_version(db, change, message):
+    lease = _begun(db)
+    _refused(db, _direct_request(lease, **change), message)
 
 
 def test_another_tenant_reads_nothing(db):
