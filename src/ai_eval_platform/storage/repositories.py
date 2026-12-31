@@ -5,7 +5,7 @@ from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta, timezone
 from typing import Any, TypeVar
 
-from sqlalchemy import and_, func, inspect, literal_column, or_, select, update
+from sqlalchemy import and_, case, func, inspect, literal_column, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -3585,7 +3585,13 @@ class PersistedPlanExecutionRepository:
         return list(self.session.scalars(self._claimable(now, limit, lost=True)))
 
     @staticmethod
-    def _claimable(now: datetime, limit: int | None, *, lost: bool) -> Any:
+    def _claimable(
+        now: datetime,
+        limit: int | None,
+        *,
+        lost: bool,
+        excluding: Iterable[str] = (),
+    ) -> Any:
         from .models import PersistedPlanExecution
 
         claim_free = or_(
@@ -3608,7 +3614,10 @@ class PersistedPlanExecutionRepository:
         )
         statement = (
             select(PersistedPlanExecution)
-            .where(or_(queued, abandoned) if lost else queued)
+            .where(
+                or_(queued, abandoned) if lost else queued,
+                PersistedPlanExecution.execution_id.not_in(list(excluding)),
+            )
             .order_by(PersistedPlanExecution.created_at)
         )
         return statement if limit is None else statement.limit(limit)
@@ -3636,7 +3645,9 @@ class PersistedPlanExecutionRepository:
         A ``running`` row whose lease lapsed belongs to a lost worker. It is
         passed to ``recover_lost`` with its token, in this transaction. That
         function counts the loss and returns the new token, or ``None`` when
-        the job was not handed over. Without it such rows are left alone.
+        the job was not handed over; the next row then takes its place, so
+        such a job never uses up the limit. Without the function ``running``
+        rows are left alone.
 
         SQLite has no row locks and returns the same candidates without
         mutual exclusion. Its result proves the queue logic, not the claim.
@@ -3658,34 +3669,43 @@ class PersistedPlanExecutionRepository:
 
         claimed_at = now or utc_now()
         expires_at = claimed_at + timedelta(seconds=lease_seconds)
-        statement = self._claimable(claimed_at, limit, lost=recover_lost is not None)
-
-        if self.session.get_bind().dialect.name == "postgresql":
-            statement = statement.with_for_update(skip_locked=True)
-
         tokens: dict[str, int] = {}
         traceparents: dict[str, str | None] = {}
         reclaimed_ids: list[str] = []
+        seen: list[str] = []
+        room = limit
 
-        for row in list(self.session.scalars(statement)):
-            execution_id = str(row.execution_id)
-            token = int(row.lease_token or 0)
+        while room > 0:
+            statement = self._claimable(
+                claimed_at, room, lost=recover_lost is not None, excluding=seen
+            )
 
-            if row.status == JOB_STATUS_RUNNING:
-                handed_over = recover_lost(execution_id, token)
+            if self.session.get_bind().dialect.name == "postgresql":
+                statement = statement.with_for_update(skip_locked=True)
 
-                if handed_over is None:
-                    continue
+            room = 0
 
-                reclaimed_ids.append(execution_id)
-                tokens[execution_id] = handed_over
-            else:
-                row.lease_owner = resolved_owner
-                row.lease_expires_at = expires_at
-                row.lease_token = token + 1
-                tokens[execution_id] = token + 1
+            for row in list(self.session.scalars(statement)):
+                execution_id = str(row.execution_id)
+                token = int(row.lease_token or 0)
+                seen.append(execution_id)
 
-            traceparents[execution_id] = row.traceparent
+                if row.status == JOB_STATUS_RUNNING:
+                    handed_over = recover_lost(execution_id, token)
+
+                    if handed_over is None:
+                        room += 1
+                        continue
+
+                    reclaimed_ids.append(execution_id)
+                    tokens[execution_id] = handed_over
+                else:
+                    row.lease_owner = resolved_owner
+                    row.lease_expires_at = expires_at
+                    row.lease_token = token + 1
+                    tokens[execution_id] = token + 1
+
+                traceparents[execution_id] = row.traceparent
 
         self.session.flush()
         self.last_claim_tokens = tokens
@@ -3696,38 +3716,53 @@ class PersistedPlanExecutionRepository:
         return list(tokens)
 
     def list_reconcilable(
-        self, *, now: datetime, limit: int | None = None
+        self,
+        *,
+        now: datetime,
+        limit: int | None = None,
+        excluding: Iterable[str] = (),
     ) -> list[Any]:
         """Executions whose attempt is over but whose work is not finished.
 
         Two cases, and only these two:
 
-        * ``failed`` — the attempt ended in an error and left the record for a
-          later attempt to continue;
         * ``running`` with an expired (or absent) lease — the worker that owned
           the attempt is gone. A live lease is deliberately excluded: taking it
-          over would race a worker that is still working.
+          over would race a worker that is still working;
+        * ``failed`` with attempts left — the attempt ended in an error and left
+          the record for a later attempt to continue.
 
-        Ordered oldest first so a bounded sweep drains a backlog fairly instead
-        of starving the oldest attempt forever.
+        The lost jobs come first, oldest first, because each of them leaves the
+        list when it is recovered. The failed ones follow, newest first, so old
+        jobs that never continue do not hide new ones.
         """
         from .models import PersistedPlanExecution
 
+        lost = PersistedPlanExecution.status == JOB_STATUS_RUNNING
         statement = (
             select(PersistedPlanExecution)
             .where(
                 or_(
-                    PersistedPlanExecution.status == "failed",
                     and_(
-                        PersistedPlanExecution.status == "running",
+                        PersistedPlanExecution.status == JOB_STATUS_FAILED,
+                        PersistedPlanExecution.attempt_count
+                        < PersistedPlanExecution.max_attempts,
+                    ),
+                    and_(
+                        lost,
                         or_(
                             PersistedPlanExecution.lease_expires_at.is_(None),
                             PersistedPlanExecution.lease_expires_at <= now,
                         ),
                     ),
-                )
+                ),
+                PersistedPlanExecution.execution_id.not_in(list(excluding)),
             )
-            .order_by(PersistedPlanExecution.created_at)
+            .order_by(
+                case((lost, 0), else_=1),
+                case((lost, PersistedPlanExecution.created_at)),
+                PersistedPlanExecution.created_at.desc(),
+            )
         )
 
         if limit is not None:

@@ -73,7 +73,7 @@ from ai_eval_platform.release.failed_attempt import FailedAttempt, counting_fail
 from ai_eval_platform.release.job_recovery import (
     LOST_WORKER_ERROR,
     Recovery,
-    recover_lost_job,
+    try_to_recover_lost_job,
 )
 from ai_eval_platform.storage.agent_call_attempts import AttemptCause
 from ai_eval_platform.storage.models import utc_now
@@ -205,7 +205,8 @@ class EvaluationWorker:
         """Claim due jobs for this worker, oldest first.
 
         A job of a lost worker is recovered in the same transaction. One that
-        may not be repeated is ended there and is not returned.
+        may not be repeated is ended there and is not returned. One whose
+        recovery fails stays unchanged, and the next job takes its place.
         """
         now = self._clock()
         recoveries: list[Recovery] = []
@@ -213,7 +214,7 @@ class EvaluationWorker:
         with self._session_factory() as session:
 
             def recover_lost(execution_id: str, token: int) -> int | None:
-                found = recover_lost_job(
+                found = try_to_recover_lost_job(
                     session,
                     execution_id=execution_id,
                     observed_token=token,

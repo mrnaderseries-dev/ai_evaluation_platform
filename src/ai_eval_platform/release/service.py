@@ -116,7 +116,7 @@ from .case_outcome_evidence import (
 from .judge_labels import UNVALIDATED_JUDGE_DETAILS_KEY, unvalidated_judge_metrics
 from .plan_admission import case_outcome_metric_refusal
 from .failed_attempt import FailedAttempt, NotRepeated, failed_attempt_of
-from .job_recovery import lease_is_lapsed, recover_lost_job, why_not_continued
+from .job_recovery import lease_is_lapsed, try_to_recover_lost_job, why_not_continued
 from .run_evidence import (
     CONTEXT_KEY as RUN_EVIDENCE_CONTEXT_KEY,
     assemble_run_evidence,
@@ -191,6 +191,7 @@ EVALUATION_RESULT_EVIDENCE_TYPE = "evaluation_result"
 DEFAULT_LEASE_TTL = timedelta(minutes=5)
 
 JOB_CHANGED = "JOB_CHANGED"
+RECOVERY_FAILED = "RECOVERY_FAILED"
 
 
 class PlanExecutor(Protocol):
@@ -263,6 +264,14 @@ def _refuse_a_failed_job(
 
     if refusal is not None:
         raise _not_continued(row.execution_id, refusal)
+
+
+def _recovery_failed(execution_id: str, error_type: str) -> JobNotContinued:
+    return JobNotContinued(
+        f"Execution '{execution_id}' could not be recovered and was not changed: "
+        f"{RECOVERY_FAILED}, {error_type}.",
+        code=RECOVERY_FAILED,
+    )
 
 
 def _changed_meanwhile(execution_id: str) -> JobNotContinued:
@@ -830,7 +839,7 @@ class ReleaseEvaluationService:
             ):
                 return False
 
-            found = recover_lost_job(
+            found = try_to_recover_lost_job(
                 session,
                 execution_id=execution_id,
                 observed_token=(
@@ -843,6 +852,8 @@ class ReleaseEvaluationService:
                 lease_expires_at=now + self._lease_ttl,
             )
 
+        if found.error_type is not None:
+            raise _recovery_failed(execution_id, found.error_type)
         if found.not_repeated is not None:
             raise _not_continued(execution_id, found.not_repeated, ended=True)
         if found.lease_token is None:
@@ -1074,25 +1085,50 @@ class ReleaseEvaluationService:
         test). A sweep obeys the limits of the worker: the attempt of a lost
         worker is counted, its open runs are closed, and a job is continued only
         when it has attempts left and the repeat rule allows its last failed
-        question. A failed job that may not continue is skipped, unchanged, and
-        shows up in every report with its reason: silence would be the bug. A
-        user who wants more starts a new job.
+        question. Otherwise it is skipped, unchanged, with its reason. A failed
+        job at its attempt limit is not read any more. A user who wants more
+        starts a new job.
+
+        A job whose recovery fails is skipped, unchanged, and does not count
+        towards ``limit``: the next job takes its place.
         """
         if limit <= 0:
             raise ValueError("limit must be positive")
 
+        results: list[ReconciledExecution] = []
+        room = limit
+
+        while room > 0:
+            observed = self._abandoned(
+                room, [item.execution_id for item in results]
+            )
+            room = self._reconcile_each(observed, results)
+
+        return ReconciliationReport(scanned=len(results), results=tuple(results))
+
+    def _abandoned(
+        self, limit: int, excluding: Sequence[str]
+    ) -> list[tuple[str, str, int]]:
         with self._session_factory() as session:
             candidates = PersistedPlanExecutionRepository(
                 session
-            ).list_reconcilable(now=self._clock(), limit=limit)
+            ).list_reconcilable(
+                now=self._clock(), limit=limit, excluding=excluding
+            )
             # Copy the identity out of the session: resuming opens its own
             # transactions, and a detached row is not something to rely on.
-            observed = [
+            return [
                 (str(row.execution_id), str(row.plan_id), int(row.lease_token or 0))
                 for row in candidates
             ]
 
-        results: list[ReconciledExecution] = []
+    def _reconcile_each(
+        self,
+        observed: Sequence[tuple[str, str, int]],
+        results: list[ReconciledExecution],
+    ) -> int:
+        """Add one result for each job. Returns how many recoveries failed."""
+        unrecovered = 0
 
         for execution_id, plan_id, token in observed:
             try:
@@ -1101,6 +1137,7 @@ class ReleaseEvaluationService:
                         execution_id, observed_token=token
                     )
             except ReleaseExecutionError as exc:
+                unrecovered += getattr(exc, "code", None) == RECOVERY_FAILED
                 results.append(
                     ReconciledExecution(
                         execution_id=execution_id,
@@ -1131,9 +1168,7 @@ class ReleaseEvaluationService:
                     )
                 )
 
-        return ReconciliationReport(
-            scanned=len(observed), results=tuple(results)
-        )
+        return unrecovered
 
     @staticmethod
     def _resumable_run_ids(

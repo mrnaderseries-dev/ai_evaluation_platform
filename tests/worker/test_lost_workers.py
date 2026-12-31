@@ -19,13 +19,14 @@ from ai_eval_platform.storage.models import (
     PersistedPlanExecution,
     Run,
 )
+from ai_eval_platform.storage.repositories import PersistedPlanExecutionRepository
 from ai_eval_platform.worker.evaluation_worker import EvaluationWorker
 
 from tests.evaluation.repeat_support import declare
 from tests.evaluation.test_agent_failure_codes import answer, serving
 from tests.evaluation.test_http_invoker import invoker
 from tests.evaluation.test_plan_executor import _dataset_descriptor
-from tests.evaluation.test_run_attempts import _refuse_inserts
+from tests.evaluation.test_run_attempts import SECRET, _refuse_inserts
 from tests.release.conftest import AGENT_ID
 from tests.release.semantics4_support import OTHER_TENANT, TENANT, evaluators
 from tests.worker.dying_worker import trigger
@@ -41,17 +42,22 @@ from tests.worker.kept_answer_support import (
     times,
 )
 from tests.worker.lost_worker_support import (
+    a_later_job,
     a_lost_job,
+    a_sweep_passes_a_bad_job,
+    a_worker_passes_a_bad_job,
     dies_before_asking,
     dies_while_asking,
     job_values,
     lapse,
     lost_runs,
     operator,
+    rows_of_job,
     silent_at,
     state_of,
     statuses_of_runs,
     sweep,
+    two_lost_jobs,
 )
 from tests.worker.repeat_support import BUSY, always, play, requests_of
 from tests.worker.test_kept_answers import empty_database, new_database, undisturbed  # noqa: F401
@@ -189,8 +195,7 @@ def test_a_crash_during_the_recovery_counts_nothing(harmless):
     before = whole(harmless)
     _refuse_inserts(harmless, "events", "NEW.event_type = 'run_failed'")
     agent = CountingAgent()
-    with pytest.raises(Exception, match="refuse|ABORT|constraint|Integrity"):
-        play(harmless, agent, passes=1)
+    play(harmless, agent, passes=1)
     sweep(harmless, agent)
     assert agent.asked == [] and whole(harmless) == before
     with harmless() as session:
@@ -198,6 +203,78 @@ def test_a_crash_during_the_recovery_counts_nothing(harmless):
     play(harmless, agent, passes=1)
     assert state_of(harmless, execution_id) == ("completed", 1)
     assert len(lost_runs(harmless)) == 1
+
+
+def _refuse_the_recovery_of(factory, execution_id):
+    (run_id,) = [key for key, row in rows_of_job(factory, execution_id)[2].items() if row["status"] == "running"]
+    _refuse_inserts(factory, "events", f"NEW.event_type = 'run_failed' AND NEW.run_id = '{run_id}'")
+
+
+def test_a_worker_passes_a_bad_job_and_takes_a_waiting_one(harmless, caplog):
+    bad, _agent = a_lost_job(harmless)
+    good = a_later_job(harmless)
+    _refuse_the_recovery_of(harmless, bad)
+    a_worker_passes_a_bad_job(harmless, bad, good, caplog, SECRET)
+
+
+@pytest.mark.parametrize("passes", [a_worker_passes_a_bad_job, a_sweep_passes_a_bad_job], ids=["worker", "sweep"])
+def test_a_bad_job_does_not_stop_the_recovery_of_the_next(harmless, caplog, passes):
+    bad, good = two_lost_jobs(harmless)
+    _refuse_the_recovery_of(harmless, bad)
+    passes(harmless, bad, good, caplog, SECRET)
+
+
+def test_a_claim_hands_out_the_jobs_on_both_sides_of_a_bad_one(harmless):
+    first = a_later_job(harmless, "first")
+    set_job(harmless, first, available_at=datetime.now(timezone.utc) + timedelta(days=1))
+    bad, _agent = a_lost_job(harmless)
+    last = a_later_job(harmless, "last")
+    set_job(harmless, first, available_at=None)
+    _refuse_the_recovery_of(harmless, bad)
+    before = rows_of_job(harmless, bad)
+    worker = EvaluationWorker(
+        session_factory=harmless, service=trigger(harmless, invoker("http://127.0.0.1:9/"), "next"), batch_size=2
+    )
+    assert worker.claim() == (first, last)
+    assert [job_values(harmless, item)["lease_owner"] for item in (first, last)] == ["next", "next"]
+    assert rows_of_job(harmless, bad) == before
+
+
+def _add_jobs(factory, jobs):
+    now = datetime.now(timezone.utc)
+    with factory() as session:
+        plan = {
+            column.key: getattr(session.query(PersistedEvaluationPlan).first(), column.key)
+            for column in PersistedEvaluationPlan.__table__.columns
+        }
+        for name, status, attempts, age, lease in jobs:
+            session.add(PersistedEvaluationPlan(**{**plan, "plan_id": f"plan-{name}"}))
+            session.flush()
+            session.add(PersistedPlanExecution(
+                execution_id=name, plan_id=f"plan-{name}", status=status, attempt_count=attempts, evaluation_run_ids=[],
+                created_at=now - timedelta(hours=age), lease_expires_at=lease and now + timedelta(hours=lease),
+            ))
+
+
+def test_a_sweep_reads_lost_jobs_first_and_then_the_newest_failed_ones(harmless):
+    begin(harmless)
+    _add_jobs(harmless, [
+        ("failed-old", "failed", 1, 9, None), ("failed-new", "failed", 2, 2, None), ("at-limit", "failed", 3, 1, None),
+        ("lost-old", "running", 3, 8, -1), ("lost-new", "running", 0, 1, None), ("alive", "running", 0, 9, 1),
+    ])
+    with harmless() as session:
+        read = PersistedPlanExecutionRepository(session).list_reconcilable
+        now = datetime.now(timezone.utc)
+        found = [row.execution_id for row in read(now=now)]
+        assert found == ["lost-old", "lost-new", "failed-new", "failed-old"]
+        assert [row.execution_id for row in read(now=now, limit=3)] == found[:3]
+
+
+def test_failed_jobs_that_never_continue_do_not_hide_a_lost_one(harmless):
+    execution_id, agent = a_lost_job(harmless)
+    _add_jobs(harmless, [(f"at-limit-{number}", "failed", 3, 50 + number, None) for number in range(26)])
+    (result,) = sweep(harmless, agent).results
+    assert (result.execution_id, result.action) == (execution_id, "resumed")
 
 
 def test_two_that_saw_the_same_loss_count_it_once(harmless):
@@ -314,9 +391,11 @@ def test_sweeps_stop_at_three_attempts(harmless):
         assert state_of(harmless, execution_id) == ("failed", attempts)
     before = whole(harmless)
     asked = list(agent.asked)
+    assert "LIMIT_REACHED" in message_of(harmless, execution_id)
     for _sweep in range(2):
-        (result,) = sweep(harmless, agent, max_attempts=1).results
-        assert result.action == "skipped" and "LIMIT_REACHED" in result.reason
+        assert sweep(harmless, agent, max_attempts=1).scanned == 0
+    with serving(agent) as (url, _seen), pytest.raises(ReleaseExecutionError, match="LIMIT_REACHED"):
+        operator(harmless, url).resume_execution(execution_id)
     assert agent.asked == asked and whole(harmless) == before
 
 

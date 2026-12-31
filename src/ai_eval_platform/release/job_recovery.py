@@ -1,12 +1,13 @@
 """Recover the job of a lost worker, and decide whether a failed job may continue.
 
-The worker and ``reconcile`` both use ``recover_lost_job``. It runs in the
-transaction of its caller: the lost runs are closed, the attempt is counted once
-and the job is handed over or ended, or nothing happens at all.
+The worker and ``reconcile`` both use ``try_to_recover_lost_job``. It runs in a
+savepoint of its caller's transaction: the lost runs are closed, the attempt is
+counted once and the job is handed over or ended, or nothing happens at all.
 """
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -25,6 +26,7 @@ from ai_eval_platform.evaluation.run_lifecycle import (
     RUN_STATUS_COMPLETED,
     close_lost_runs,
 )
+from ai_eval_platform.observability.logging import log_event
 from ai_eval_platform.storage.agent_call_attempts import (
     WORKER_LOST,
     newest_attempt_of_execution,
@@ -42,17 +44,23 @@ from ai_eval_platform.storage.repositories import (
 
 from .failed_attempt import NotRepeated
 
+logger = logging.getLogger(__name__)
+
 LOST_WORKER_ERROR = "WorkerLost"
 
 
 @dataclass(frozen=True)
 class Recovery:
-    """``lease_token`` is set only when the job was handed to the caller."""
+    """``lease_token`` is set only when the job was handed to the caller.
+
+    ``error_type`` is set only when the recovery failed and changed nothing.
+    """
 
     execution_id: str
     lease_token: int | None = None
     not_repeated: NotRepeated | None = None
     closed_runs: tuple[str, ...] = ()
+    error_type: str | None = None
 
     @property
     def handed_over(self) -> bool:
@@ -61,6 +69,26 @@ class Recovery:
     @property
     def ended(self) -> bool:
         return self.not_repeated is not None
+
+
+def try_to_recover_lost_job(session: Any, *, execution_id: str, **claim: Any) -> Recovery:
+    """Recover one job in its own savepoint, so its error stays its own.
+
+    The error text can hold stored values, so only the type is logged.
+    """
+    try:
+        with session.begin_nested():
+            return recover_lost_job(session, execution_id=execution_id, **claim)
+    except Exception as error:
+        error_type = type(error).__name__
+        log_event(
+            logger,
+            logging.ERROR,
+            "the job of a lost worker could not be recovered",
+            execution_id=execution_id,
+            error_type=error_type,
+        )
+        return Recovery(execution_id, error_type=error_type)
 
 
 def recover_lost_job(
@@ -223,5 +251,6 @@ __all__ = [
     "Recovery",
     "lease_is_lapsed",
     "recover_lost_job",
+    "try_to_recover_lost_job",
     "why_not_continued",
 ]

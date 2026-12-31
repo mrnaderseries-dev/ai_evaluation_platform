@@ -179,6 +179,12 @@ rule about the interrupted question. Then it hands the job over, or ends it as
 `failed` with `WORKER_LOST` as the first failure and the reason why it is not
 repeated. If another worker or sweep was faster, nothing happens.
 
+Each job is recovered in its own savepoint. When that fails, nothing of this job
+changes and the next job takes its place, so one bad job does not block the
+queue. One log line, `the job of a lost worker could not be recovered`, names
+the `execution_id` and the `error_type`. The error text is not logged. The job
+is tried again at the next claim or sweep, and the line then appears again.
+
 A worker checks its lease, by owner and token, in the transaction that opens a
 run. Without the lease it stores no run and sends no request.
 
@@ -198,9 +204,14 @@ Evaluation jobs are different: the evaluation worker polls and claims pending
 jobs itself, renews the claim lease and schedules retries according to
 `AI_EVAL_WORKER_*` and `AI_EVAL_AGENT_*` settings. A `reconcile` sweep
 
-* considers only `failed` executions and `running` ones with a lapsed lease;
+* reads `running` executions with a lapsed lease first, oldest first, and then
+  `failed` ones that still have attempts left, newest first;
+* does not read a `failed` job at its attempt limit any more. Its
+  `error_message` keeps the reason, and a direct `resume` still reports it;
 * first recovers a job with a lapsed lease as described above; a job that may
-  not be repeated is reported as `ended`;
+  not be repeated is reported as `ended`. One whose recovery fails is
+  `skipped` with `RECOVERY_FAILED` and the error type, unchanged, and does not
+  count towards `limit`;
 * continues a `failed` job only when it has attempts left and the rule allows
   its last failed question; otherwise it is `skipped` with the reason code and
   nothing is changed;
@@ -209,9 +220,8 @@ jobs itself, renews the claim lease and schedules retries according to
   first run — a sweep cannot produce a decision a normal run would refuse;
 * never aborts: an execution it cannot resume is reported as `skipped` with the
   reason, so one broken row does not starve the backlog;
-* has no backoff, but stops at the limits. A job that may not continue appears
-  in every report until someone fixes or abandons it. That is deliberate —
-  silence would be the bug.
+* has no backoff, but stops at the limits. A job that has attempts left and may
+  not continue is reported by every sweep that reads it.
 
 The change trigger continues its own `failed` jobs under the same rules and
 reports `refused` with the reason code otherwise.

@@ -15,6 +15,7 @@ from ai_eval_platform.worker.evaluation_worker import EvaluationWorker
 from tests.evaluation.test_agent_failure_codes import SILENT, serving
 from tests.evaluation.test_http_invoker import invoker
 from tests.integration.postgres_support import SessionFactory
+from tests.release.conftest import build_plan
 from tests.worker.dying_worker import URL_VARIABLE, trigger
 from tests.worker.kept_answer_support import OLD, REPO, CountingAgent, begin, stored
 from tests.worker.test_stuck_failed_jobs import _killed_after_failed
@@ -82,6 +83,69 @@ def a_lost_job(factory, number=3, tenant_id=None):
     agent = CountingAgent(silent_at(number, times=(1,)))
     assert dies_while_asking(factory, agent, execution_id)
     return execution_id, agent
+
+
+def a_later_job(factory, name="later"):
+    plan = build_plan()
+    return begin(factory, plan.model_copy(update={"plan_id": f"{plan.plan_id}-{name}"}))
+
+
+def two_lost_jobs(factory):
+    first, _agent = a_lost_job(factory)
+    _lease_ends_in(factory, first, timedelta(days=1))
+    second = a_later_job(factory)
+    assert dies_while_asking(factory, CountingAgent(silent_at(3, times=(1,))), second)
+    lapse(factory, first)
+    return first, second
+
+
+def _lease_ends_in(factory, execution_id, time_left):
+    with factory() as session:
+        session.get(PersistedPlanExecution, execution_id).lease_expires_at = datetime.now(timezone.utc) + time_left
+
+
+def rows_of_job(factory, execution_id):
+    attempts = {
+        key: row for key, row in stored(factory, AgentCallAttempt).items() if row["execution_id"] == execution_id
+    }
+    asked = {row["run_id"] for row in attempts.values()}
+    runs = {key: row for key, row in stored(factory, Run).items() if key in asked}
+    return job_values(factory, execution_id), attempts, runs
+
+
+def the_only_recovery_error(caplog, execution_id, secret):
+    lines = [item for item in caplog.records if "could not be recovered" in item.getMessage()]
+    assert [item.fields["execution_id"] for item in lines] == [execution_id]
+    assert lines[0].fields["error_type"].endswith("Error")
+    logged = "".join(
+        f"{item.getMessage()} {item.__dict__} {item.exc_text}"
+        for item in caplog.records
+        if item.name.startswith("ai_eval_platform")
+    )
+    assert secret not in logged
+
+
+def a_worker_passes_a_bad_job(factory, bad, good, caplog, secret):
+    before, agent = rows_of_job(factory, bad), CountingAgent()
+    with serving(agent) as (url, _seen):
+        service = trigger(factory, invoker(url), "next-worker")
+        report = EvaluationWorker(session_factory=factory, service=service, batch_size=1).run_once()
+    assert (report.claimed, report.completed) == ((good,), 1)
+    assert state_of(factory, good)[0] == "completed"
+    assert rows_of_job(factory, bad) == before
+    the_only_recovery_error(caplog, bad, secret)
+
+
+def a_sweep_passes_a_bad_job(factory, bad, good, caplog, secret):
+    before = rows_of_job(factory, bad)
+    with serving(CountingAgent()) as (url, _seen):
+        report = operator(factory, url).reconcile(limit=1)
+    assert [(item.execution_id, item.action) for item in report.results] == [(bad, "skipped"), (good, "resumed")]
+    assert "RECOVERY_FAILED" in report.results[0].reason and secret not in report.results[0].reason
+    assert report.scanned == 2 and not report.complete
+    assert state_of(factory, good) == ("completed", 1)
+    assert rows_of_job(factory, bad) == before
+    the_only_recovery_error(caplog, bad, secret)
 
 
 def operator(factory, url, name="operator", **settings):
