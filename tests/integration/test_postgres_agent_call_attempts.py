@@ -79,7 +79,7 @@ def test_the_chain_applies_from_empty_and_verifies():
         try:
             runner = MigrationRunner(engine, directory=DEFAULT_MIGRATIONS_DIR)
             applied = runner.upgrade().applied_versions
-            assert (len(applied), applied[-1]) == (28, "0027")
+            assert (len(applied), applied[-1]) == (29, "0028")
             assert runner.verify() == ()
             assert runner.upgrade().applied_versions == ()
         finally:
@@ -106,7 +106,7 @@ def test_an_upgrade_from_0026_keeps_every_gap_row_and_allows_the_new_kind(tmp_pa
             assert [len(rows) for rows in before] == [len(OLD_KINDS)] * 2
 
             runner = MigrationRunner(engine, directory=DEFAULT_MIGRATIONS_DIR)
-            assert runner.upgrade().applied_versions == ("0027",)
+            assert runner.upgrade().applied_versions == ("0027", "0028")
             assert runner.verify() == ()
             with engine.connect() as connection:
                 assert [connection.execute(text(sql)).scalars().all() for sql in GAP_ROWS] == before

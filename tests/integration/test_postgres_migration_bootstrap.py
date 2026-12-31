@@ -26,10 +26,10 @@ from tests.integration.postgres_support import (
 
 pytestmark = requires_postgres
 
-#: 68: the 67 tables of the packaged chain ``0000``-``0027`` plus the runner's
+#: 70: the 69 tables of the packaged chain ``0000``-``0028`` plus the runner's
 #: ``schema_migrations`` ledger. The count is asserted exactly on purpose: a
 #: migration that silently adds a table must fail here rather than pass unnoticed.
-APP_TABLES = 68
+APP_TABLES = 70
 
 # Columns that exist only in the migration chain: 0003 still adds
 # report_json/scope_json, which no longer exist in the ORM models. Documented
@@ -363,4 +363,5 @@ def test_migration_runner_applies_every_file_exactly_once_in_order():
         "0025_agent_profiles_and_coverage_gaps.sql",
         "0026_limits_resolutions_and_dependencies.sql",
         "0027_agent_call_attempts.sql",
+        "0028_case_investigations.sql",
     ]

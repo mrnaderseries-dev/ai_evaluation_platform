@@ -157,7 +157,7 @@ def _is_said_by_the_agent(failure: SeenFailure) -> bool:
     )
 
 
-def _is_usable_failure(failure: object) -> bool:
+def is_usable_failure(failure: object) -> bool:
     if not isinstance(failure, SeenFailure) or not isinstance(failure.steps_agree, bool):
         return False
     if not (
@@ -193,13 +193,13 @@ def _is_usable_result(result: object) -> bool:
     ):
         return False
     if result.outcome is RequestOutcome.FAILED:
-        return _is_usable_failure(result.failure)
+        return is_usable_failure(result.failure)
     return result.failure is None
 
 
 def _contradicts_itself(known: Knowledge) -> bool:
     if (
-        not _is_usable_failure(known.original)
+        not is_usable_failure(known.original)
         or not isinstance(known.failing_version, FailingVersion)
         or not isinstance(known.control_kind, ControlKind)
         or not isinstance(known.results, tuple)
@@ -399,14 +399,125 @@ def next_experiment(
     return NextStep(_next_in_order(known, has_other_version))
 
 
+class InvestigationReason(StrEnum):
+    CAN_BE_COMPARED = "CAN_BE_COMPARED"
+    ACCESS_OR_ADDRESS = "ACCESS_OR_ADDRESS"
+    RATE_LIMITED = "RATE_LIMITED"
+    CAUSE_NOT_NAMED = "CAUSE_NOT_NAMED"
+    AGENT_ANSWERED = "AGENT_ANSWERED"
+    PLATFORM_STOPPED = "PLATFORM_STOPPED"
+    STEP_REFUSED = "STEP_REFUSED"
+    CONTRADICTORY_CODES = "CONTRADICTORY_CODES"
+    CODE_WITHOUT_DECISION = "CODE_WITHOUT_DECISION"
+    NOT_PROVEN_HARMLESS_FAILING_VERSION = "NOT_PROVEN_HARMLESS_FAILING_VERSION"
+    NOT_PROVEN_HARMLESS_OTHER_VERSION = "NOT_PROVEN_HARMLESS_OTHER_VERSION"
+    UNDECLARED_TOOL_USED = "UNDECLARED_TOOL_USED"
+    CASE_LIMIT_REACHED = "CASE_LIMIT_REACHED"
+    JOB_LIMIT_REACHED = "JOB_LIMIT_REACHED"
+
+
+NOT_INVESTIGATED_REASONS = frozenset(InvestigationReason) - {
+    InvestigationReason.CAN_BE_COMPARED
+}
+
+
+@dataclass(frozen=True)
+class Worth:
+    investigate: bool
+    reason: InvestigationReason
+
+
+_WORTH_BY_FAILURE_CODE = {
+    AgentFailureCode.CONNECTION_FAILED: InvestigationReason.CAN_BE_COMPARED,
+    AgentFailureCode.CONNECTION_LOST: InvestigationReason.CAN_BE_COMPARED,
+    AgentFailureCode.SERVICE_UNAVAILABLE: InvestigationReason.CAN_BE_COMPARED,
+    AgentFailureCode.SERVER_ERROR: InvestigationReason.CAN_BE_COMPARED,
+    AgentFailureCode.REQUEST_REJECTED: InvestigationReason.CAN_BE_COMPARED,
+    AgentFailureCode.INVALID_RESPONSE: InvestigationReason.CAN_BE_COMPARED,
+    AgentFailureCode.PLATFORM_TIMEOUT: InvestigationReason.CAN_BE_COMPARED,
+    AgentFailureCode.AUTH_REJECTED: InvestigationReason.ACCESS_OR_ADDRESS,
+    AgentFailureCode.ENDPOINT_NOT_FOUND: InvestigationReason.ACCESS_OR_ADDRESS,
+    AgentFailureCode.RATE_LIMITED: InvestigationReason.RATE_LIMITED,
+    AgentFailureCode.UNKNOWN: InvestigationReason.CAUSE_NOT_NAMED,
+}
+_WORTH_BY_CLAIMED_CODE = {
+    ClaimedStopCode.CONTEXT_LIMIT: InvestigationReason.CAN_BE_COMPARED,
+    ClaimedStopCode.INVALID_STEPS: InvestigationReason.CAN_BE_COMPARED,
+    ClaimedStopCode.MODEL_UNAVAILABLE: InvestigationReason.CAN_BE_COMPARED,
+    ClaimedStopCode.TOOL_UNAVAILABLE: InvestigationReason.CAN_BE_COMPARED,
+}
+_WORTH_BY_STOP_REASON = {
+    StopReason.STEP_LIMIT: InvestigationReason.CAN_BE_COMPARED,
+    StopReason.TIMEOUT: InvestigationReason.CAUSE_NOT_NAMED,
+    StopReason.INVALID_OUTPUT: InvestigationReason.CAUSE_NOT_NAMED,
+    StopReason.AGENT_ERROR: InvestigationReason.CAUSE_NOT_NAMED,
+    StopReason.COMPLETED: InvestigationReason.AGENT_ANSWERED,
+    StopReason.AGENT_REFUSED: InvestigationReason.AGENT_ANSWERED,
+    StopReason.CANCELLED: InvestigationReason.PLATFORM_STOPPED,
+    StopReason.WORKER_LOST: InvestigationReason.PLATFORM_STOPPED,
+}
+_WORTH_BY_DETAIL_CODE = {
+    DetailCode.EMPTY_BODY: InvestigationReason.CAN_BE_COMPARED,
+    DetailCode.NOT_UTF8: InvestigationReason.CAN_BE_COMPARED,
+    DetailCode.NOT_JSON: InvestigationReason.CAN_BE_COMPARED,
+    DetailCode.NOT_AN_OBJECT: InvestigationReason.CAN_BE_COMPARED,
+    DetailCode.WRONG_TYPE: InvestigationReason.CAN_BE_COMPARED,
+    DetailCode.EMPTY_VALUE: InvestigationReason.CAN_BE_COMPARED,
+    DetailCode.MISSING_FIELD: InvestigationReason.CAN_BE_COMPARED,
+    DetailCode.OUT_OF_RANGE: InvestigationReason.CAN_BE_COMPARED,
+    DetailCode.UNKNOWN_VALUE: InvestigationReason.CAN_BE_COMPARED,
+    DetailCode.CONFLICTING_FIELDS: InvestigationReason.CAN_BE_COMPARED,
+    DetailCode.STEP_REFUSED: InvestigationReason.STEP_REFUSED,
+}
+_ENDED_WITHOUT_A_FAILURE_OF_THE_AGENT = frozenset(
+    {InvestigationReason.AGENT_ANSWERED, InvestigationReason.PLATFORM_STOPPED}
+)
+
+
+def _decided(table: dict, code: object) -> InvestigationReason:
+    return table.get(code, InvestigationReason.CODE_WITHOUT_DECISION)
+
+
+def _worth_of_codes(failure: SeenFailure) -> InvestigationReason:
+    if failure.claimed_stop_code is not None:
+        return _decided(_WORTH_BY_CLAIMED_CODE, failure.claimed_stop_code)
+    if failure.failure_code is None:
+        return _decided(_WORTH_BY_STOP_REASON, failure.stop_reason)
+
+    by_code = _decided(_WORTH_BY_FAILURE_CODE, failure.failure_code)
+
+    if by_code is InvestigationReason.CAN_BE_COMPARED and failure.detail_code is not None:
+        return _decided(_WORTH_BY_DETAIL_CODE, failure.detail_code)
+    return by_code
+
+
+def _worth_reason(failure: SeenFailure) -> InvestigationReason:
+    if failure == SeenFailure():
+        return InvestigationReason.CAUSE_NOT_NAMED
+    if isinstance(failure, SeenFailure) and isinstance(failure.stop_reason, StopReason):
+        by_stop = _decided(_WORTH_BY_STOP_REASON, failure.stop_reason)
+        if by_stop in _ENDED_WITHOUT_A_FAILURE_OF_THE_AGENT:
+            return by_stop
+    if not is_usable_failure(failure):
+        return InvestigationReason.CONTRADICTORY_CODES
+    return _worth_of_codes(failure)
+
+
+def worth_investigating(failure: SeenFailure) -> Worth:
+    reason = _worth_reason(failure)
+    return Worth(reason is InvestigationReason.CAN_BE_COMPARED, reason)
+
+
 __all__ = [
     "MAX_REQUESTS",
+    "NOT_INVESTIGATED_REASONS",
     "ORDER",
     "ControlKind",
     "Experiment",
     "ExperimentCount",
     "ExperimentResult",
     "FailingVersion",
+    "InvestigationReason",
     "InvestigationStop",
     "Knowledge",
     "NextStep",
@@ -415,6 +526,9 @@ __all__ = [
     "StatementOrigin",
     "Verdict",
     "VerdictCode",
+    "Worth",
     "decide_verdict",
+    "is_usable_failure",
     "next_experiment",
+    "worth_investigating",
 ]

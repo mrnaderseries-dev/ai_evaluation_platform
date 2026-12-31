@@ -2740,5 +2740,183 @@
         "name": "ck_agent_call_attempts_detail"
       }
     ]
+  },
+  "0028": {
+    "checksum": "8be6a8415df6770e4809117cb0506e74b4685fbf675618e77eb2d8dc4b47f9ef",
+    "objects": [
+      {
+        "kind": "table",
+        "name": "case_investigations"
+      },
+      {
+        "kind": "table",
+        "name": "investigation_requests"
+      },
+      {
+        "kind": "index",
+        "name": "ix_case_investigations_tenant_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_case_investigations_execution_id"
+      },
+      {
+        "kind": "index",
+        "name": "ix_case_investigations_claimable"
+      },
+      {
+        "kind": "index",
+        "name": "ix_investigation_requests_tenant_id"
+      },
+      {
+        "kind": "index",
+        "name": "uq_investigation_requests_open"
+      },
+      {
+        "kind": "constraint",
+        "table": "case_investigations",
+        "name": "uq_case_investigations_run"
+      },
+      {
+        "kind": "constraint",
+        "table": "case_investigations",
+        "name": "ck_case_investigations_failing_version"
+      },
+      {
+        "kind": "constraint",
+        "table": "case_investigations",
+        "name": "ck_case_investigations_versions"
+      },
+      {
+        "kind": "constraint",
+        "table": "case_investigations",
+        "name": "ck_case_investigations_control_kind"
+      },
+      {
+        "kind": "constraint",
+        "table": "case_investigations",
+        "name": "ck_case_investigations_control_case"
+      },
+      {
+        "kind": "constraint",
+        "table": "case_investigations",
+        "name": "ck_case_investigations_counts"
+      },
+      {
+        "kind": "constraint",
+        "table": "case_investigations",
+        "name": "ck_case_investigations_failure_code"
+      },
+      {
+        "kind": "constraint",
+        "table": "case_investigations",
+        "name": "ck_case_investigations_stop_reason"
+      },
+      {
+        "kind": "constraint",
+        "table": "case_investigations",
+        "name": "ck_case_investigations_claimed_stop_code"
+      },
+      {
+        "kind": "constraint",
+        "table": "case_investigations",
+        "name": "ck_case_investigations_detail_code"
+      },
+      {
+        "kind": "constraint",
+        "table": "case_investigations",
+        "name": "ck_case_investigations_state"
+      },
+      {
+        "kind": "constraint",
+        "table": "case_investigations",
+        "name": "ck_case_investigations_reason"
+      },
+      {
+        "kind": "constraint",
+        "table": "case_investigations",
+        "name": "ck_case_investigations_verdict_code"
+      },
+      {
+        "kind": "constraint",
+        "table": "case_investigations",
+        "name": "ck_case_investigations_origin"
+      },
+      {
+        "kind": "constraint",
+        "table": "case_investigations",
+        "name": "ck_case_investigations_result"
+      },
+      {
+        "kind": "constraint",
+        "table": "case_investigations",
+        "name": "ck_case_investigations_lease"
+      },
+      {
+        "kind": "constraint",
+        "table": "case_investigations",
+        "name": "ck_case_investigations_times"
+      },
+      {
+        "kind": "constraint",
+        "table": "investigation_requests",
+        "name": "uq_investigation_requests_number"
+      },
+      {
+        "kind": "constraint",
+        "table": "investigation_requests",
+        "name": "ck_investigation_requests_experiment"
+      },
+      {
+        "kind": "constraint",
+        "table": "investigation_requests",
+        "name": "ck_investigation_requests_number"
+      },
+      {
+        "kind": "constraint",
+        "table": "investigation_requests",
+        "name": "ck_investigation_requests_times"
+      },
+      {
+        "kind": "constraint",
+        "table": "investigation_requests",
+        "name": "ck_investigation_requests_outcome"
+      },
+      {
+        "kind": "constraint",
+        "table": "investigation_requests",
+        "name": "ck_investigation_requests_failure_code"
+      },
+      {
+        "kind": "constraint",
+        "table": "investigation_requests",
+        "name": "ck_investigation_requests_stop_reason"
+      },
+      {
+        "kind": "constraint",
+        "table": "investigation_requests",
+        "name": "ck_investigation_requests_claimed_stop_code"
+      },
+      {
+        "kind": "constraint",
+        "table": "investigation_requests",
+        "name": "ck_investigation_requests_detail_code"
+      },
+      {
+        "kind": "constraint",
+        "table": "investigation_requests",
+        "name": "ck_investigation_requests_closed"
+      },
+      {
+        "kind": "constraint",
+        "table": "investigation_requests",
+        "name": "ck_investigation_requests_failed"
+      },
+      {
+        "kind": "constraint",
+        "table": "investigation_requests",
+        "name": "ck_investigation_requests_details"
+      }
+    ]
   }
 }

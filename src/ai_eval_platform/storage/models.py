@@ -420,6 +420,226 @@ class AgentCallAttempt(TenantOwnedMixin, Base):
     detail_field: Mapped[str | None] = mapped_column(String(64))
 
 
+class CaseInvestigation(TenantOwnedMixin, Base):
+    __tablename__ = "case_investigations"
+    __table_args__ = (
+        UniqueConstraint("run_id", name="uq_case_investigations_run"),
+        CheckConstraint(
+            "failing_version IN ('NEW', 'OLD')",
+            name="ck_case_investigations_failing_version",
+        ),
+        CheckConstraint(
+            "other_version_id IS NULL OR other_version_id <> failing_version_id",
+            name="ck_case_investigations_versions",
+        ),
+        CheckConstraint(
+            "control_kind IN ('ANSWERED_BEFORE', 'NOT_ASKED_BEFORE', 'NONE')",
+            name="ck_case_investigations_control_kind",
+        ),
+        CheckConstraint(
+            "(control_kind = 'NONE') = (control_case_id IS NULL) AND (control_case_id IS NULL OR "
+            "control_case_id <> case_id)",
+            name="ck_case_investigations_control_case",
+        ),
+        CheckConstraint(
+            "cases_asked >= 1 AND cases_answered >= 0 AND cases_answered <= cases_asked AND "
+            "(control_kind = 'ANSWERED_BEFORE') = (cases_answered > 0)",
+            name="ck_case_investigations_counts",
+        ),
+        CheckConstraint(
+            "failure_code IS NULL OR failure_code IN ('CONNECTION_FAILED', 'CONNECTION_LOST', "
+            "'AUTH_REJECTED', 'ENDPOINT_NOT_FOUND', 'RATE_LIMITED', 'SERVICE_UNAVAILABLE', "
+            "'SERVER_ERROR', 'REQUEST_REJECTED', 'PLATFORM_TIMEOUT', 'INVALID_RESPONSE', 'UNKNOWN')",
+            name="ck_case_investigations_failure_code",
+        ),
+        CheckConstraint(
+            "stop_reason IS NULL OR stop_reason IN ('STEP_LIMIT', 'TIMEOUT', 'AGENT_ERROR', "
+            "'INVALID_OUTPUT', 'CANCELLED', 'WORKER_LOST')",
+            name="ck_case_investigations_stop_reason",
+        ),
+        CheckConstraint(
+            "claimed_stop_code IS NULL OR claimed_stop_code IN ('CONTEXT_LIMIT', 'INVALID_STEPS', "
+            "'MODEL_UNAVAILABLE', 'TOOL_UNAVAILABLE')",
+            name="ck_case_investigations_claimed_stop_code",
+        ),
+        CheckConstraint(
+            "detail_code IS NULL OR detail_code IN ('EMPTY_BODY', 'NOT_UTF8', 'NOT_JSON', "
+            "'NOT_AN_OBJECT', 'WRONG_TYPE', 'EMPTY_VALUE', 'MISSING_FIELD', 'OUT_OF_RANGE', "
+            "'UNKNOWN_VALUE', 'CONFLICTING_FIELDS', 'STEP_REFUSED')",
+            name="ck_case_investigations_detail_code",
+        ),
+        CheckConstraint(
+            "state IN ('WAITING', 'RUNNING', 'FINISHED', 'NOT_INVESTIGATED')",
+            name="ck_case_investigations_state",
+        ),
+        CheckConstraint(
+            "not_investigated_reason IS NULL OR not_investigated_reason IN ('ACCESS_OR_ADDRESS', "
+            "'RATE_LIMITED', 'CAUSE_NOT_NAMED', 'AGENT_ANSWERED', 'PLATFORM_STOPPED', 'STEP_REFUSED', "
+            "'CONTRADICTORY_CODES', 'CODE_WITHOUT_DECISION', 'NOT_PROVEN_HARMLESS_FAILING_VERSION', "
+            "'NOT_PROVEN_HARMLESS_OTHER_VERSION', 'UNDECLARED_TOOL_USED', 'CASE_LIMIT_REACHED', "
+            "'JOB_LIMIT_REACHED')",
+            name="ck_case_investigations_reason",
+        ),
+        CheckConstraint(
+            "verdict_code IS NULL OR verdict_code IN ('SUSPECT_ENVIRONMENT', 'SUSPECT_NEW_VERSION', "
+            "'SUSPECT_OLD_VERSION', 'SUSPECT_VERSION_NEVER_WORKED', 'SUSPECT_OLD_DEFECT_OR_CASE', "
+            "'SUSPECT_UNSTABLE', 'NOT_REPRODUCED', 'UNKNOWN')",
+            name="ck_case_investigations_verdict_code",
+        ),
+        CheckConstraint(
+            "origin IS NULL OR origin IN ('SAID', 'SAID_WITH_STEPS', 'OBSERVED')",
+            name="ck_case_investigations_origin",
+        ),
+        CheckConstraint(
+            "(state = 'FINISHED') = (verdict_code IS NOT NULL) AND (state = 'FINISHED') = (origin IS "
+            "NOT NULL) AND (state = 'NOT_INVESTIGATED') = (not_investigated_reason IS NOT NULL)",
+            name="ck_case_investigations_result",
+        ),
+        CheckConstraint(
+            "(state = 'RUNNING') = (lease_owner IS NOT NULL) AND (state = 'RUNNING') = "
+            "(lease_expires_at IS NOT NULL) AND lease_token >= 0",
+            name="ck_case_investigations_lease",
+        ),
+        CheckConstraint(
+            "(state IN ('FINISHED', 'NOT_INVESTIGATED')) = (ended_at IS NOT NULL) AND (state IN "
+            "('WAITING', 'NOT_INVESTIGATED') OR started_at IS NOT NULL) AND (state <> 'WAITING' OR "
+            "started_at IS NULL) AND (ended_at IS NULL OR started_at IS NULL OR ended_at >= "
+            "started_at)",
+            name="ck_case_investigations_times",
+        ),
+        Index("ix_case_investigations_execution_id", "execution_id"),
+        Index("ix_case_investigations_claimable", "state", "created_at"),
+    )
+
+    investigation_id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
+    execution_id: Mapped[str] = mapped_column(
+        ForeignKey("plan_executions.execution_id", ondelete="RESTRICT"), nullable=False
+    )
+    run_id: Mapped[str] = mapped_column(
+        ForeignKey("runs.run_id", ondelete="RESTRICT"), nullable=False
+    )
+    case_id: Mapped[str] = mapped_column(
+        ForeignKey("evaluation_cases.case_id", ondelete="RESTRICT"), nullable=False
+    )
+    dataset_version_id: Mapped[str] = mapped_column(
+        ForeignKey("dataset_versions.dataset_version_id", ondelete="RESTRICT"), nullable=False
+    )
+    failing_version_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_versions.agent_version_id", ondelete="RESTRICT"), nullable=False
+    )
+    other_version_id: Mapped[str | None] = mapped_column(
+        ForeignKey("agent_versions.agent_version_id", ondelete="RESTRICT"), nullable=True
+    )
+    failing_version: Mapped[str] = mapped_column(String(8), nullable=False)
+    control_kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    control_case_id: Mapped[str | None] = mapped_column(
+        ForeignKey("evaluation_cases.case_id", ondelete="RESTRICT"), nullable=True
+    )
+    cases_asked: Mapped[int] = mapped_column(Integer, nullable=False)
+    cases_answered: Mapped[int] = mapped_column(Integer, nullable=False)
+    failure_code: Mapped[str | None] = mapped_column(String(32))
+    stop_reason: Mapped[str | None] = mapped_column(String(32))
+    claimed_stop_code: Mapped[str | None] = mapped_column(String(32))
+    detail_code: Mapped[str | None] = mapped_column(String(32))
+    steps_agree: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    state: Mapped[str] = mapped_column(String(32), nullable=False)
+    not_investigated_reason: Mapped[str | None] = mapped_column(String(64))
+    verdict_code: Mapped[str | None] = mapped_column(String(64))
+    origin: Mapped[str | None] = mapped_column(String(32))
+    lease_owner: Mapped[str | None] = mapped_column(String(255))
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    lease_token: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class InvestigationRequest(TenantOwnedMixin, Base):
+    __tablename__ = "investigation_requests"
+    __table_args__ = (
+        UniqueConstraint("investigation_id", "experiment", "request_number", name="uq_investigation_requests_number"),
+        CheckConstraint(
+            "experiment IN ('CONTROL_CASE', 'SAME_CASE', 'OTHER_VERSION')",
+            name="ck_investigation_requests_experiment",
+        ),
+        CheckConstraint(
+            "request_number >= 1 AND ((experiment = 'CONTROL_CASE' AND request_number <= 1) OR "
+            "(experiment = 'SAME_CASE' AND request_number <= 3) OR (experiment = 'OTHER_VERSION' AND "
+            "request_number <= 2))",
+            name="ck_investigation_requests_number",
+        ),
+        CheckConstraint(
+            "ended_at IS NULL OR ended_at >= started_at",
+            name="ck_investigation_requests_times",
+        ),
+        CheckConstraint(
+            "outcome IS NULL OR outcome IN ('PASSED', 'FAILED', 'NO_RESULT')",
+            name="ck_investigation_requests_outcome",
+        ),
+        CheckConstraint(
+            "failure_code IS NULL OR failure_code IN ('CONNECTION_FAILED', 'CONNECTION_LOST', "
+            "'AUTH_REJECTED', 'ENDPOINT_NOT_FOUND', 'RATE_LIMITED', 'SERVICE_UNAVAILABLE', "
+            "'SERVER_ERROR', 'REQUEST_REJECTED', 'PLATFORM_TIMEOUT', 'INVALID_RESPONSE', 'UNKNOWN')",
+            name="ck_investigation_requests_failure_code",
+        ),
+        CheckConstraint(
+            "stop_reason IS NULL OR stop_reason IN ('STEP_LIMIT', 'TIMEOUT', 'AGENT_ERROR', "
+            "'INVALID_OUTPUT', 'CANCELLED', 'WORKER_LOST')",
+            name="ck_investigation_requests_stop_reason",
+        ),
+        CheckConstraint(
+            "claimed_stop_code IS NULL OR claimed_stop_code IN ('CONTEXT_LIMIT', 'INVALID_STEPS', "
+            "'MODEL_UNAVAILABLE', 'TOOL_UNAVAILABLE')",
+            name="ck_investigation_requests_claimed_stop_code",
+        ),
+        CheckConstraint(
+            "detail_code IS NULL OR detail_code IN ('EMPTY_BODY', 'NOT_UTF8', 'NOT_JSON', "
+            "'NOT_AN_OBJECT', 'WRONG_TYPE', 'EMPTY_VALUE', 'MISSING_FIELD', 'OUT_OF_RANGE', "
+            "'UNKNOWN_VALUE', 'CONFLICTING_FIELDS', 'STEP_REFUSED')",
+            name="ck_investigation_requests_detail_code",
+        ),
+        CheckConstraint(
+            "(ended_at IS NULL) = (outcome IS NULL)",
+            name="ck_investigation_requests_closed",
+        ),
+        CheckConstraint(
+            "(outcome IS NOT NULL AND outcome = 'FAILED') = (failure_code IS NOT NULL OR stop_reason "
+            "IS NOT NULL OR claimed_stop_code IS NOT NULL)",
+            name="ck_investigation_requests_failed",
+        ),
+        CheckConstraint(
+            "(outcome IS NOT NULL AND outcome = 'FAILED') OR (detail_code IS NULL AND NOT "
+            "steps_agree)",
+            name="ck_investigation_requests_details",
+        ),
+        Index(
+            "uq_investigation_requests_open", "investigation_id", unique=True,
+            postgresql_where=text("ended_at IS NULL"), sqlite_where=text("ended_at IS NULL"),
+        ),
+    )
+
+    request_id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
+    investigation_id: Mapped[str] = mapped_column(
+        ForeignKey("case_investigations.investigation_id", ondelete="RESTRICT"), nullable=False
+    )
+    experiment: Mapped[str] = mapped_column(String(16), nullable=False)
+    request_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    case_id: Mapped[str] = mapped_column(
+        ForeignKey("evaluation_cases.case_id", ondelete="RESTRICT"), nullable=False
+    )
+    agent_version_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_versions.agent_version_id", ondelete="RESTRICT"), nullable=False
+    )
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    outcome: Mapped[str | None] = mapped_column(String(16))
+    failure_code: Mapped[str | None] = mapped_column(String(32))
+    stop_reason: Mapped[str | None] = mapped_column(String(32))
+    claimed_stop_code: Mapped[str | None] = mapped_column(String(32))
+    detail_code: Mapped[str | None] = mapped_column(String(32))
+    steps_agree: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+
 class EventObservation(TenantOwnedMixin, Base):
     """Versioned normalized projection of a source event, never an anomaly finding."""
     __tablename__ = "event_observations"

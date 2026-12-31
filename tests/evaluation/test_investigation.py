@@ -15,6 +15,7 @@ from ai_eval_platform.evaluation.investigation import (
     Experiment,
     ExperimentResult,
     FailingVersion,
+    InvestigationReason,
     InvestigationStop,
     Knowledge,
     NextStep,
@@ -23,8 +24,10 @@ from ai_eval_platform.evaluation.investigation import (
     StatementOrigin,
     Verdict,
     VerdictCode,
+    Worth,
     decide_verdict,
     next_experiment,
+    worth_investigating,
 )
 from ai_eval_platform.schemas.events.lifecycle_events import ClaimedStopCode, StopReason
 
@@ -785,3 +788,82 @@ def test_the_module_is_pure():
         "ai_eval_platform.evaluation.agent_failure",
         "ai_eval_platform.schemas.events.lifecycle_events",
     }
+
+
+YES = InvestigationReason.CAN_BE_COMPARED
+ACCESS = InvestigationReason.ACCESS_OR_ADDRESS
+NOT_NAMED = InvestigationReason.CAUSE_NOT_NAMED
+ANSWERED = InvestigationReason.AGENT_ANSWERED
+PLATFORM_STOPPED = InvestigationReason.PLATFORM_STOPPED
+STEP_REFUSED = InvestigationReason.STEP_REFUSED
+CONTRADICTORY_CODES = InvestigationReason.CONTRADICTORY_CODES
+
+WORTH_BY_FAILURE_CODE = {
+    AgentFailureCode.CONNECTION_FAILED: YES,
+    AgentFailureCode.CONNECTION_LOST: YES,
+    AgentFailureCode.SERVICE_UNAVAILABLE: YES,
+    AgentFailureCode.SERVER_ERROR: YES,
+    AgentFailureCode.REQUEST_REJECTED: YES,
+    AgentFailureCode.INVALID_RESPONSE: YES,
+    AgentFailureCode.PLATFORM_TIMEOUT: YES,
+    AgentFailureCode.AUTH_REJECTED: ACCESS,
+    AgentFailureCode.ENDPOINT_NOT_FOUND: ACCESS,
+    AgentFailureCode.RATE_LIMITED: InvestigationReason.RATE_LIMITED,
+    AgentFailureCode.UNKNOWN: NOT_NAMED,
+}
+WORTH_BY_STOP_REASON = {
+    StopReason.STEP_LIMIT: YES,
+    StopReason.TIMEOUT: NOT_NAMED,
+    StopReason.INVALID_OUTPUT: NOT_NAMED,
+    StopReason.AGENT_ERROR: NOT_NAMED,
+    StopReason.COMPLETED: ANSWERED,
+    StopReason.AGENT_REFUSED: ANSWERED,
+    StopReason.CANCELLED: PLATFORM_STOPPED,
+    StopReason.WORKER_LOST: PLATFORM_STOPPED,
+}
+
+
+def test_the_worth_of_every_code_is_decided():
+    assert set(WORTH_BY_FAILURE_CODE) == set(AgentFailureCode)
+    assert set(WORTH_BY_STOP_REASON) == set(StopReason)
+    failures = [
+        *(SeenFailure(failure_code=code) for code in AgentFailureCode),
+        *(SeenFailure(stop_reason=reason) for reason in StopReason),
+        *(SeenFailure(claimed_stop_code=code) for code in ClaimedStopCode),
+        *(replace(SERVER_ERROR, detail_code=code) for code in DetailCode),
+    ]
+    undecided = InvestigationReason.CODE_WITHOUT_DECISION
+    assert [item for item in failures if worth_investigating(item).reason is undecided] == []
+
+
+@pytest.mark.parametrize(("failure", "reason"), [
+    *((SeenFailure(failure_code=code), reason) for code, reason in WORTH_BY_FAILURE_CODE.items()),
+    *((SeenFailure(code, StopReason.AGENT_ERROR), reason) for code, reason in WORTH_BY_FAILURE_CODE.items()),
+    *((SeenFailure(stop_reason=stop), reason) for stop, reason in WORTH_BY_STOP_REASON.items()),
+    *((SeenFailure(None, StopReason.AGENT_ERROR, code), YES) for code in ClaimedStopCode),
+    *(
+        (
+            SeenFailure(AgentFailureCode.INVALID_RESPONSE, StopReason.INVALID_OUTPUT, None, code),
+            STEP_REFUSED if code is DetailCode.STEP_REFUSED else YES,
+        )
+        for code in DetailCode
+    ),
+    (SeenFailure(AgentFailureCode.PLATFORM_TIMEOUT, StopReason.TIMEOUT), YES),
+    (SeenFailure(AgentFailureCode.SERVER_ERROR, StopReason.CANCELLED), PLATFORM_STOPPED),
+    (SeenFailure(AgentFailureCode.SERVER_ERROR, StopReason.COMPLETED), ANSWERED),
+    (SeenFailure(), NOT_NAMED),
+    (SeenFailure(AgentFailureCode.SERVER_ERROR, StopReason.STEP_LIMIT), CONTRADICTORY_CODES),
+    (SeenFailure(None, StopReason.TIMEOUT, ClaimedStopCode.CONTEXT_LIMIT), CONTRADICTORY_CODES),
+    (replace(SERVER_ERROR, steps_agree=True), CONTRADICTORY_CODES),
+    (SeenFailure(failure_code="SERVER_ERROR"), CONTRADICTORY_CODES),
+    (SeenFailure(stop_reason="NEW_REASON"), CONTRADICTORY_CODES),
+    ("SERVER_ERROR", CONTRADICTORY_CODES),
+    (None, CONTRADICTORY_CODES),
+])
+def test_what_is_worth_investigating(failure, reason):
+    assert worth_investigating(failure) == Worth(reason is YES, reason)
+
+
+def test_a_code_nobody_decided_about_sends_nothing(monkeypatch):
+    monkeypatch.setattr(investigation, "_WORTH_BY_FAILURE_CODE", {})
+    assert worth_investigating(SERVER_ERROR) == Worth(False, InvestigationReason.CODE_WITHOUT_DECISION)

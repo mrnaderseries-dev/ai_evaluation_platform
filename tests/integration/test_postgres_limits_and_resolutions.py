@@ -81,7 +81,7 @@ def test_the_chain_applies_from_empty_and_verifies():
         try:
             runner = MigrationRunner(engine, directory=DEFAULT_MIGRATIONS_DIR)
             applied = runner.upgrade().applied_versions
-            assert (len(applied), applied[-1]) == (28, "0027")
+            assert (len(applied), applied[-1]) == (29, "0028")
             assert runner.verify() == ()
             assert runner.upgrade().applied_versions == ()
         finally:
@@ -132,7 +132,7 @@ def test_an_upgrade_from_0025_keeps_every_row_and_counts_the_events(tmp_path):
                 before = {key: connection.execute(text(sql)).scalars().all() for key, sql in SNAPSHOTS.items()}
 
             runner = MigrationRunner(engine, directory=DEFAULT_MIGRATIONS_DIR)
-            assert runner.upgrade().applied_versions == ("0026", "0027")
+            assert runner.upgrade().applied_versions == ("0026", "0027", "0028")
             assert runner.verify() == ()
             with engine.connect() as connection:
                 assert {key: connection.execute(text(sql)).scalars().all() for key, sql in SNAPSHOTS.items()} == before

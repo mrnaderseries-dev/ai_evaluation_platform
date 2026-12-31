@@ -277,7 +277,7 @@ def test_migrating_from_0023_keeps_existing_events_as_legacy_and_verifies():
 
             runner = MigrationRunner(eng, directory=DEFAULT_MIGRATIONS_DIR)
             second = runner.upgrade()
-            assert list(second.applied_versions) == ["0024", "0025", "0026", "0027"]
+            assert list(second.applied_versions) == ["0024", "0025", "0026", "0027", "0028"]
             assert runner.verify() == ()
 
             with eng.connect() as connection:

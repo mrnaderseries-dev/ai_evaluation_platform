@@ -43,9 +43,10 @@ def _checks(table):
     }
 
 
-def test_0027_is_the_latest_and_its_checksum_matches():
+def test_0027_follows_0026_and_its_checksum_matches():
     versions = sorted(m.version for m in discover(DEFAULT_MIGRATIONS_DIR))
-    assert versions[-2:] == ["0026", MIGRATION]
+    position = versions.index(MIGRATION)
+    assert versions[position - 1 : position + 2] == ["0026", MIGRATION, "0028"]
     assert _migration().filename == "0027_agent_call_attempts.sql"
     assert _expectations().checksum == read_migration(_migration().path).checksum
 
