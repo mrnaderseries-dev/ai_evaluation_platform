@@ -21,7 +21,7 @@ from ai_eval_platform.storage.agent_call_attempts import (
 )
 from ai_eval_platform.storage.agent_profiles import AgentProfileRepository
 from ai_eval_platform.storage.coverage_gaps import tool_outside_names_was_used
-from ai_eval_platform.storage.models import AgentCallAttempt
+from ai_eval_platform.storage.models import AgentCallAttempt, Run
 
 from .agent_failure import AgentFailureCode, FailedRequest, ReachedAgent
 from .agent_stop import causes_of
@@ -182,6 +182,35 @@ def decide_failed_question(session: Any, question: FailedQuestion) -> StoredDeci
     return decide_question(session, row, requests, question.harmless)
 
 
+def decide_lost_run(session: Any, run_id: str) -> StoredDecision:
+    """The decision about a run that was open when its worker was lost.
+
+    A run from before attempts were stored counts as one request that may have
+    reached the agent.
+    """
+    if newest_attempt_of_run(session, run_id) is not None:
+        return decide_failed_question(session, FailedQuestion(run_id))
+
+    run = session.get(Run, run_id)
+    once = HarmlessOnce()
+    decision = once.decide(
+        session, str(run.agent_version_id), _decide_unrecorded_request
+    )
+    return StoredDecision(decision, WORKER_LOST, once.known)
+
+
+def _decide_unrecorded_request(harmless: bool) -> RepeatDecision:
+    return decide_repeat(
+        failure_code=None,
+        http_status=None,
+        stop_reason=StopReason.WORKER_LOST,
+        claimed_stop_code=None,
+        reached_agent=None,
+        harmless=harmless,
+        requests_sent=1,
+    )
+
+
 def _first_failure(requests: Sequence[AgentCallAttempt]) -> str | None:
     for row in requests:
         if row.failure_code is not None:
@@ -196,6 +225,7 @@ __all__ = [
     "HarmlessOnce",
     "StoredDecision",
     "decide_failed_question",
+    "decide_lost_run",
     "decide_question",
     "decide_request",
     "decide_stored_request",

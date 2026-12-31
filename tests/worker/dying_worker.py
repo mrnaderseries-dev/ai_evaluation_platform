@@ -81,13 +81,28 @@ def healthy_worker(factory: Any, owner: str, clock: Any) -> EvaluationWorker:
     return EvaluationWorker(session_factory=factory, service=trigger(factory, Invoker(), owner), clock=clock)
 
 
-def _report_and_hang(_service: AfterFailure) -> None:
+def _report_and_hang(_service: AfterFailure | None) -> None:
     print(READY_LINE, flush=True)
     time.sleep(600)
 
 
+class HangsBeforeAsking:
+    def resume(self, **_options: Any) -> list[str]:
+        _report_and_hang(None)
+        return []
+
+
+def _dies_before_asking(factory: Any) -> None:
+    service = trigger(factory, FailingInvoker("ERROR"), "dying-worker")
+    service._release._executor = HangsBeforeAsking()
+    EvaluationWorker(session_factory=factory, service=service).run_once()
+
+
 def main(kind: str) -> None:
     factory = SessionFactory(os.environ[URL_VARIABLE])
+    if kind == "BEFORE":
+        _dies_before_asking(factory)
+        return
     service = AfterFailure(trigger(factory, FailingInvoker(kind), "dying-worker"), _report_and_hang)
     EvaluationWorker(session_factory=factory, service=service).run_once()
 

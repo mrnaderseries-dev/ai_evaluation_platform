@@ -12,9 +12,9 @@ from sqlalchemy import select, text
 from ai_eval_platform.evaluation.agent_failure import AgentFailureCode, FailedRequest, ReachedAgent
 from ai_eval_platform.evaluation.errors import EvaluationExecutionError
 from ai_eval_platform.evaluation.run_attempts import RunAttempts
-from ai_eval_platform.evaluation.run_lifecycle import EXECUTION_METADATA_KEY, close_lost_runs
+from ai_eval_platform.evaluation.run_lifecycle import EXECUTION_METADATA_KEY
+from ai_eval_platform.release.job_recovery import recover_lost_job
 from ai_eval_platform.storage.models import AgentCallAttempt, PersistedPlanExecution, Run
-from ai_eval_platform.storage.repositories import PersistedPlanExecutionRepository
 from ai_eval_platform.worker.evaluation_worker import EvaluationWorker
 
 from tests.evaluation.repeat_support import declare
@@ -62,7 +62,7 @@ def _running(factory, run_id, case_id="case-a-t-1"):
     )
     with factory() as session:
         job = session.get(PersistedPlanExecution, EXECUTION)
-        job.status, job.lease_owner = "running", "slow-worker"
+        job.status, job.lease_owner, job.attempt_count = "running", "slow-worker", 0
         job.lease_expires_at = _now() - timedelta(minutes=1)
         session.add(
             Run(
@@ -151,11 +151,13 @@ def test_a_repeat_waits_for_a_claim_instead_of_blocking_it(database):
     thread = threading.Thread(target=_repeat, args=(attempts, results))
     try:
         with taker() as session:
-            repository = PersistedPlanExecutionRepository(session)
-            assert repository.claim_jobs(owner="fast", lease_seconds=60, now=_now()) == [EXECUTION]
+            found = recover_lost_job(
+                session, execution_id=EXECUTION, observed_token=0, owner="fast", now=_now(),
+                lease_expires_at=_now() + timedelta(minutes=1),
+            )
             thread.start()
             _wait_until_blocked(factory)
-            assert close_lost_runs(session, [EXECUTION], now=_now()) == ("run-slow",)
+            assert (found.handed_over, found.closed_runs) == (True, ("run-slow",))
         thread.join(timeout=60)
     finally:
         taker.dispose()

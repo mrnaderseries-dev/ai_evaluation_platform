@@ -10,6 +10,7 @@ import pytest
 from sqlalchemy import create_engine, delete, event, select, text
 
 from ai_eval_platform.datasets.lifecycle import compute_content_hash, finalize_dataset_version
+from ai_eval_platform.release.domain import JobNotContinued
 from ai_eval_platform.storage.models import (
     AgentCallAttempt,
     AgentVersion,
@@ -255,12 +256,12 @@ def test_a_job_without_attempt_rows_is_asked_again_as_before(new_database):
     same(result_of(factory, execution_id), undisturbed(new_database))
 
 
-@pytest.mark.parametrize("no_answer", [
-    REFUSED,
-    says("6", stop_reason="STEP_LIMIT"),
-    says("6", claimed_stop_code="MODEL_UNAVAILABLE"),
+@pytest.mark.parametrize(("no_answer", "asked"), [
+    (REFUSED, 2),
+    (says("6", stop_reason="STEP_LIMIT"), 1),
+    (says("6", claimed_stop_code="MODEL_UNAVAILABLE"), 1),
 ], ids=["refused request", "step limit", "claimed stop code"])
-def test_a_run_that_failed_is_not_an_answer(new_database, no_answer):
+def test_a_run_that_failed_is_not_an_answer(new_database, no_answer, asked):
     factory = new_database()
     execution_id = begin(factory)
     agent = CountingAgent({(OLD, 3, 1): no_answer})
@@ -268,8 +269,12 @@ def test_a_run_that_failed_is_not_an_answer(new_database, no_answer):
         service = trigger(factory, invoker(url, max_attempts=1), "operator")
         with pytest.raises(Exception, match="failed again"):
             service.execute(execution_id)
-        service.execute(execution_id)
-    assert agent.times == times(old_3=2)
+        if asked == 2:
+            service.execute(execution_id)
+        else:
+            with pytest.raises(JobNotContinued, match="NEVER_REPEATED"):
+                service.execute(execution_id)
+    assert agent.times == (times(old_3=2) if asked == 2 else {(OLD, 1): 1, (OLD, 2): 1, (OLD, 3): 1})
 
 
 def _open_again(row, _run):

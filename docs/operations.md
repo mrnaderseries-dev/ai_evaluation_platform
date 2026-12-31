@@ -148,6 +148,11 @@ success is replayed from its persisted state, and only failed, blocked, skipped
 or never-started work runs again. A retried component counts as a new attempt
 (`attempt_count`), so history stays visible.
 
+Every way to continue a job obeys the same limits: at most 3 attempts for the
+job and at most 3 requests for one question. An answered case is not asked
+again. A failed question is asked again only when `evaluation/repeat_policy.py`
+allows it, which after most failures needs a harmless profile of the version.
+
 It refuses, rather than guesses, when continuing would corrupt a decision:
 
 | Refusal | Why |
@@ -156,6 +161,7 @@ It refuses, rather than guesses, when continuing would corrupt a decision:
 | the lease on the attempt is still live | another worker may still be writing to it |
 | no matrix exists for the execution | there is nothing to reconcile against |
 | the matrix was pinned to a different policy content hash | resuming under new rules would mix two evidence bases behind one decision |
+| the job used its 3 attempts, or its last failed question must not be repeated | the reason names the code: `LIMIT_REACHED`, `NEVER_REPEATED` or `NOT_PROVEN_HARMLESS`; start a new job for more |
 | the executor has no `resume` hook | the release slice alone has no stage graph to continue |
 
 ### Leases: telling a live attempt from a dead one
@@ -165,6 +171,16 @@ on `plan_executions`. A `running` row whose lease has lapsed belongs to a worker
 that is gone and may be taken over; a live lease is never stolen. Terminal rows
 hold no claim, and a row from before leases existed has none, which makes it
 reclaimable once observed.
+
+One function, `release/job_recovery.py`, recovers such a job for the worker, for
+`reconcile` and for a direct `resume`. In one transaction it closes the lost
+runs and their open requests, counts the lost attempt once, and asks the repeat
+rule about the interrupted question. Then it hands the job over, or ends it as
+`failed` with `WORKER_LOST` as the first failure and the reason why it is not
+repeated. If another worker or sweep was faster, nothing happens.
+
+A worker checks its lease, by owner and token, in the transaction that opens a
+run. Without the lease it stores no run and sends no request.
 
 For orchestrator executions the lease lasts `DEFAULT_LEASE_TTL` (5 minutes) and
 is renewed at every stage boundary of an orchestrated run, so a long stage does
@@ -183,13 +199,22 @@ jobs itself, renews the claim lease and schedules retries according to
 `AI_EVAL_WORKER_*` and `AI_EVAL_AGENT_*` settings. A `reconcile` sweep
 
 * considers only `failed` executions and `running` ones with a lapsed lease;
+* first recovers a job with a lapsed lease as described above; a job that may
+  not be repeated is reported as `ended`;
+* continues a `failed` job only when it has attempts left and the rule allows
+  its last failed question; otherwise it is `skipped` with the reason code and
+  nothing is changed;
+* counts its own failed attempts, and such a job stays `failed`;
 * resumes each one through the same executor, completion barrier and policy as a
   first run — a sweep cannot produce a decision a normal run would refuse;
 * never aborts: an execution it cannot resume is reported as `skipped` with the
   reason, so one broken row does not starve the backlog;
-* has no backoff, so an execution that fails permanently appears in every report
-  until someone fixes or abandons it. That is deliberate — silence would be the
-  bug.
+* has no backoff, but stops at the limits. A job that may not continue appears
+  in every report until someone fixes or abandons it. That is deliberate —
+  silence would be the bug.
+
+The change trigger continues its own `failed` jobs under the same rules and
+reports `refused` with the reason code otherwise.
 
 `reconcile` is idempotent: a resumed execution is no longer a candidate.
 

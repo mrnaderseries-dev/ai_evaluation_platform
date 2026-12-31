@@ -20,8 +20,10 @@ Crash semantics
 ---------------
 A crash before starting leaves a queued row with a lease that lapses; another
 worker claims it then. A crash during execution leaves ``running`` with a
-lapsed lease; the same claim path returns it and ``resume_execution`` reuses
-completed evaluation runs rather than evaluating them again. A worker whose
+lapsed lease; the same claim path recovers it: it closes the lost runs, counts
+the lost attempt once and hands the job over, or ends it as ``failed`` when the
+limits or the repeat rule forbid another attempt. ``resume_execution`` then
+reuses completed evaluation runs rather than evaluating them again. A worker whose
 lease was taken over cannot record work or acknowledge anything, because every
 transition is conditional on the owner.
 
@@ -55,7 +57,6 @@ from datetime import datetime, timedelta
 from typing import Any, Callable
 
 from ai_eval_platform.evaluation.repeat_cause import repeating_because
-from ai_eval_platform.evaluation.run_lifecycle import close_lost_runs
 from ai_eval_platform.observability.logging import correlation_scope, log_event
 from ai_eval_platform.observability.metrics import (
     record_job_claimed,
@@ -69,6 +70,11 @@ from ai_eval_platform.observability.metrics import (
 from ai_eval_platform.observability.tracing import span
 from ai_eval_platform.release.domain import LiveLeaseRefusal
 from ai_eval_platform.release.failed_attempt import FailedAttempt, counting_failed_attempt
+from ai_eval_platform.release.job_recovery import (
+    LOST_WORKER_ERROR,
+    Recovery,
+    recover_lost_job,
+)
 from ai_eval_platform.storage.agent_call_attempts import AttemptCause
 from ai_eval_platform.storage.models import utc_now
 from ai_eval_platform.storage.repositories import (
@@ -177,6 +183,7 @@ class EvaluationWorker:
         self._claim_tokens: dict[str, int] = {}
         self._claim_traceparents: dict[str, str | None] = {}
         self._claim_causes: dict[str, AttemptCause] = {}
+        self._ended_by_claim = 0
 
     @property
     def owner(self) -> str:
@@ -195,22 +202,44 @@ class EvaluationWorker:
         return self._lease_renew_seconds
 
     def claim(self, limit: int | None = None) -> tuple[str, ...]:
-        """Claim due jobs for this worker, oldest first."""
+        """Claim due jobs for this worker, oldest first.
+
+        A job of a lost worker is recovered in the same transaction. One that
+        may not be repeated is ended there and is not returned.
+        """
         now = self._clock()
+        recoveries: list[Recovery] = []
 
         with self._session_factory() as session:
+
+            def recover_lost(execution_id: str, token: int) -> int | None:
+                found = recover_lost_job(
+                    session,
+                    execution_id=execution_id,
+                    observed_token=token,
+                    owner=self._owner,
+                    now=now,
+                    lease_expires_at=now + timedelta(seconds=self._lease_seconds),
+                )
+                recoveries.append(found)
+                return found.lease_token
+
             repository = PersistedPlanExecutionRepository(session)
             ids = repository.claim_jobs(
                 owner=self._owner,
                 lease_seconds=self._lease_seconds,
                 limit=limit or self._batch_size,
                 now=now,
+                recover_lost=recover_lost,
             )
             tokens = dict(repository.last_claim_tokens)
             traceparents = dict(repository.last_claim_traceparents)
-            reclaimed = int(repository.last_claim_reclaimed)
             reclaimed_ids = repository.last_claim_reclaimed_ids
-            closed = close_lost_runs(session, reclaimed_ids, now=now)
+
+        ended = [item for item in recoveries if item.ended]
+        reclaimed = len(reclaimed_ids) + len(ended)
+        closed = [run_id for item in recoveries for run_id in item.closed_runs]
+        self._ended_by_claim = len(ended)
 
         self._claim_tokens.update(tokens)
         self._claim_causes.update(dict.fromkeys(ids, AttemptCause.JOB))
@@ -238,6 +267,9 @@ class EvaluationWorker:
                 component="worker",
             )
 
+        for item in ended:
+            self._report_ended(item)
+
         if ids:
             log_event(
                 logger,
@@ -250,12 +282,25 @@ class EvaluationWorker:
 
         return tuple(ids)
 
+    @staticmethod
+    def _report_ended(recovery: Recovery) -> None:
+        record_job_failure(LOST_WORKER_ERROR)
+        log_event(
+            logger,
+            logging.ERROR,
+            "evaluation job of a lost worker failed permanently",
+            execution_id=recovery.execution_id,
+            outcome=JOB_STATUS_FAILED,
+            code=recovery.not_repeated.code,
+            component="worker",
+        )
+
     def run_once(self, limit: int | None = None) -> WorkerReport:
         """Claim one batch and attempt every claimed job once."""
         claimed = self.claim(limit=limit)
         completed = 0
         retried = 0
-        failed = 0
+        failed = self._ended_by_claim
         skipped = 0
 
         for execution_id in claimed:

@@ -440,6 +440,10 @@ def worker_killed(stack: Stack, report: Report) -> None:
     report.expect(between["decisions"] == [] and between["api_status"] != "allowed", "a decision exists after the kill")
     report.expect(any("WORKER_LOST" in name for name in state["runs"]), "the lost run is not closed as WORKER_LOST")
     report.expect(state["measured_cases_behind_the_job"] == 2 * len(prepared.cases), "the second worker left a hole")
+    report.expect([(job["status"], job["attempts"]) for job in state["jobs"]] == [("completed", 1)],
+                  "the lost attempt was not counted once")
+    report.expect(report.notes["agent requests"] == 2 * len(prepared.cases) + 1,
+                  "not only the interrupted request was asked again")
 
 
 def events_refused(stack: Stack, report: Report) -> None:

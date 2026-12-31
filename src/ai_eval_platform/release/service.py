@@ -46,7 +46,9 @@ from ai_eval_platform.evaluation.metric_semantics import (
     value_outside_declared_bounds,
 )
 from ai_eval_platform.evaluation.refusals import RefusalCode, refusal_code_of, refused
+from ai_eval_platform.evaluation.held_lease import holding_lease
 from ai_eval_platform.evaluation.repeat_cause import repeating_because
+from ai_eval_platform.evaluation.run_lifecycle import close_lost_runs
 from ai_eval_platform.ingestion.outbox import (
     decision_event_topic,
     release_decision_event,
@@ -113,7 +115,8 @@ from .case_outcome_evidence import (
 )
 from .judge_labels import UNVALIDATED_JUDGE_DETAILS_KEY, unvalidated_judge_metrics
 from .plan_admission import case_outcome_metric_refusal
-from .failed_attempt import failed_attempt_of
+from .failed_attempt import FailedAttempt, NotRepeated, failed_attempt_of
+from .job_recovery import lease_is_lapsed, recover_lost_job, why_not_continued
 from .run_evidence import (
     CONTEXT_KEY as RUN_EVIDENCE_CONTEXT_KEY,
     assemble_run_evidence,
@@ -163,6 +166,7 @@ from .domain import (
     DecisionRecord,
     EvidenceReference,
     EvidenceSnapshot,
+    JobNotContinued,
     LiveLeaseRefusal,
     PinnedPolicyError,
     ReconciledExecution,
@@ -185,6 +189,8 @@ EVALUATION_RESULT_EVIDENCE_TYPE = "evaluation_result"
 #: renewed. Long enough that a healthy slow stage is not mistaken for a dead
 #: worker, short enough that a crashed attempt becomes recoverable promptly.
 DEFAULT_LEASE_TTL = timedelta(minutes=5)
+
+JOB_CHANGED = "JOB_CHANGED"
 
 
 class PlanExecutor(Protocol):
@@ -234,27 +240,37 @@ class _VersionEvidence:
         return self.passed_cases / self.total_cases
 
 
-def _as_utc(value: datetime) -> datetime:
-    """Read a possibly-naive timestamp as UTC.
+def _not_continued(
+    execution_id: str, refusal: NotRepeated, *, ended: bool = False
+) -> JobNotContinued:
+    return JobNotContinued(
+        f"Execution '{execution_id}' is not continued.{refusal.shown()}",
+        code=refusal.code,
+        ended=ended,
+    )
 
-    SQLite hands back naive datetimes; PostgreSQL hands back aware ones. The
-    lease comparison must not depend on which store is in use.
-    """
-    if value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value
+
+def _refuse_a_failed_job(
+    session: Session, row: Any, observed_token: int | None
+) -> None:
+    """Raise when a failed job may not be continued. Nothing is changed."""
+    if observed_token is not None and int(row.lease_token or 0) != observed_token:
+        raise _changed_meanwhile(row.execution_id)
+    if row.status != "failed":
+        return
+
+    refusal = why_not_continued(session, row)
+
+    if refusal is not None:
+        raise _not_continued(row.execution_id, refusal)
 
 
-def _lease_is_expired(expires_at: datetime | None, now: datetime) -> bool:
-    """Whether a running attempt's claim has lapsed.
-
-    ``None`` means the row predates leasing (or was written by hand), so there
-    is no owner that could still be working: it is treated as expired, which is
-    the whole point of making the columns nullable.
-    """
-    if expires_at is None:
-        return True
-    return _as_utc(expires_at) <= _as_utc(now)
+def _changed_meanwhile(execution_id: str) -> JobNotContinued:
+    return JobNotContinued(
+        f"Execution '{execution_id}' was changed by another worker or sweep "
+        "meanwhile; nothing was done.",
+        code=JOB_CHANGED,
+    )
 
 
 def _reusable_plan(existing, plan_id: str, digest: str, tenant_id: str | None):
@@ -548,13 +564,14 @@ class ReleaseEvaluationService:
         self._remember_lease_token(execution_id, 1)
 
         try:
-            evaluation_run_ids = list(
-                self._executor.execute(
-                    plan=plan,
-                    execution_id=execution_id,
-                    session_factory=self._session_factory,
+            with holding_lease(execution_id, self._lease_owner, 1):
+                evaluation_run_ids = list(
+                    self._executor.execute(
+                        plan=plan,
+                        execution_id=execution_id,
+                        session_factory=self._session_factory,
+                    )
                 )
-            )
         except Exception as exc:
             self._mark_execution_failed(execution_id, plan_id, exc)
             raise ReleaseExecutionError(
@@ -770,9 +787,19 @@ class ReleaseEvaluationService:
         Refused once the execution produced an evidence bundle: that bundle is
         the immutable basis of a decision, so changing the evidence behind it
         would silently rewrite the decision. Such a run needs a new execution.
+
+        A job whose worker was lost is recovered first, and a failed job is
+        continued only when the job limit and the repeat rule allow it.
         """
+        return self._continue_execution(execution_id)
+
+    def _continue_execution(
+        self, execution_id: str, *, observed_token: int | None = None
+    ) -> ReleaseResult:
         try:
-            return self._resume_execution(execution_id)
+            if self._recover_if_lost(execution_id, observed_token):
+                return self._resume_recovered(execution_id)
+            return self._resume_execution(execution_id, observed_token)
         except Exception as error:
             record_evaluation_refusal(
                 self._session_factory,
@@ -783,18 +810,75 @@ class ReleaseEvaluationService:
             )
             raise
 
+    def _recover_if_lost(
+        self, execution_id: str, observed_token: int | None
+    ) -> bool:
+        """Take over the job of a lost worker. True when it was handed over.
+
+        The claim of this very worker is no loss, unless a sweep observed it.
+        """
+        now = self._clock()
+
+        with self._session_factory() as session:
+            row = PersistedPlanExecutionRepository(session).get(execution_id)
+
+            if (
+                row is None
+                or row.status != "running"
+                or not lease_is_lapsed(row.lease_expires_at, now)
+                or (observed_token is None and row.lease_owner == self._lease_owner)
+            ):
+                return False
+
+            found = recover_lost_job(
+                session,
+                execution_id=execution_id,
+                observed_token=(
+                    int(row.lease_token or 0)
+                    if observed_token is None
+                    else observed_token
+                ),
+                owner=self._lease_owner,
+                now=now,
+                lease_expires_at=now + self._lease_ttl,
+            )
+
+        if found.not_repeated is not None:
+            raise _not_continued(execution_id, found.not_repeated, ended=True)
+        if found.lease_token is None:
+            raise _changed_meanwhile(execution_id)
+
+        self._remember_lease_token(execution_id, found.lease_token)
+        return True
+
+    def _resume_recovered(self, execution_id: str) -> ReleaseResult:
+        """Resume a recovered job; a refusal before it starts ends its attempt."""
+        try:
+            return self._resume_execution(execution_id)
+        except Exception as error:
+            if self._held_lease_token(execution_id) is not None:
+                self._mark_execution_failed(
+                    execution_id, self._stored_plan_id(execution_id) or "", error
+                )
+            raise
+
+    def _stored_plan_id(self, execution_id: str) -> str | None:
+        with self._session_factory() as session:
+            row = PersistedPlanExecutionRepository(session).get(execution_id)
+            return None if row is None else str(row.plan_id)
+
     def _plan_id_of(self, execution_id: str, error: BaseException) -> str | None:
         if refusal_code_of(error) is None:
             return None
 
         try:
-            with self._session_factory() as session:
-                row = PersistedPlanExecutionRepository(session).get(execution_id)
-                return None if row is None else str(row.plan_id)
+            return self._stored_plan_id(execution_id)
         except Exception:
             return None
 
-    def _resume_execution(self, execution_id: str) -> ReleaseResult:
+    def _resume_execution(
+        self, execution_id: str, observed_token: int | None = None
+    ) -> ReleaseResult:
         with self._session_factory() as session:
             execution = PersistedPlanExecutionRepository(session).get_required(
                 execution_id
@@ -886,7 +970,7 @@ class ReleaseEvaluationService:
                     )
 
                 now = self._clock()
-                lease_live = not _lease_is_expired(
+                lease_live = not lease_is_lapsed(
                     execution.lease_expires_at, now
                 )
                 current_token = int(execution.lease_token or 0)
@@ -906,6 +990,17 @@ class ReleaseEvaluationService:
                         "live attempt is not taken over. Retry once the lease "
                         "lapses, or let the owning worker finish it."
                     )
+
+                if (
+                    execution.status == "running"
+                    and execution.lease_owner != self._lease_owner
+                ):
+                    raise _changed_meanwhile(execution_id)
+
+                _refuse_a_failed_job(session, execution, observed_token)
+
+                if execution.status == "failed":
+                    close_lost_runs(session, [execution_id], now=now)
 
                 attempt_token = current_token if reuse_claim else current_token + 1
 
@@ -934,14 +1029,15 @@ class ReleaseEvaluationService:
         self._remember_lease_token(execution_id, attempt_token)
 
         try:
-            evaluation_run_ids = list(
-                resume(
-                    plan=plan,
-                    execution_id=execution_id,
-                    session_factory=self._session_factory,
-                    evaluation_run_ids=resumable_run_ids,
+            with holding_lease(execution_id, self._lease_owner, attempt_token):
+                evaluation_run_ids = list(
+                    resume(
+                        plan=plan,
+                        execution_id=execution_id,
+                        session_factory=self._session_factory,
+                        evaluation_run_ids=resumable_run_ids,
+                    )
                 )
-            )
         except Exception as exc:
             failure = ReleaseExecutionError(
                 f"Resumed execution '{execution_id}' failed again: {exc}"
@@ -975,10 +1071,12 @@ class ReleaseEvaluationService:
 
         Nothing here decides *when* to run: this repository has no scheduler, so
         a sweep is invoked by whoever owns retries (a cron job, an operator, a
-        test). It is idempotent — a resumed execution is no longer a candidate —
-        and there is no backoff, so an execution that fails permanently is
-        retried by every sweep and shows up in every report until someone fixes
-        or abandons it. That is deliberate: silence would be the bug.
+        test). A sweep obeys the limits of the worker: the attempt of a lost
+        worker is counted, its open runs are closed, and a job is continued only
+        when it has attempts left and the repeat rule allows its last failed
+        question. A failed job that may not continue is skipped, unchanged, and
+        shows up in every report with its reason: silence would be the bug. A
+        user who wants more starts a new job.
         """
         if limit <= 0:
             raise ValueError("limit must be positive")
@@ -990,21 +1088,26 @@ class ReleaseEvaluationService:
             # Copy the identity out of the session: resuming opens its own
             # transactions, and a detached row is not something to rely on.
             observed = [
-                (str(row.execution_id), str(row.plan_id)) for row in candidates
+                (str(row.execution_id), str(row.plan_id), int(row.lease_token or 0))
+                for row in candidates
             ]
 
         results: list[ReconciledExecution] = []
 
-        for execution_id, plan_id in observed:
+        for execution_id, plan_id, token in observed:
             try:
                 with repeating_because(execution_id, AttemptCause.PERSON):
-                    release = self.resume_execution(execution_id)
+                    release = self._continue_execution(
+                        execution_id, observed_token=token
+                    )
             except ReleaseExecutionError as exc:
                 results.append(
                     ReconciledExecution(
                         execution_id=execution_id,
                         plan_id=plan_id,
-                        action="skipped",
+                        action=(
+                            "ended" if getattr(exc, "ended", False) else "skipped"
+                        ),
                         reason=str(exc),
                     )
                 )
@@ -1352,6 +1455,13 @@ class ReleaseEvaluationService:
     ) -> None:
         """Best-effort failure record. Never masks the original error."""
         attempt = failed_attempt_of(execution_id)
+        shown = job_error or error
+
+        if attempt is None:
+            shown = error
+            attempt = FailedAttempt(
+                execution_id, clock=self._clock, retry_delay=None
+            )
         counted = False
 
         try:
@@ -1382,9 +1492,8 @@ class ReleaseEvaluationService:
                         execution.lease_owner = None
                         execution.lease_expires_at = None
 
-                        if attempt is not None:
-                            attempt.count(session, execution, job_error or error)
-                            counted = True
+                        attempt.count(session, execution, shown)
+                        counted = True
 
                         plan_row = PersistedEvaluationPlanRepository(session).get(
                             plan_id

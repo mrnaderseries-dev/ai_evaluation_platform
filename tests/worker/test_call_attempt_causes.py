@@ -6,9 +6,11 @@ import pytest
 from sqlalchemy import create_engine, func, select
 
 from ai_eval_platform.evaluation.run_lifecycle import close_lost_runs
+from ai_eval_platform.release import ReleaseExecutionError
 from ai_eval_platform.storage.models import Base, PersistedPlanExecution
 from ai_eval_platform.worker.evaluation_worker import EvaluationWorker
 
+from tests.evaluation.repeat_support import declare
 from tests.evaluation.test_run_attempts import no_ended_run_has_an_open_row, rows
 from tests.release.semantics4_support import Invoker
 from tests.worker.dying_worker import healthy_worker, never_reached, trigger
@@ -48,8 +50,8 @@ def expected(repeated, cause):
     return [["FIRST"]] * (ALL_QUESTIONS - repeated) + [["FIRST", cause]] * repeated
 
 
-def _fail_once(factory, attempts):
-    execution_id = _begin(factory, attempts=attempts)
+def _fail_once(factory):
+    execution_id = _begin(factory)
     EvaluationWorker(session_factory=factory, service=trigger(factory, FailsOnTheThird(), "first-worker")).run_once()
     assert len(no_ended_run_has_an_open_row(factory)) == 3
     return execution_id
@@ -57,14 +59,16 @@ def _fail_once(factory, attempts):
 
 def test_a_repeated_job_says_job(sqlite_database):
     _url, factory = sqlite_database
-    _fail_once(factory, attempts=0)
+    _fail_once(factory)
     assert healthy_worker(factory, "next-worker", _later).run_once().completed == 1
     assert causes(factory) == expected(1, "JOB")
 
 
 def test_a_job_continued_by_a_person_says_person(sqlite_database):
     _url, factory = sqlite_database
-    _fail_once(factory, attempts=2)
+    execution_id = _begin(factory)
+    with pytest.raises(ReleaseExecutionError):
+        trigger(factory, FailsOnTheThird(), "first-person").execute(execution_id)
     (result,) = trigger(factory, Invoker(), "operator")._release.reconcile().results
     assert result.action == "resumed"
     assert causes(factory) == expected(1, "PERSON")
@@ -72,6 +76,7 @@ def test_a_job_continued_by_a_person_says_person(sqlite_database):
 
 def a_dead_worker_leaves_one_lost_row(url, factory):
     execution_id = _begin(factory)
+    declare(factory)
     _killed_after_failed(url, "HANG")
 
     before = rows(factory)

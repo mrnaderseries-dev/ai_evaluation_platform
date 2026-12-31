@@ -34,6 +34,7 @@ from ai_eval_platform.storage.models import (
 from ai_eval_platform.storage.repositories import PersistedPlanExecutionRepository
 from ai_eval_platform.worker.evaluation_worker import EvaluationWorker
 
+from tests.evaluation.repeat_support import declare
 from tests.integration.crashing_executor import READY_LINE, URL_VARIABLE
 from tests.integration.postgres_support import (
     SessionFactory,
@@ -116,7 +117,7 @@ def _seed(factory, lease_end: datetime) -> None:
                 execution_id=EXECUTION_ID,
                 plan_id="persisted-crash",
                 status="running",
-                attempt_count=1,
+                attempt_count=0,
                 max_attempts=3,
                 lease_owner="crashing-worker",
                 lease_expires_at=lease_end,
@@ -124,6 +125,11 @@ def _seed(factory, lease_end: datetime) -> None:
                 evaluation_run_ids=[],
             )
         )
+
+
+def _seed_harmless(factory, lease_end: datetime) -> None:
+    _seed(factory, lease_end)
+    declare(factory, versions=(BASELINE_VERSION, CANDIDATE_VERSION))
 
 
 def _worker(factory, owner: str, at: datetime) -> EvaluationWorker:
@@ -158,7 +164,7 @@ def _lapse(factory, at: datetime) -> None:
 def test_a_worker_killed_during_the_agent_call_is_closed_by_the_takeover(database):
     url, factory = database
     lease_end = datetime.now(timezone.utc) + timedelta(minutes=30)
-    _seed(factory, lease_end)
+    _seed_harmless(factory, lease_end)
 
     child = subprocess.Popen(
         [sys.executable, "-m", "tests.integration.crashing_executor", EXECUTION_ID],
@@ -250,7 +256,7 @@ def _open_run(factory) -> str:
 def test_two_concurrent_takeovers_close_a_lost_run_once(database):
     url, factory = database
     lease_end = datetime.now(timezone.utc) - timedelta(minutes=1)
-    _seed(factory, lease_end)
+    _seed_harmless(factory, lease_end)
     run_id = _open_run(factory)
     barrier = threading.Barrier(2, timeout=30)
     results: list[tuple[str, ...]] = []
@@ -289,7 +295,7 @@ def test_two_workers_claiming_a_lapsed_job_at_once_close_its_run_once(
 ):
     url, factory = database
     lease_end = datetime.now(timezone.utc) - timedelta(minutes=1)
-    _seed(factory, lease_end)
+    _seed_harmless(factory, lease_end)
     run_id = _open_run(factory)
     barrier = threading.Barrier(2, timeout=30)
     original = PersistedPlanExecutionRepository.claim_jobs

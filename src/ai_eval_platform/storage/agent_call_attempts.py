@@ -338,6 +338,20 @@ def newest_attempt_of_run(session: Session, run_id: str) -> AgentCallAttempt | N
     )
 
 
+def newest_attempt_of_execution(
+    session: Session, execution_id: str
+) -> AgentCallAttempt | None:
+    session.flush()
+    return session.scalar(
+        select(AgentCallAttempt)
+        .where(AgentCallAttempt.execution_id == execution_id)
+        .order_by(
+            AgentCallAttempt.started_at.desc(), AgentCallAttempt.attempt_number.desc()
+        )
+        .limit(1)
+    )
+
+
 __all__ = [
     "AttemptAlreadyClosedError",
     "AttemptCause",
@@ -353,6 +367,7 @@ __all__ = [
     "close_attempt",
     "close_lost_attempts",
     "close_run_attempts",
+    "newest_attempt_of_execution",
     "newest_attempt_of_run",
     "open_attempt",
     "open_first_attempt_of_run",

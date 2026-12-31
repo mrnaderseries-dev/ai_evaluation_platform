@@ -39,7 +39,13 @@ class NotRepeated:
 
 
 class FailedAttempt:
-    def __init__(self, execution_id: str, *, clock: Callable[[], datetime], retry_delay: timedelta) -> None:
+    """One failed attempt of a job.
+
+    Without a retry delay nobody waits in a queue for the job: it stays failed,
+    and ``reconcile`` or the change trigger decides later whether it continues.
+    """
+
+    def __init__(self, execution_id: str, *, clock: Callable[[], datetime], retry_delay: timedelta | None) -> None:
         self.execution_id = execution_id
         self.committed = False
         self.status: str | None = None
@@ -61,7 +67,7 @@ class FailedAttempt:
         reason = "" if self.not_repeated is None else self.not_repeated.shown()
         row.error_message = str(error)[: MAX_MESSAGE_LENGTH - len(reason)] + reason
 
-        if self.not_repeated is None:
+        if self.not_repeated is None and self._retry_delay is not None:
             row.status = JOB_STATUS_RETRY_PENDING
             row.available_at = self._clock() + self._retry_delay
         else:

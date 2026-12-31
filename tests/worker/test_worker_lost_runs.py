@@ -9,9 +9,12 @@ from ai_eval_platform.ingestion.event_validator import (
     EventValidator,
     ValidationSuccess,
 )
+from ai_eval_platform.schemas.agent_profile import AgentProfile
+from ai_eval_platform.storage.agent_profiles import AgentProfileRepository
 from ai_eval_platform.storage.event_order import order_events
 from ai_eval_platform.storage.models import (
     Agent,
+    AgentVersion,
     Event,
     PersistedPlanExecution,
     Run,
@@ -22,6 +25,7 @@ from ai_eval_platform.storage.repositories import (
 )
 from ai_eval_platform.worker.evaluation_worker import EvaluationWorker
 
+from tests.evaluation.repeat_support import READ_ONLY
 from tests.release.conftest import engine, session_factory
 from tests.worker.test_evaluation_worker import BASE, JobService, _job, _plan
 
@@ -33,10 +37,14 @@ def _open_run(session_factory, run_id: str, execution_id: str, *, status="runnin
         if session.get(Agent, "agent-1") is None:
             session.add(Agent(agent_id="agent-1", name="agent-1"))
             session.flush()
+            session.add(AgentVersion(agent_version_id="v1", agent_id="agent-1", version="v1"))
+            session.flush()
+            AgentProfileRepository(session).create("v1", AgentProfile(profile_version="1", visibility_level="V3", **READ_ONLY))
         session.add(
             Run(
                 run_id=run_id,
                 agent_id="agent-1",
+                agent_version_id="v1",
                 status=status,
                 started_at=STARTED,
                 metadata_json={

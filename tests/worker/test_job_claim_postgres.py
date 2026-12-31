@@ -191,7 +191,8 @@ def test_a_running_job_with_an_expired_lease_is_recoverable(engine):
 
         with Session(engine) as session:
             recovered = PersistedPlanExecutionRepository(session).claim_jobs(
-                owner="worker-b", lease_seconds=60, limit=1, now=BASE
+                owner="worker-b", lease_seconds=60, limit=1, now=BASE,
+                recover_lost=lambda _execution_id, token: token + 1,
             )
             session.commit()
 

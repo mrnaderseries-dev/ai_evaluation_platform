@@ -198,11 +198,11 @@ def test_a_living_worker_counts_a_failed_attempt_once(session_factory, seeded):
     assert invoker.asked == 3
 
 
-def test_an_execution_outside_a_worker_fails_as_before(session_factory, seeded):
+def test_an_execution_outside_a_worker_stays_failed_and_is_counted(session_factory, seeded):
     execution_id = _begin(session_factory)
 
     with pytest.raises(ReleaseExecutionError, match="failed again"):
         trigger(session_factory, FailingInvoker("ERROR"), "operator").execute(execution_id)
 
     row = _values(session_factory, execution_id)
-    assert (row["status"], row["attempt_count"], row["error_type"]) == ("failed", 0, "RuntimeError")
+    assert (row["status"], row["attempt_count"], row["error_type"]) == ("failed", 1, "RuntimeError")

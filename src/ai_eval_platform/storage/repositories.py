@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta, timezone
 from typing import Any, TypeVar
 
@@ -3582,6 +3582,10 @@ class PersistedPlanExecutionRepository:
         claimable, and a retry that is not due yet is excluded rather than
         blocking the rows behind it.
         """
+        return list(self.session.scalars(self._claimable(now, limit, lost=True)))
+
+    @staticmethod
+    def _claimable(now: datetime, limit: int | None, *, lost: bool) -> Any:
         from .models import PersistedPlanExecution
 
         claim_free = or_(
@@ -3592,30 +3596,22 @@ class PersistedPlanExecutionRepository:
             PersistedPlanExecution.available_at.is_(None),
             PersistedPlanExecution.available_at <= now,
         )
+        queued = and_(
+            PersistedPlanExecution.status.in_(
+                (JOB_STATUS_PENDING, JOB_STATUS_RETRY_PENDING)
+            ),
+            claim_free,
+            due,
+        )
+        abandoned = and_(
+            PersistedPlanExecution.status == JOB_STATUS_RUNNING, claim_free
+        )
         statement = (
             select(PersistedPlanExecution)
-            .where(
-                or_(
-                    and_(
-                        PersistedPlanExecution.status.in_(
-                            (JOB_STATUS_PENDING, JOB_STATUS_RETRY_PENDING)
-                        ),
-                        claim_free,
-                        due,
-                    ),
-                    and_(
-                        PersistedPlanExecution.status == JOB_STATUS_RUNNING,
-                        claim_free,
-                    ),
-                )
-            )
+            .where(or_(queued, abandoned) if lost else queued)
             .order_by(PersistedPlanExecution.created_at)
         )
-
-        if limit is not None:
-            statement = statement.limit(limit)
-
-        return list(self.session.scalars(statement))
+        return statement if limit is None else statement.limit(limit)
 
     def claim_jobs(
         self,
@@ -3624,6 +3620,7 @@ class PersistedPlanExecutionRepository:
         lease_seconds: float,
         limit: int = 1,
         now: datetime | None = None,
+        recover_lost: Callable[[str, int], int | None] | None = None,
     ) -> list[str]:
         """Claim up to ``limit`` executions for ``owner``.
 
@@ -3631,11 +3628,15 @@ class PersistedPlanExecutionRepository:
         disjoint rows. A queued row keeps its ``pending`` / ``retry_pending``
         status and records the owner in the lease columns: the claim then
         blocks other workers without making ``resume_execution`` believe the
-        attempt already started. Every returned row, including a ``running``
-        row whose lease lapsed, is stamped with the new owner, expiry and an
-        incremented fencing token; ``resume_execution`` re-checks the claim
+        attempt already started. It is stamped with the new owner, expiry and
+        an incremented fencing token; ``resume_execution`` re-checks the claim
         under a row lock, so a second claimant is refused rather than running
         it twice.
+
+        A ``running`` row whose lease lapsed belongs to a lost worker. It is
+        passed to ``recover_lost`` with its token, in this transaction. That
+        function counts the loss and returns the new token, or ``None`` when
+        the job was not handed over. Without it such rows are left alone.
 
         SQLite has no row locks and returns the same candidates without
         mutual exclusion. Its result proves the queue logic, not the claim.
@@ -3657,67 +3658,42 @@ class PersistedPlanExecutionRepository:
 
         claimed_at = now or utc_now()
         expires_at = claimed_at + timedelta(seconds=lease_seconds)
+        statement = self._claimable(claimed_at, limit, lost=recover_lost is not None)
 
         if self.session.get_bind().dialect.name == "postgresql":
-            from .models import PersistedPlanExecution
-
-            claim_free = or_(
-                PersistedPlanExecution.lease_expires_at.is_(None),
-                PersistedPlanExecution.lease_expires_at <= claimed_at,
-            )
-            due = or_(
-                PersistedPlanExecution.available_at.is_(None),
-                PersistedPlanExecution.available_at <= claimed_at,
-            )
-            statement = (
-                select(PersistedPlanExecution)
-                .where(
-                    or_(
-                        and_(
-                            PersistedPlanExecution.status.in_(
-                                (JOB_STATUS_PENDING, JOB_STATUS_RETRY_PENDING)
-                            ),
-                            claim_free,
-                            due,
-                        ),
-                        and_(
-                            PersistedPlanExecution.status == JOB_STATUS_RUNNING,
-                            claim_free,
-                        ),
-                    )
-                )
-                .order_by(PersistedPlanExecution.created_at)
-                .limit(limit)
-                .with_for_update(skip_locked=True)
-            )
-            rows = list(self.session.scalars(statement))
-        else:
-            rows = self.list_claimable(now=claimed_at, limit=limit)
+            statement = statement.with_for_update(skip_locked=True)
 
         tokens: dict[str, int] = {}
         traceparents: dict[str, str | None] = {}
-        reclaimed = 0
         reclaimed_ids: list[str] = []
 
-        for row in rows:
-            if row.status == JOB_STATUS_RUNNING:
-                reclaimed += 1
-                reclaimed_ids.append(str(row.execution_id))
+        for row in list(self.session.scalars(statement)):
+            execution_id = str(row.execution_id)
+            token = int(row.lease_token or 0)
 
-            token = int(row.lease_token or 0) + 1
-            row.lease_owner = resolved_owner
-            row.lease_expires_at = expires_at
-            row.lease_token = token
-            tokens[str(row.execution_id)] = token
-            traceparents[str(row.execution_id)] = row.traceparent
+            if row.status == JOB_STATUS_RUNNING:
+                handed_over = recover_lost(execution_id, token)
+
+                if handed_over is None:
+                    continue
+
+                reclaimed_ids.append(execution_id)
+                tokens[execution_id] = handed_over
+            else:
+                row.lease_owner = resolved_owner
+                row.lease_expires_at = expires_at
+                row.lease_token = token + 1
+                tokens[execution_id] = token + 1
+
+            traceparents[execution_id] = row.traceparent
 
         self.session.flush()
         self.last_claim_tokens = tokens
         self.last_claim_traceparents = traceparents
-        self.last_claim_reclaimed = reclaimed
+        self.last_claim_reclaimed = len(reclaimed_ids)
         self.last_claim_reclaimed_ids = tuple(reclaimed_ids)
 
-        return [str(row.execution_id) for row in rows]
+        return list(tokens)
 
     def list_reconcilable(
         self, *, now: datetime, limit: int | None = None

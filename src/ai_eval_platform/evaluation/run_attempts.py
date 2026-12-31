@@ -31,6 +31,7 @@ from .agent_failure import (
 )
 from .agent_stop import claimed_stop_code_of
 from .errors import EvaluationExecutionError
+from .held_lease import held_lease_of, refuse_without_lease
 from .question_repeats import (
     FailedQuestion,
     HarmlessOnce,
@@ -38,7 +39,7 @@ from .question_repeats import (
     decide_request,
     mark_failed_question,
 )
-from .repeat_cause import is_repeated_job, repeat_cause_of
+from .repeat_cause import repeat_cause_of
 from .repeat_policy import RepeatDecision
 from .run_lifecycle import RUN_STATUS_RUNNING, aware, locked_run, run_closed_elsewhere
 
@@ -105,7 +106,7 @@ class RunAttempts:
         return FailedQuestion(self._run_id, self._harmless.known)
 
     def open_first(self, session: Any, *, started_at: datetime) -> None:
-        if is_repeated_job(self._execution_id):
+        if held_lease_of(self._execution_id) is not None:
             self._refuse_unsafe_repeat(session)
 
         open_first_attempt_of_run(
@@ -116,6 +117,7 @@ class RunAttempts:
             repeat_cause=repeat_cause_of(self._execution_id),
             started_at=aware(started_at),
         )
+        refuse_without_lease(session, self._execution_id)
 
     def request_failed(self, failed: FailedRequest) -> bool:
         """Remember the failure. False when no profile could allow a repeat."""

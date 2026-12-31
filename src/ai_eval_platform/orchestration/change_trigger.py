@@ -75,7 +75,7 @@ from ai_eval_platform.planning.strategies import (
     no_strategy_and_no_profile,
 )
 from ai_eval_platform.policy.engine import DEFAULT_RULES, PolicyRules
-from ai_eval_platform.release.domain import plan_content_hash
+from ai_eval_platform.release.domain import JobNotContinued, plan_content_hash
 from ai_eval_platform.storage.agent_profiles import AgentProfileRepository
 from ai_eval_platform.storage.models import Agent, AgentVersion
 from ai_eval_platform.storage.repositories import (
@@ -456,7 +456,18 @@ class ChangeTrigger:
         # path, which reuses the persisted matrix and the persisted plan.
         plan = self._load_persisted_plan(plan_id)
         orchestrator = self._orchestrator_for(plan)
-        result = orchestrator.resume(execution_id)
+
+        try:
+            result = orchestrator.resume(execution_id)
+        except JobNotContinued as refusal:
+            return self._outcome(
+                before,
+                after,
+                ACTION_REFUSED,
+                plan_id=plan_id,
+                execution_id=execution_id,
+                reason=str(refusal),
+            )
 
         return self._outcome(
             before,

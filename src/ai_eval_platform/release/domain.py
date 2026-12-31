@@ -22,6 +22,19 @@ class LiveLeaseRefusal(ReleaseExecutionError):
     """Raised when a live claim is not held by the caller and is not stolen."""
 
 
+class JobNotContinued(ReleaseExecutionError):
+    """The limits or the repeat rule do not allow another attempt of this job.
+
+    ``ended`` is true when a lost worker was counted and the job was failed by
+    this call. Otherwise nothing was changed.
+    """
+
+    def __init__(self, message: str, *, code: str, ended: bool = False) -> None:
+        super().__init__(message)
+        self.code = code
+        self.ended = ended
+
+
 class PinnedPolicyError(ReleaseExecutionError):
     """Raised when the ruleset pinned for an execution cannot be verified."""
 
@@ -177,6 +190,8 @@ class ReconciledExecution(_FrozenModel):
     ``action`` is one of:
 
     * ``resumed`` — the execution was continued and reached a decision;
+    * ``ended`` — its worker was lost and it may not be repeated, so the loss was
+      counted and the execution is now ``failed``, with ``reason`` saying why;
     * ``skipped`` — it was left exactly as it was, with ``reason`` saying why
       (a live lease, a missing matrix, a pinned-policy mismatch, a conflicting
       run for the plan, or an error raised while trying).
@@ -188,7 +203,7 @@ class ReconciledExecution(_FrozenModel):
 
     execution_id: str = Field(min_length=1)
     plan_id: str = Field(min_length=1)
-    action: str = Field(pattern="^(resumed|skipped)$")
+    action: str = Field(pattern="^(resumed|ended|skipped)$")
     reason: str | None = None
     decision_id: str | None = None
     outcome: str | None = None
@@ -209,9 +224,13 @@ class ReconciliationReport(_FrozenModel):
         return tuple(item for item in self.results if item.action == "skipped")
 
     @property
+    def ended(self) -> tuple[ReconciledExecution, ...]:
+        return tuple(item for item in self.results if item.action == "ended")
+
+    @property
     def complete(self) -> bool:
         """True only when nothing was left behind."""
-        return not self.skipped
+        return not self.skipped and not self.ended
 
 
 def plan_content_hash(payload: dict[str, Any]) -> str:
@@ -243,6 +262,7 @@ __all__ = [
     "EvidenceReference",
     "EvidenceSnapshot",
     "PlanEligibilityResult",
+    "JobNotContinued",
     "ReconciledExecution",
     "ReconciliationReport",
     "ReleaseEvaluationError",
